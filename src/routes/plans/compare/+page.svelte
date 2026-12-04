@@ -108,10 +108,22 @@
     const table = frame.querySelector("table");
     if (table) watcher.observe(table);
     frame.addEventListener("scroll", look, { passive: true });
+    // Scroll padding alone doesn't always reveal a focused button in older WebKit, so measure it against the sticky column.
+    const reveal = (event: FocusEvent) => {
+      const target = event.target as HTMLElement;
+      if (target === frame) return;
+      const stuck = frame.querySelector<HTMLElement>("thead .corner")?.offsetWidth ?? 0;
+      const box = frame.getBoundingClientRect();
+      const at = target.getBoundingClientRect();
+      if (at.left < box.left + stuck) frame.scrollLeft -= box.left + stuck - at.left + 8;
+      else if (at.right > box.right) frame.scrollLeft += at.right - box.right + 8;
+    };
+    frame.addEventListener("focusin", reveal);
     look();
     return () => {
       watcher.disconnect();
       frame.removeEventListener("scroll", look);
+      frame.removeEventListener("focusin", reveal);
     };
   }
   async function showCompare() {
