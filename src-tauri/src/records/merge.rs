@@ -26,6 +26,7 @@ pub enum Match {
     Email,
     Phone,
     NameAndBirth,
+    MemberId,
     Ssn,
     MedicareId,
 }
@@ -53,6 +54,12 @@ fn keys(row: &Row) -> Vec<(Match, String)> {
     if phone.len() >= 7 {
         out.push((Match::Phone, phone));
     }
+    // Carriers give each person their own number, so the same one is the same person.
+    let mut member: String = get("member_id");
+    member.retain(|c| c.is_ascii_alphanumeric());
+    if member.len() >= 5 {
+        out.push((Match::MemberId, member));
+    }
     let (name, born) = (get("name"), get("birth_date"));
     let mut words: Vec<String> = name
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
@@ -77,9 +84,11 @@ pub struct Index {
 impl Index {
     pub fn load(db: &Connection) -> Result<Self> {
         let mut out = Self::default();
-        for row in
-            rows(db, "SELECT id, name, email, phone, birth_date FROM customer WHERE deleted_at IS NULL", [])?
-        {
+        for row in rows(
+            db,
+            "SELECT id, name, email, phone, birth_date, member_id FROM customer WHERE deleted_at IS NULL",
+            [],
+        )? {
             out.add(row["id"].as_str().unwrap_or_default(), &row);
         }
         Ok(out)
@@ -150,6 +159,7 @@ const CHOICES: &[&str] = &[
     "zip",
     "county_fips",
     "birth_date",
+    "member_id",
     "current_coverage",
     "join_date",
     "status",
@@ -470,7 +480,7 @@ mod tests {
         let mut db = memory();
         add(
             &mut db,
-            row! { "name" => "Ruth Alvarez", "email" => "Ruth@Example.com", "phone" => "(555) 010-0142", "birth_date" => "1958-04-12" },
+            row! { "name" => "Ruth Alvarez", "email" => "Ruth@Example.com", "phone" => "(555) 010-0142", "birth_date" => "1958-04-12", "member_id" => "H12345678" },
         );
         let why = |draft: Row| {
             duplicates(&db, None, &draft).unwrap().first().map(|l| l.why.clone()).unwrap_or_default()
@@ -481,6 +491,7 @@ mod tests {
             why(row! { "name" => "alvarez,  RUTH", "birth_date" => "1958-04-12" }),
             [Match::NameAndBirth]
         );
+        assert_eq!(why(row! { "member_id" => "h12345678" }), [Match::MemberId]);
         assert!(why(row! { "name" => "Ruth Alvarez" }).is_empty(), "a name alone is not enough");
         assert!(
             why(row! { "name" => "", "email" => Value::Null, "phone" => Value::Null, "birth_date" => "" })

@@ -379,7 +379,7 @@ pub mod tests {
             "email" => some(text(9)),
             "birth_date" => date(10),
             "product" => some(text(2)),
-            "policy_number" => some(text(3)),
+            "member_id" => some(text(3)),
             "effective_date" => date(4),
             "end_date" => date(6),
             "sale_date" => date(7),
@@ -415,7 +415,7 @@ pub mod tests {
         "email",
         "birth_date",
         "product",
-        "policy_number",
+        "member_id",
         "effective_date",
         "end_date",
         "sale_date",
@@ -740,7 +740,13 @@ pub mod tests {
         assert_eq!((t.people, t.added, t.open, t.found), (9, 9, 1, 10));
         assert_eq!((t.policies_added, t.policies_none), (7, 2));
         let all = policies(&bench);
-        let of = |number: &str| all.iter().find(|p| p["policy_number"] == number).unwrap();
+        // The member ID belongs to the customer, and the policy has no number of its own.
+        assert!(all.iter().all(|p| p["policy_number"].is_null()));
+        let people = bench.customers();
+        let of = |number: &str| {
+            let who = people.iter().find(|c| c["member_id"] == number).unwrap_or_else(|| panic!("{number}"));
+            all.iter().find(|p| p["customer_id"] == who["id"]).unwrap()
+        };
         for (number, state, start, end) in [
             ("H10000001", "active", Some("2024-01-01"), None),
             ("H10000002", "scheduled", Some("2099-01-01"), None),

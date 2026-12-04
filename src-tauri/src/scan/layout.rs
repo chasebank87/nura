@@ -1240,7 +1240,9 @@ fn hide_columns(out: &mut Structure, pages: &[Page]) {
         .iter()
         .map(|g| {
             let sheet = g.kind == Kind::Sheet;
-            g.headings.iter().position(|h| sheet && sheet::role(h) == Some(sheet::Role::Id))
+            g.headings
+                .iter()
+                .position(|h| sheet && matches!(sheet::role(h), Some(sheet::Role::Id | sheet::Role::Policy)))
         })
         .collect();
     let cells = out.records.iter_mut().flat_map(|r| {

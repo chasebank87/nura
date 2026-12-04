@@ -14,7 +14,10 @@ pub enum Role {
     First,
     Name,
     Product,
+    /// The carrier's number for the person.
     Id,
+    /// The number of one policy.
+    Policy,
     Effective,
     Status,
     Inactive,
@@ -31,7 +34,8 @@ const ROLES: &[(Role, &str, &[&str])] = &[
     (Role::First, "first", &["firstname", "memberfirstname", "givenname"]),
     (Role::Name, "name", &["membername", "fullname", "customername", "clientname"]),
     (Role::Product, "product", &["salesproduct", "productname", "product", "planname", "plantype"]),
-    (Role::Id, "id", &["memberid", "membernumber", "policynumber", "policyid", "subscriberid"]),
+    (Role::Id, "id", &["memberid", "membernumber", "subscriberid", "carrierid"]),
+    (Role::Policy, "policy", &["policynumber", "policyid", "contractnumber"]),
     (Role::Effective, "effective", &["effectivedate", "effdate", "coverageeffective", "coveragestart"]),
     (Role::Status, "status", &["policystatus", "memberstatus", "enrollmentstatus", "status"]),
     (
@@ -62,7 +66,7 @@ impl Role {
     fn holds(self) -> Holds {
         match self {
             Self::Effective | Self::Inactive | Self::Signed | Self::Birth => Holds::Date,
-            Self::Id => Holds::Id,
+            Self::Id | Self::Policy => Holds::Id,
             Self::Phone => Holds::Phone,
             Self::Email => Holds::Email,
             Self::Allowance => Holds::Flag,
@@ -92,17 +96,39 @@ fn alike(c: char) -> char {
     }
 }
 
+/// Words that can stand before the name of a column without changing what it holds, as in "MbrLastName".
+const MEMBER: &[&str] = &["mbr", "mem", "member"];
+/// Carriers put their name before the member ID, as in "Humana ID".
+const CARRIERS: &[&str] = &["humana", "aetna", "uhc", "anthem", "cigna", "wellcare", "devoted", "carrier"];
+
 /// The longest start of a known name that a text begins with: the role, its length, and whether it is whole.
 fn known(text: &str) -> Option<(Role, usize, bool)> {
+    let starts = |words: &'static [&'static str], carrier: bool| {
+        words.iter().filter(|w| text.starts_with(*w)).map(move |w| (w.len(), carrier))
+    };
     let mut best: Option<(Role, usize, bool)> = None;
-    for (role, _, names) in ROLES {
-        for name in *names {
-            let same =
-                name.chars().map(alike).zip(text.chars().map(alike)).take_while(|(a, b)| a == b).count();
-            let whole = same == name.len();
-            // A cut-off name still needs enough letters to tell it from the others.
-            if (whole || same >= 6) && best.is_none_or(|b| (same, whole) > (b.1, b.2)) {
-                best = Some((*role, same, whole));
+    for (skip, carrier) in
+        std::iter::once((0, false)).chain(starts(MEMBER, false)).chain(starts(CARRIERS, true))
+    {
+        for (role, _, names) in ROLES {
+            if carrier && *role != Role::Id {
+                continue;
+            }
+            for name in *names {
+                // "MbrLastName" is "LastName", and "Humana ID" or "MbrID" is "MemberID".
+                let name = if skip > 0 { name.strip_prefix("member").unwrap_or(name) } else { name };
+                let same = name
+                    .chars()
+                    .map(alike)
+                    .zip(text[skip..].chars().map(alike))
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let whole = same == name.len();
+                let n = skip + same;
+                // A cut-off name still needs enough letters to tell it from the others.
+                if (whole || same >= 6) && best.is_none_or(|b| (n, whole) > (b.1, b.2)) {
+                    best = Some((*role, n, whole));
+                }
             }
         }
     }
@@ -1032,15 +1058,16 @@ fn headings(words: &[Word]) -> Option<Vec<Column>> {
     if words.len() < 5 || words.iter().any(|w| w.t.chars().filter(char::is_ascii_digit).count() > 2) {
         return None;
     }
-    // Every letter with the place where it stands.
-    let mut letters: Vec<(char, f64, bool, char)> = vec![];
+    // Every letter with the place where it stands, whether it begins a word, and whether a space is before it.
+    let mut letters: Vec<(char, f64, bool, char, bool)> = vec![];
     for word in words {
         let chars: Vec<char> = word.t.chars().collect();
         let total: f64 = chars.iter().map(|c| weight(*c)).sum();
         let mut at = word.x;
         for (i, c) in chars.iter().enumerate() {
             if c.is_alphanumeric() {
-                letters.extend(c.to_lowercase().map(|l| (l, at, i == 0, *c)));
+                let spaced = i == 0 || chars[i - 1] == ' ';
+                letters.extend(c.to_lowercase().map(|l| (l, at, i == 0, *c, spaced)));
             }
             at += word.w * weight(*c) / total;
         }
@@ -1101,6 +1128,7 @@ fn headings(words: &[Word]) -> Option<Vec<Column>> {
     let policy = count(&[
         Role::Product,
         Role::Id,
+        Role::Policy,
         Role::Effective,
         Role::Status,
         Role::Inactive,
@@ -1110,10 +1138,10 @@ fn headings(words: &[Word]) -> Option<Vec<Column>> {
     (out.len() >= 6 && people >= 1 && policy >= 3).then_some(out)
 }
 
-fn printed(letters: &[(char, f64, bool, char)]) -> String {
+fn printed(letters: &[(char, f64, bool, char, bool)]) -> String {
     let mut out = String::new();
     for (i, l) in letters.iter().enumerate() {
-        if i > 0 && l.2 {
+        if i > 0 && l.4 {
             out.push(' ');
         }
         out.push(l.3);
@@ -1167,10 +1195,44 @@ mod tests {
             ("Policy Stati", Some(Role::Status)),
             ("HOA", Some(Role::Allowance)),
             ("Signature D", Some(Role::Signed)),
+            ("MbrLastName", Some(Role::Last)),
+            ("MbrFirstName", Some(Role::First)),
+            ("Member ID", Some(Role::Id)),
+            ("Humana ID", Some(Role::Id)),
+            ("MbrID", Some(Role::Id)),
+            ("Policy Number", Some(Role::Policy)),
+            ("Humana Status", None),
             ("Favorite Color", None),
         ] {
             assert_eq!(role(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn names_that_touch_under_a_short_prefix_are_two_columns() {
+        let word = |t: &str, x: f64, w: f64| Word { t: t.into(), x, w, h: 0.01, ..Word::default() };
+        let words = [
+            word("MbrLastName MbrFirstName", 0.05, 0.12),
+            word("SalesProd", 0.18, 0.04),
+            word("Humana ID", 0.23, 0.05),
+            word("Effective D", 0.3, 0.05),
+            word("Status", 0.36, 0.03),
+            word("Inactive Date", 0.42, 0.06),
+            word("Phone", 0.6, 0.03),
+            word("Birth Date", 0.9, 0.05),
+        ];
+        let columns = headings(&words).unwrap();
+        let found: Vec<(&str, Role)> = columns.iter().map(|c| (c.name.as_str(), c.role)).collect();
+        assert_eq!(
+            found[..4],
+            [
+                ("MbrLastName", Role::Last),
+                ("MbrFirstName", Role::First),
+                ("SalesProd", Role::Product),
+                ("Humana ID", Role::Id),
+            ]
+        );
+        assert!(columns[1].left > columns[0].left + 0.04, "the first name starts where it is printed");
     }
 
     #[test]

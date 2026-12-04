@@ -97,6 +97,7 @@ impl List {
                 ("zip", "ZIP", "t.zip", As::Text),
                 ("county", "County", "t.county_fips", As::County),
                 ("birth_date", "Birth date", "t.birth_date", As::Text),
+                ("member_id", "Member ID", "t.member_id", As::Text),
                 ("join_date", "Join date", "t.join_date", As::Text),
                 ("current_coverage", "Current coverage", "t.current_coverage", As::Text),
                 ("permission", "Contact permission", "t.permission", As::Word),

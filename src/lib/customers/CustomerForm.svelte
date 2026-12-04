@@ -13,7 +13,7 @@
 
   let { customer, planTypes }: { customer?: Customer; planTypes: PlanType[] } = $props();
 
-  const fields = ["first_name", "last_name", "email", "phone", "address", "zip", "county_fips", "birth_date", "current_coverage", "join_date", "notes"];
+  const fields = ["first_name", "last_name", "email", "phone", "address", "zip", "county_fips", "birth_date", "member_id", "current_coverage", "join_date", "notes"];
   const consentFields = ["permission", "permission_date", "permission_source", "permission_channels", "do_not_contact"];
   // svelte-ignore state_referenced_locally
   const record = customer?.record;
@@ -32,9 +32,9 @@
   let likely = $state<Likely[]>([]);
   let dismissed = $state(false);
   $effect(() => {
-    const { first_name, last_name, email, phone, birth_date } = form.values;
+    const { first_name, last_name, email, phone, birth_date, member_id } = form.values;
     const name = fullName(String(first_name), String(last_name));
-    const draft = Object.fromEntries(Object.entries({ name, email, phone, birth_date }).map(([k, v]) => [k, String(v) || null]));
+    const draft = Object.fromEntries(Object.entries({ name, email, phone, birth_date, member_id }).map(([k, v]) => [k, String(v) || null]));
     const timer = setTimeout(async () => (likely = await customers.duplicates(record?.id ?? null, draft).catch(() => [])), 400);
     return () => clearTimeout(timer);
   });
@@ -68,10 +68,11 @@
     <section class="card grid gap-4">
       <div class="two"><Field {form} name="first_name" label="First name" /><Field {form} name="last_name" label="Last name" /></div>
       <div class="two"><Field {form} name="email" label="Email" type="email" /><Field {form} name="phone" label="Phone" type="tel" /></div>
-      <div class="two"><Field {form} name="birth_date" label="Birth date" type="date" /><Field {form} name="join_date" label="Join date" type="date" /></div>
+      <div class="two"><Field {form} name="birth_date" label="Birth date" type="date" /><Field {form} name="member_id" label="Member ID" hint="The carrier's number for this person, not a policy number." /></div>
       <div class="two"><Field {form} name="address" label="Address" /><Field {form} name="zip" label="ZIP" hint="Five digits, or nine with a dash." /></div>
       <CountyField {form} />
-      <div class="two"><Field {form} name="status" label="Status" type="select" options={statuses} /><Field {form} name="current_coverage" label="Current coverage" hint="Free text, for coverage you didn't sell." /></div>
+      <div class="two"><Field {form} name="status" label="Status" type="select" options={statuses} /><Field {form} name="join_date" label="Join date" type="date" /></div>
+      <Field {form} name="current_coverage" label="Current coverage" hint="Free text, for coverage you didn't sell." />
       <Checks {form} name="interests" label="Interested in" options={types} />
       <Field {form} name="notes" label="Notes" type="area" />
     </section>

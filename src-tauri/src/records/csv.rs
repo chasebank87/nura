@@ -25,6 +25,7 @@ pub const FIELDS: &[&str] = &[
     "address",
     "zip",
     "birth_date",
+    "member_id",
     "join_date",
     "status",
     "current_coverage",
@@ -101,6 +102,7 @@ pub fn guess(headers: &[String]) -> HashMap<String, usize> {
         ("address", &["address", "streetaddress", "street", "mailingaddress"]),
         ("zip", &["zip", "zipcode", "postalcode", "postcode"]),
         ("birth_date", &["birthdate", "dateofbirth", "dob", "birthday", "born"]),
+        ("member_id", &["memberid", "mbrid", "membernumber", "subscriberid", "humanaid"]),
         ("join_date", &["joindate", "joined", "customersince"]),
         ("status", &["status", "policystatus", "customerstatus"]),
         ("current_coverage", &["currentcoverage", "coverage", "currentplan"]),
@@ -336,6 +338,17 @@ mod tests {
                 ["Mary Ann", "Van Der Berg", "Mary Ann Van Der Berg"].map(Value::from),
             ]
         );
+    }
+
+    #[test]
+    fn a_member_id_column_is_found_and_kept() {
+        let mut db = memory();
+        let text = "Name,Mbr ID\nAda Lark,H12345678";
+        let mapping = guess(&parse(text).unwrap()[0].1);
+        assert_eq!(mapping["member_id"], 1);
+        import(&mut db, text, mapping, &[]).unwrap();
+        let got = crate::records::rows(&db, "SELECT member_id FROM customer", []).unwrap();
+        assert_eq!(got[0]["member_id"], "H12345678");
     }
 
     #[test]

@@ -73,12 +73,12 @@
   const ready = $derived(!!detail && !finished && asked.length === 0 && !noCarrier);
   const mood = $derived<Mood>(happy ? "joy" : problem ? "worry" : decided === list.length ? "happy" : ready ? "happy" : "think");
   const focus = $derived(question?.kind === "value" ? question.read.spots[0] : undefined);
-  const MAIN = ["name", "birth_date", "phone", "email"] as const;
+  const MAIN = ["name", "birth_date", "member_id", "phone", "email"] as const;
   const blank = (field: string): Read => ({ field, read: "", value: null, marks: [], settled: false, edited: false, reordered: false, others: [], spots: [], first: null, last: null });
   const main = $derived(detail ? [...MAIN.map((f) => detail!.reads.find((r) => r.field === f) ?? blank(f)), ...detail.reads.filter((r) => !(MAIN as readonly string[]).includes(r.field))] : []);
   const others = $derived(choices.filter(([key]) => key in fieldNames && !main.some((r) => r.field === key)));
   const POLICY = ["product", "policy_number", "effective_date", "end_date", "sale_date", "policy_status", "allowance"] as const;
-  const columns = $derived(detail ? POLICY.filter((f) => f !== "allowance" || detail!.lines.some((l) => l.reads.some((r) => r.field === f))) : []);
+  const columns = $derived(detail ? POLICY.filter((f) => (f !== "allowance" && f !== "policy_number") || detail!.lines.some((l) => l.reads.some((r) => r.field === f))) : []);
 
   // The pages of this person and of the next one are ready before they are needed.
   $effect(() => {

@@ -130,7 +130,8 @@ pub fn guess(group: &Group) -> Vec<Option<String>> {
                         Role::First => "first_name",
                         Role::Name => "name",
                         Role::Product => "product",
-                        Role::Id => "policy_number",
+                        Role::Id => "member_id",
+                        Role::Policy => "policy_number",
                         Role::Effective => "effective_date",
                         Role::Status => "policy_status",
                         Role::Inactive => "end_date",
@@ -227,6 +228,7 @@ fn stray(field: &str, value: &str) -> bool {
         "name" => c.is_alphabetic() || " '’-.,".contains(c),
         "phone" => c.is_ascii_digit() || " ()+-.".contains(c),
         "zip" => c.is_ascii_digit() || c == '-',
+        "member_id" => c.is_ascii_alphanumeric() || c == '-',
         "email" => c.is_ascii() && !c.is_whitespace() && !c.is_control(),
         "address" => c.is_alphanumeric() || " .,#-/'’&½".contains(c),
         _ => !c.is_control() && !matches!(c, '|' | '~' | '\u{fffd}' | '¦'),
@@ -249,6 +251,13 @@ fn stray(field: &str, value: &str) -> bool {
         _ => value,
     };
     !value.chars().all(ok)
+}
+
+/// One letter and eight digits with a letter among the digits, such as an O read for a 0.
+fn misread_id(field: &str, value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    let digits = chars.iter().skip(1).filter(|c| c.is_ascii_digit()).count();
+    field == "member_id" && chars.len() == 9 && chars[0].is_ascii_uppercase() && (6..8).contains(&digits)
 }
 
 /// A big I between small letters, or a small l where a name begins, is often the other one.
@@ -350,7 +359,7 @@ fn check(field: &str, text: &str) -> (Option<String>, Vec<Mark>) {
         "status" => text.to_lowercase(),
         _ => text.to_owned(),
     };
-    if stray(field, &value) || lookalike(field, &value) {
+    if stray(field, &value) || lookalike(field, &value) || misread_id(field, &value) {
         marks.push(Mark::StrayCharacter);
     }
     if let Err(reason) = rule(field, &value) {
@@ -1010,6 +1019,15 @@ mod tests {
     }
 
     /// Invented people. The review has a box for each part, and a typed part takes the place of the one read.
+    #[test]
+    fn a_member_id_with_a_letter_among_its_digits_is_marked() {
+        assert_eq!(check("member_id", "H12345678"), (Some("H12345678".into()), vec![]));
+        assert!(check("member_id", "H1234O678").1.contains(&Mark::StrayCharacter));
+        assert!(check("member_id", "H1234/678").1.contains(&Mark::StrayCharacter));
+        assert_eq!(check("member_id", "XYZ123456789").1, vec![], "another carrier's shape");
+        assert!(check_edit("member_id", "123-45-6789").is_err(), "a protected number");
+    }
+
     #[test]
     fn a_typed_part_of_the_name_replaces_the_part_that_was_read() {
         let mapping = vec![Some("name".to_owned())];

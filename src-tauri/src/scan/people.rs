@@ -29,15 +29,16 @@ fn who(record: &Record) -> Who {
     let reads = fields::read(&record.mapping, &record.cells, &fields::Edits::new(), &Default::default());
     let find = |f: &str| reads.iter().find(|r| r.field == f);
     let name = find("name").map(|r| r.value.clone().unwrap_or_else(|| r.read.clone())).unwrap_or_default();
+    let printed =
+        |r: &&fields::Read| !r.read.is_empty() && !sheet::signs(&r.read) && !sheet::placeholder(&r.read);
+    // A layout matched before there was a member ID has it as the policy number.
+    let number = find("member_id")
+        .filter(printed)
+        .or_else(|| record.policy.iter().find(|r| r.field == "policy_number").filter(printed));
     Who {
         name: sorted(&name),
         birth: find("birth_date").and_then(|r| r.value.clone()),
-        number: record
-            .policy
-            .iter()
-            .find(|r| r.field == "policy_number" && !sheet::signs(&r.read) && !sheet::placeholder(&r.read))
-            .map(|r| plain(&r.read))
-            .unwrap_or_default(),
+        number: number.map(|r| plain(&r.read)).unwrap_or_default(),
     }
 }
 
@@ -230,21 +231,26 @@ fn policies(db: &Connection, records: &mut [Record]) -> Result<()> {
     let mut here: HashMap<String, Vec<(String, Row)>> = HashMap::new();
     for row in rows(
         db,
-        "SELECT p.id, p.version, p.customer_id, c.name AS customer, p.carrier, p.plan_name, p.policy_number, p.sale_date,
+        "SELECT p.id, p.version, p.customer_id, c.name AS customer, c.member_id, p.carrier, p.plan_name, p.policy_number, p.sale_date,
             p.effective_date, p.end_date, p.status FROM policy p JOIN customer c ON c.id = p.customer_id
          WHERE p.deleted_at IS NULL",
         [],
     )? {
         let text = |f: &str| row[f].as_str().unwrap_or_default().to_owned();
-        // A policy without a number is known by its customer.
-        let number = Some(text("policy_number")).filter(|n| !n.is_empty()).unwrap_or_else(|| sorted(&text("customer")));
+        // A policy without a number is known by its customer's member ID, or else by the name.
+        let number = [text("policy_number"), text("member_id")]
+            .into_iter()
+            .find(|n| !n.is_empty())
+            .unwrap_or_else(|| sorted(&text("customer")));
         let at = key(&text("carrier"), &number, "", &text("effective_date"));
         here.entry(at).or_default().push((plain(&text("plan_name")), row));
     }
     let mut first: HashMap<String, String> = HashMap::new();
     for record in records.iter_mut().filter(|r| r.has_policy() && !r.finished() && r.state != "skipped") {
         let of = |f: &str| record.get(f).unwrap_or_default();
-        let number = Some(of("policy_number")).filter(|n| !n.is_empty()).unwrap_or_else(|| who(record).name);
+        let who = who(record);
+        let number =
+            [of("policy_number"), who.number].into_iter().find(|n| !n.is_empty()).unwrap_or(who.name);
         if number.is_empty() {
             continue;
         }

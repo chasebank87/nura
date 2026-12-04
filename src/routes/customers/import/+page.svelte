@@ -8,7 +8,7 @@
   import { customers, fieldNames, matchText, type CsvPreview } from "$lib/customers/api";
 
   const uid = $props.id();
-  const fields = ["first_name", "last_name", "name", "email", "phone", "address", "zip", "birth_date", "join_date", "status", "current_coverage", "notes"];
+  const fields = ["first_name", "last_name", "name", "email", "phone", "address", "zip", "birth_date", "member_id", "join_date", "status", "current_coverage", "notes"];
   let name = $state("");
   let text = $state("");
   let preview = $state<CsvPreview>();

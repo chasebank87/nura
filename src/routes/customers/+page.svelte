@@ -72,7 +72,7 @@
 </Hero>
 <Section from={list}>
   {#snippet children(rows)}
-    <DataList name="customers" {rows} {columns} {filters} find={(c) => `${c.name} ${c.email ?? ""} ${c.phone ?? ""}`} href={(c) => `/customers/${c.id}`}>
+    <DataList name="customers" {rows} {columns} {filters} find={(c) => `${c.name} ${c.email ?? ""} ${c.phone ?? ""} ${c.member_id ?? ""}`} href={(c) => `/customers/${c.id}`}>
       {#snippet card(c)}<CustomerCard customer={c} county={county(c)} />{/snippet}
       {#snippet cell(c, key)}
         {#if key === "status"}<Chip tone={statusTone(c.status)}>{statusName(c.status)}</Chip>

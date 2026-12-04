@@ -2,14 +2,14 @@ import type { LeftOut, State } from "./api";
 
 /** Fields a column can be. Some are parts that join into one. */
 export const choices = [
-  ["name", "Name"], ["first_name", "First name"], ["last_name", "Last name"], ["birth_date", "Birth date"], ["phone", "Phone"], ["email", "Email"],
+  ["name", "Name"], ["first_name", "First name"], ["last_name", "Last name"], ["birth_date", "Birth date"], ["member_id", "Member ID"], ["phone", "Phone"], ["email", "Email"],
   ["address", "Address"], ["city", "City, added to the address"], ["state", "State, added to the address"], ["zip", "ZIP"],
   ["current_coverage", "Current coverage"], ["status", "Customer status"], ["join_date", "Join date"], ["notes", "Notes"],
 ] as const;
 
 /** What a column can say about a policy. Each line then makes one. */
 export const policyChoices = [
-  ["product", "Product"], ["policy_number", "Member ID, as the policy number"], ["effective_date", "Effective date"], ["end_date", "Last coverage date"],
+  ["product", "Product"], ["policy_number", "Policy number"], ["effective_date", "Effective date"], ["end_date", "Last coverage date"],
   ["sale_date", "Signature date, as the sale date"], ["policy_status", "Policy status"], ["allowance", "Healthy Options Allowance"],
 ] as const;
 

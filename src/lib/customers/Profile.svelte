@@ -93,6 +93,7 @@
             <dl class="facts">
               <dt>Age</dt><dd>{age(r.birth_date as string | null) ?? "Unknown"}</dd>
               <dt>Born</dt><dd>{day(r.birth_date as string | null)}</dd>
+              <dt>Member ID</dt><dd>{r.member_id ?? "Not set"}</dd>
               <dt>Phone</dt><dd>{r.phone ?? "Not set"}</dd>
               <dt>Email</dt><dd>{r.email ?? "Not set"}</dd>
               <dt>Address</dt><dd>{[r.address, r.zip].filter(Boolean).join(" ") || "Not set"}</dd>

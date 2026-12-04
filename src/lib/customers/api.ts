@@ -2,7 +2,7 @@ import { call, type Receipt, type Row } from "$lib/app/call";
 
 export type Status = "lead" | "prospect" | "client" | "inactive";
 export type Listed = {
-  id: string; name: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; zip: string | null; county_fips: string | null;
+  id: string; name: string; first_name: string | null; last_name: string | null; member_id: string | null; email: string | null; phone: string | null; zip: string | null; county_fips: string | null;
   birth_date: string | null; status: Status; status_pinned: number; do_not_contact: number; permission: string; permission_refused: number;
   permission_channels: string; review: string; join_date: string | null; version: number; next_follow_up: string | null; in_force: number; interests: string;
 };
@@ -89,7 +89,7 @@ export const fullName = (first: string | null | undefined, last: string | null |
 
 export const secretName = (field: string) => (field === "ssn" ? "Social Security number" : "Medicare ID");
 export const fieldNames: Record<string, string> = {
-  name: "Name", first_name: "First name", last_name: "Last name", email: "Email", phone: "Phone", address: "Address", zip: "ZIP", county_fips: "County", birth_date: "Birth date",
+  name: "Name", first_name: "First name", last_name: "Last name", email: "Email", phone: "Phone", address: "Address", zip: "ZIP", county_fips: "County", birth_date: "Birth date", member_id: "Member ID",
   current_coverage: "Current coverage", join_date: "Join date", status: "Status", notes: "Notes", permission: "Contact permission",
   ssn: "Social Security number", medicare_id: "Medicare ID",
 };
@@ -99,7 +99,7 @@ export const whyName: Record<string, string> = {
   channel_not_allowed: "Not allowed on this channel", unknown: "Permission unknown", unverified: "Permission unverified", no_address: "No address",
 };
 export const matchName: Record<string, string> = {
-  email: "the same email", phone: "the same phone", name_and_birth: "the same name and birth date", ssn: "the same Social Security number", medicare_id: "the same Medicare ID",
+  email: "the same email", phone: "the same phone", name_and_birth: "the same name and birth date", member_id: "the same member ID", ssn: "the same Social Security number", medicare_id: "the same Medicare ID",
 };
 export const matchText = (l: Likely) => l.why.map((w) => matchName[w] ?? w).join(" and ");
 export const list = (json: unknown): string[] => { try { const v = JSON.parse(String(json)); return Array.isArray(v) ? v : []; } catch { return []; } };

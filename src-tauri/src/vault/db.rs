@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     crate::scan::LINES,
     crate::records::customers::NAME_PARTS,
     crate::records::cms::files::MIGRATION,
+    crate::records::customers::MEMBER_ID,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
@@ -438,6 +439,47 @@ mod tests {
     }
 
     #[test]
+    fn member_ids_kept_as_policy_numbers_move_to_their_customer() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let at = MIGRATIONS.iter().position(|m| *m == crate::records::customers::MEMBER_ID).unwrap();
+        migrate(&mut db, &MIGRATIONS[..at]).unwrap();
+        for id in ["one", "two", "differ", "plain"] {
+            db.execute(
+                "INSERT INTO customer (id, name, version, created_at, updated_at) VALUES (?1, 'Ada Lark', 1, 0, 0)",
+                [id],
+            )
+            .unwrap();
+        }
+        for (id, customer, number) in [
+            ("p1", "one", "H10000001"),
+            ("p2", "two", "H10000002"),
+            ("p3", "two", "H10000002"),
+            ("p4", "differ", "H10000003"),
+            ("p5", "differ", "H10000004"),
+            ("p6", "plain", "ABC-55"),
+        ] {
+            db.execute(
+                "INSERT INTO policy (id, customer_id, plan_name, plan_type, carrier, policy_number, version,
+                    created_at, updated_at) VALUES (?1, ?2, 'Plan', 'PPO', 'Carrier', ?3, 1, 0, 0)",
+                [id, customer, number],
+            )
+            .unwrap();
+        }
+        migrate(&mut db, MIGRATIONS).unwrap();
+        let member = |id: &str| -> Option<String> {
+            db.query_row("SELECT member_id FROM customer WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(member("one").as_deref(), Some("H10000001"));
+        assert_eq!(member("two").as_deref(), Some("H10000002"));
+        // Two numbers can't say which one is the person's.
+        assert_eq!(member("differ"), None);
+        assert_eq!(member("plain"), None);
+        let kept: String =
+            db.query_row("SELECT policy_number FROM policy WHERE id = 'p1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, "H10000001");
+    }
+
+    #[test]
     fn a_later_migration_that_fails_takes_the_earlier_ones_back() {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db, &MIGRATIONS[..1]).unwrap();
@@ -648,7 +690,7 @@ mod tests {
     fn an_older_vault_keeps_its_plan_data_when_cms_figure_tables_arrive() {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS.iter().position(|m| *m == crate::records::cms::files::MIGRATION).unwrap();
         migrate(&mut db, &MIGRATIONS[..before]).unwrap();
         db.execute_batch(
             "INSERT INTO cms_dataset VALUES (2027, 'plans.csv, areas.csv', 'October', 100);

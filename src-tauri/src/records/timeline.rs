@@ -129,6 +129,7 @@ fn field_name(field: &str) -> Option<&'static str> {
         "zip" => "ZIP",
         "county_fips" => "county",
         "birth_date" => "birth date",
+        "member_id" => "member ID",
         "current_coverage" => "current coverage",
         "notes" => "notes",
         "join_date" => "join date",

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     Batch, Receipt, Row, commands::linked, consent, counties, date, live, one_of, only, parse_date, policies,
-    rows, text, today,
+    protected, rows, text, today,
 };
 use crate::{
     app::{App, read, write},
@@ -26,6 +26,8 @@ const EDITABLE: &[&str] = &[
     "zip",
     "county_fips",
     "birth_date",
+    // The carrier's number for the person, such as H12345678. Not the number of a policy.
+    "member_id",
     "current_coverage",
     "notes",
     "join_date",
@@ -44,6 +46,7 @@ fn validate(patch: &mut Row) -> Result<()> {
     text(patch, "county_fips", 5, false)?;
     text(patch, "current_coverage", 500, false)?;
     text(patch, "notes", 20_000, false)?;
+    text(patch, "member_id", 30, false)?;
     date(patch, "birth_date")?;
     date(patch, "join_date")?;
     one_of(patch, "status", STATUSES)?;
@@ -53,6 +56,15 @@ fn validate(patch: &mut Row) -> Result<()> {
         let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
         if !(digits(parts[0], 5) && (parts.len() == 1 || parts.len() == 2 && digits(parts[1], 4))) {
             return invalid("zip", Reason::Format);
+        }
+    }
+    if let Some(Value::String(id)) = patch.get("member_id") {
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ' ') {
+            return invalid("member_id", Reason::Format);
+        }
+        // A Social Security number or Medicare ID is sealed in its own place, never kept here.
+        if protected::FIELDS.iter().any(|f| protected::parse(*f, id).is_ok()) {
+            return invalid("member_id", Reason::NotAllowed);
         }
     }
     if let Some(Value::String(county)) = patch.get("county_fips")
@@ -224,6 +236,23 @@ UPDATE customer SET
     last_name = CASE WHEN instr(trim(name), ' ') = 0 THEN NULL
         ELSE substr(trim(name), length(rtrim(trim(name), replace(trim(name), ' ', ''))) + 1) END;
 CREATE INDEX customer_last_name ON customer (last_name COLLATE NOCASE, first_name COLLATE NOCASE) WHERE deleted_at IS NULL;
+";
+
+/// The carrier's member ID of a customer. Scans kept it as the policy number before, so a customer whose
+/// policies have one number of that shape gets it. The policies keep their number.
+pub const MEMBER_ID: &str = "
+ALTER TABLE customer ADD COLUMN member_id TEXT;
+UPDATE customer SET member_id = (
+    SELECT min(p.policy_number) FROM policy p
+    WHERE p.customer_id = customer.id AND p.deleted_at IS NULL
+        AND p.policy_number GLOB '[A-Z][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+)
+WHERE (
+    SELECT count(DISTINCT p.policy_number) FROM policy p
+    WHERE p.customer_id = customer.id AND p.deleted_at IS NULL
+        AND p.policy_number GLOB '[A-Z][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+) = 1;
+CREATE INDEX customer_member_id ON customer (member_id) WHERE deleted_at IS NULL AND member_id IS NOT NULL;
 ";
 
 pub fn save_all(
@@ -452,7 +481,7 @@ pub fn get(db: &Connection, id: &str) -> Result<Customer> {
 const NEXT_FOLLOW_UP: &str = "SELECT min(due_date) AS due_date FROM task
     WHERE customer_id = ?1 AND is_follow_up = 1 AND state = 'open' AND deleted_at IS NULL";
 
-const LIST: &str = "SELECT c.id, c.name, c.first_name, c.last_name, c.email, c.phone, c.zip, c.county_fips, c.birth_date, c.status,
+const LIST: &str = "SELECT c.id, c.name, c.first_name, c.last_name, c.member_id, c.email, c.phone, c.zip, c.county_fips, c.birth_date, c.status,
         c.status_pinned, c.do_not_contact, c.permission, c.permission_refused, c.permission_channels, c.review, c.join_date, c.version,
         (SELECT min(t.due_date) FROM task t WHERE t.customer_id = c.id AND t.is_follow_up = 1
             AND t.state = 'open' AND t.deleted_at IS NULL) AS next_follow_up,
@@ -738,12 +767,18 @@ mod tests {
             ("zip", "4504"),
             ("zip", "45040-1-2"),
             ("county_fips", "39000"),
+            ("member_id", "H1234/5678"),
+            ("member_id", "H12345678901234567890123456789X"),
+            // Protected numbers are sealed in their own place.
+            ("member_id", "123-45-6789"),
+            ("member_id", "1EG4-TE5-MK73"),
         ] {
             let error = add(&mut db, row! { "name" => "A", field => value }).unwrap_err();
             assert!(matches!(error, AppError::Invalid { field: f, .. } if f == field), "{field}");
         }
         assert!(add(&mut db, row! { "name" => " " }).is_err());
         assert!(add(&mut db, row! { "name" => "A", "deleted_at" => 1 }).is_err());
+        assert!(add(&mut db, row! { "name" => "A", "member_id" => "H12345678" }).is_ok());
     }
 
     #[test]
