@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actionsFor, addVisit, ago, cap, hrefOf, isPinned, parseVisits, pin, recordAt, removeRecord, rename, type Visit } from "../src/lib/app/recents";
+import { actionsFor, addVisit, ago, cap, dropLost, hitRecord, hrefOf, isPinned, parseVisits, pin, recordAt, removeRecord, rename, type Visit } from "../src/lib/app/recents";
 
 const visit = (id: string, at = 0, name = `Name ${id}`): Visit => ({ kind: "customer", id, name, at });
 const ids = (list: Visit[]) => list.map((v) => v.id);
@@ -111,4 +111,19 @@ test("commands for a record open pages that read what they are given", () => {
       expect(() => read(`src/routes${route}/+page.svelte`)).not.toThrow();
     }
   }
+});
+
+test("records removed from storage meanwhile drop out, and nothing else does", () => {
+  const before = [visit("a"), visit("b"), visit("c")];
+  const stored = [visit("a"), visit("c")];
+  // "d" was added on screen and isn't saved yet, so it stays.
+  const onScreen = [visit("d"), ...before];
+  expect(ids(dropLost(onScreen, before, stored))).toEqual(["d", "a", "c"]);
+  expect(dropLost(onScreen, before, before)).toBe(onScreen);
+  expect(dropLost(onScreen, [], [])).toBe(onScreen);
+});
+
+test("a search result is a record when its kind is one", () => {
+  expect(hitRecord({ kind: "plan", id: "p1", title: "Gold" }, 5)).toEqual({ kind: "plan", id: "p1", name: "Gold", at: 5 });
+  expect(hitRecord({ kind: "activity", id: "a1", title: "Call" }, 5)).toBeNull();
 });

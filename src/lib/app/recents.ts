@@ -29,6 +29,10 @@ export function recordAt(path: string): RecordRef | null {
 
 export const hrefOf = (r: RecordRef) => paths[r.kind] + encodeURIComponent(r.id);
 
+/** A search result as a record, so it can be pinned. Null for a kind that isn't one. */
+export const hitRecord = (hit: { kind: string; id: string; title: string }, at: number): Visit | null =>
+  isKind(hit.kind) ? { kind: hit.kind, id: hit.id, name: hit.title, at } : null;
+
 /** Text that doesn't read as a list gives an empty one, so the palette always opens. */
 export function parseVisits(body: string | null): Visit[] {
   try {
@@ -65,6 +69,13 @@ export function pin(pins: Visit[], visit: Visit): Visit[] {
 }
 
 export const removeRecord = (list: Visit[], record: RecordRef): Visit[] => (list.some((v) => sameRecord(v, record)) ? list.filter((v) => !sameRecord(v, record)) : list);
+
+/**
+ * Drops records that were stored before and are gone from storage now, because removing a record for good
+ * also takes it out of the stored lists. Same list when nothing was lost, so a stale list never brings one back.
+ */
+export const dropLost = (list: Visit[], before: Visit[], stored: Visit[]): Visit[] =>
+  before.filter((v) => !isPinned(stored, v)).reduce(removeRecord, list);
 
 /** How long ago, in words, such as "10 min ago". */
 export function ago(at: number, now: number): string {

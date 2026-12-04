@@ -42,7 +42,11 @@
 
   async function remove() {
     const receipt = await act(() => documents.remove([id]), "Moved to Trash");
-    if (receipt) await goto("/documents");
+    if (receipt) {
+      await goto("/documents");
+      // After leaving, so the page can't record the visit again. Undo brings it back on the next visit.
+      void memory.forget({ kind: "document", id });
+    }
     return receipt !== null;
   }
 

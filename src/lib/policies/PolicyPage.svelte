@@ -29,7 +29,11 @@
 
   async function remove() {
     const receipt = await act(() => policies.remove(id), "Moved to Trash");
-    if (receipt) await goto("/policies");
+    if (receipt) {
+      await goto("/policies");
+      // After leaving, so the page can't record the visit again. Undo brings it back on the next visit.
+      void memory.forget({ kind: "policy", id });
+    }
     return receipt !== null;
   }
 </script>

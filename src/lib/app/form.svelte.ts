@@ -2,8 +2,17 @@ import { beforeNavigate, goto } from "$app/navigation";
 import { onDestroy, onMount } from "svelte";
 import { asError, call, changed, explain, offerUndo, type Receipt, type Row } from "./call";
 import { Pace } from "./pace";
+import { firstToAsk } from "./shortcuts";
 
 type Values = Record<string, string | boolean>;
+
+// Forms on screen, oldest first. Before the window closes, the newest one with changes asks first.
+const open: Form[] = [];
+
+/** Closes the window once every form with changes has had its say. A form that asks stops it, and closes again after its answer. */
+export function closeWindow() {
+  if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+}
 
 /** A form that sends only what changed, keeps input after errors, and saves an encrypted draft. */
 export class Form {
@@ -38,17 +47,25 @@ export class Form {
       navigation.cancel();
       this.leaving = navigation.to.url;
     });
-    // The window is about to close. Shell closes it unless a form has a question first.
+    // The window is about to close. Shell closes it unless a form has a question first. One form asks at a time.
     const closing = (event: Event) => {
-      if (this.#done || !this.dirty) return;
+      if (event.defaultPrevented || firstToAsk(open, (form) => form.#asks()) !== this) return;
       event.preventDefault();
       this.leaving = "close";
     };
     onMount(() => {
+      open.push(this);
       document.addEventListener("app-close", closing);
-      return () => document.removeEventListener("app-close", closing);
+      return () => {
+        open.splice(open.indexOf(this), 1);
+        document.removeEventListener("app-close", closing);
+      };
     });
     onDestroy(() => this.#pace.stop());
+  }
+
+  #asks() {
+    return !this.#done && this.dirty;
   }
 
   get dirty() {
@@ -109,7 +126,8 @@ export class Form {
     const to = this.leaving;
     this.#done = true;
     this.leaving = null;
-    if (to === "close") void call("window_close");
+    // Other forms may still have changes, so the close goes through them before the window shuts.
+    if (to === "close") closeWindow();
     else if (to) void goto(to);
   }
 

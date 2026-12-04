@@ -19,7 +19,7 @@
   }
 </script>
 
-<Button variant="ghost" size="icon" class="pin-toggle" aria-pressed={pinned} aria-label={pinned ? `Unpin ${name}` : `Pin ${name}`}
+<Button variant="ghost" size="icon" class="pin-toggle" aria-pressed={pinned} aria-label="Pin {name}"
   title={pinned ? "Unpin from search" : "Pin to search"} onclick={toggle}>
   {#if pinned}<PinOff aria-hidden="true" />{:else}<Pin aria-hidden="true" />{/if}
 </Button>

@@ -210,6 +210,7 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
         "DELETE FROM draft WHERE instr(key, ?1) > 0 OR (key = 'view:last' AND instr(body, ?1) > 0)",
         [id],
     )?;
+    forget_visits(db, table, id)?;
     // A saved view can hold a customer's name as its search text.
     if table == "customer" {
         let name = image(db, table, id)?["name"].as_str().unwrap_or_default().to_lowercase();
@@ -232,6 +233,38 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
             ),
             params![id, now() as i64, LINK_GONE, batch],
         )?;
+    }
+    Ok(())
+}
+
+/// The palette's pinned and recent records, saved as drafts. Each lists `[{kind, id, name, at}]`.
+const VISITS: [&str; 2] = ["pins:v1", "recent:v1"];
+
+/// Takes a purged record out of the pinned and recent lists, since they hold its name.
+fn forget_visits(db: &Connection, kind: &str, id: &str) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    for key in VISITS {
+        let Some(body) = db
+            .query_row("SELECT body FROM draft WHERE key = ?1", [key], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            continue;
+        };
+        // A list that doesn't parse can't be filtered, and it could still hold the name.
+        let Ok(Value::Array(mut list)) = serde_json::from_str::<Value>(&body) else {
+            db.execute("DELETE FROM draft WHERE key = ?1", [key])?;
+            continue;
+        };
+        let before = list.len();
+        list.retain(|v| !(v["kind"] == kind && v["id"] == id));
+        if list.len() == before {
+            continue;
+        }
+        if list.is_empty() {
+            db.execute("DELETE FROM draft WHERE key = ?1", [key])?;
+        } else {
+            db.execute("UPDATE draft SET body = ?2 WHERE key = ?1", [key, &Value::Array(list).to_string()])?;
+        }
     }
     Ok(())
 }
@@ -773,6 +806,31 @@ mod tests {
         super::super::purge(&mut db, &batch).unwrap();
         let left: String = db.query_row("SELECT group_concat(key) FROM draft", [], |r| r.get(0)).unwrap();
         assert_eq!(left, "views:tasks");
+    }
+
+    #[test]
+    fn purging_a_record_takes_it_out_of_pinned_and_recent() {
+        let mut db = memory();
+        let gone = add(&mut db, "customer", row! { "name" => "Wilhelmina Quill" });
+        let kept = add(&mut db, "customer", row! { "name" => "Otto Bramble" });
+        let visit =
+            |id: &str, name: &str| format!(r#"{{"kind":"customer","id":"{id}","name":"{name}","at":1}}"#);
+        let both = format!("[{},{}]", visit(&gone, "Wilhelmina Quill"), visit(&kept, "Otto Bramble"));
+        db.execute("INSERT INTO draft VALUES ('recent:v1', ?1, 0)", [&both]).unwrap();
+        db.execute(
+            "INSERT INTO draft VALUES ('pins:v1', ?1, 0)",
+            [format!("[{}]", visit(&gone, "Wilhelmina Quill"))],
+        )
+        .unwrap();
+        let batch = trash(&mut db, "customer", &gone);
+        age(&db, "customer", DAYS + 1);
+        purge_expired(&mut db, now() as i64).unwrap();
+        let recent: String =
+            db.query_row("SELECT body FROM draft WHERE key = 'recent:v1'", [], |r| r.get(0)).unwrap();
+        assert!(!recent.contains(&gone) && !recent.contains("Wilhelmina"), "{recent}");
+        assert!(recent.contains(&kept), "{recent}");
+        assert_eq!(count(&db, "SELECT count(*) FROM draft WHERE key = 'pins:v1'", []).unwrap(), 0);
+        assert!(live(&db, "customer", &gone).is_err(), "{batch}");
     }
 
     #[test]

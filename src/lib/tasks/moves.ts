@@ -5,16 +5,18 @@ export type Pick = { label: string; day: string };
 const parts = (text: string) => text.split("-").map(Number);
 const weekday = (text: string) => { const [y, m, d] = parts(text); return new Date(y, m - 1, d).getDay(); };
 
-/** Quick days to move a task to, counted from the user's local today. */
+/** Quick days to move a task to, counted from the user's local today. Each day shows once. */
 export function picks(today: string): Pick[] {
   // Monday is 1. From a Monday, the next one is a week away.
   const toMonday = (8 - weekday(today)) % 7 || 7;
-  return [
+  const all = [
     { label: "Tomorrow", day: addDays(today, 1) },
     { label: "In 2 days", day: addDays(today, 2) },
     { label: "Next Monday", day: addDays(today, toMonday) },
     { label: "Next week", day: addDays(today, 7) },
   ];
+  // Two picks for the same day would both look pressed. The first name wins.
+  return all.filter((p, i) => all.findIndex((q) => q.day === p.day) === i);
 }
 
 /** A day with its weekday, like "Thu, Dec 10". The year shows only when it isn't this year's. */

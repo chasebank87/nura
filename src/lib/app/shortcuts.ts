@@ -75,3 +75,17 @@ export function nowTime(now = new Date()): string {
 
 /** The task a quick follow-up date adds. */
 export const followTitle = (type: string | undefined) => (type ? `Follow up on ${type.toLowerCase()}` : "Follow up");
+
+/** Which open form asks first before the window closes: the newest one with changes, so a sheet answers before the page under it. */
+export function firstToAsk<T>(open: readonly T[], asks: (form: T) => boolean): T | undefined {
+  return open.findLast(asks);
+}
+
+/** A number that changes with each hand-off to the full form, so a full form that is already open reads the new draft. */
+export const handoffOf = (state: unknown): number | undefined => {
+  const n = (state as { handoff?: unknown } | null)?.handoff;
+  return typeof n === "number" ? n : undefined;
+};
+
+/** The page state that marks a new hand-off. */
+export const handoff = (now = Date.now()) => ({ handoff: now }) as App.PageState;

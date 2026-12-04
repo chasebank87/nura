@@ -1,10 +1,12 @@
 // The setup list on Today. Every tick comes from the app's own state, never from a click.
 
+import type { BackupStatus } from "$lib/settings/api";
+
 export type Reminders = { state: "unavailable" | "ask" | "denied" | "allowed"; prefs: { tasks: boolean; events: boolean; daily: boolean } };
 
 /** What Today knows. `undefined` means that status couldn't be read, so its step is left out. */
 export type Facts = {
-  backup?: { folder: string | null; last_verified: number | null };
+  backup?: Pick<BackupStatus, "schedule" | "folder" | "folder_available" | "last_verified">;
   customers?: number;
   reminders?: Reminders;
   /** Plan years with CMS data on this Mac. */
@@ -21,10 +23,14 @@ export const DISMISSED = "setup:dismissed";
 export function steps(f: Facts): Step[] {
   const list: Step[] = [];
   if (f.backup) {
-    const done = f.backup.folder !== null && f.backup.last_verified !== null;
+    const { schedule, folder, folder_available, last_verified } = f.backup;
+    const done = folder !== null && folder_available && schedule !== "off" && last_verified !== null;
+    const detail = done ? `Nura backs up your vault ${schedule === "daily" ? "every day" : "every week"}, and a backup opened correctly when tested.`
+      : folder !== null && !folder_available ? "Nura can't reach your backup folder. Connect it or choose another folder."
+      : folder !== null && last_verified !== null ? "Scheduled backups are off. Choose daily or weekly backups."
+      : "Choose a backup folder and make a backup. Nura tests that it opens.";
     list.push({
-      key: "backup", title: "Set up backups", done,
-      detail: done ? "Nura backs up your vault, and a backup opened correctly when tested." : "Choose a backup folder and make a backup. Nura tests that it opens.",
+      key: "backup", title: "Set up backups", done, detail,
       actions: [{ label: "Set up backups", href: "/settings/backup" }],
     });
   }
@@ -42,7 +48,7 @@ export function steps(f: Facts): Step[] {
     const done = state === "allowed" && (prefs.tasks || prefs.events || prefs.daily);
     list.push({
       key: "reminders", title: "Turn on reminders", done,
-      detail: done ? "Your Mac reminds you about tasks and events." : "Let your Mac remind you about tasks and events, even while Nura is closed.",
+      detail: done ? `Reminders are on for ${remindersOn(prefs)}.` : "Let your Mac remind you about tasks and events, even while Nura is closed.",
       actions: [{ label: "Turn on reminders", href: "/settings/reminders" }],
     });
   }
@@ -57,10 +63,23 @@ export function steps(f: Facts): Step[] {
   return list;
 }
 
+function remindersOn(prefs: Reminders["prefs"]): string {
+  const on = [prefs.tasks && "timed tasks", prefs.events && "events", prefs.daily && "the daily reminder"].filter((x): x is string => !!x);
+  return on.length < 3 ? on.join(" and ") : `${on.slice(0, -1).join(", ")}, and ${on.at(-1)}`;
+}
+
 export const progress = (list: Step[]) => ({ done: list.filter((s) => s.done).length, n: list.length });
 
 /** Every step that could be checked is done. An empty list is not finished: nothing was known. */
 export const finished = (list: Step[]) => list.length > 0 && list.every((s) => s.done);
+
+/**
+ * Hide the list for good only when every status was read and every step is done.
+ * A status that failed to load could still be undone, so it keeps the list around.
+ * Reminders that this Mac can't show still count as read.
+ */
+export const settled = (f: Facts) =>
+  f.backup !== undefined && f.customers !== undefined && f.reminders !== undefined && f.planYears !== undefined && finished(steps(f));
 
 /** Show the card once everything is read, while it hasn't been hidden and something is left to do. */
 export const showSetup = (loaded: boolean, dismissed: boolean, list: Step[]) => loaded && !dismissed && list.some((s) => !s.done);

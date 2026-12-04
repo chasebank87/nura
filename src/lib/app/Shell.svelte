@@ -13,6 +13,7 @@
   import Notices from "$lib/settings/Notices.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
   import { call, changed, undoLast } from "./call";
+  import { closeWindow } from "./form.svelte";
   import Island from "./Island.svelte";
   import Palette from "./Palette.svelte";
   import { places, sectionOf } from "./places";
@@ -84,12 +85,12 @@
       const button = document.querySelector<HTMLButtonElement>("button[type=submit][form=quick-log]");
       if (button && !button.disabled) button.form?.requestSubmit(button);
     } else if (quick && command === "close") {
-      // The sheet asks about its changes the way a form does.
-      if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+      // The sheet asks about its changes first, then any form under it.
+      closeWindow();
     } else if (dialogOpen()) {
       return;
     } else if (command === "close") {
-      if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+      closeWindow();
     } else if (command === "new") {
       const to = newPage(page.url.pathname);
       if (to) void goto(to);

@@ -1,10 +1,12 @@
 // The setup list on Today: ticks come from state, and the card knows when to leave.
 import { expect, test } from "bun:test";
-import { finished, progress, showSetup, steps, type Facts, type Reminders } from "../src/lib/today/setup";
+import { finished, progress, settled, showSetup, steps, type Facts, type Reminders } from "../src/lib/today/setup";
 
 const on: Reminders = { state: "allowed", prefs: { tasks: true, events: false, daily: false } };
-const fresh: Facts = { backup: { folder: null, last_verified: null }, customers: 0, reminders: { ...on, state: "ask" }, planYears: [], year: 2027 };
-const ready: Facts = { backup: { folder: "/Volumes/Backup", last_verified: 1_700_000_000 }, customers: 12, reminders: on, planYears: [2026, 2027], year: 2027 };
+const unset = { schedule: "off", folder: null, folder_available: false, last_verified: null } as const;
+const backedUp = { schedule: "daily", folder: "/Volumes/Backup", folder_available: true, last_verified: 1_700_000_000 } as const;
+const fresh: Facts = { backup: unset, customers: 0, reminders: { ...on, state: "ask" }, planYears: [], year: 2027 };
+const ready: Facts = { backup: backedUp, customers: 12, reminders: on, planYears: [2026, 2027], year: 2027 };
 const done = (f: Facts) => Object.fromEntries(steps(f).map((s) => [s.key, s.done]));
 
 test("a new vault has four open steps, each with an action", () => {
@@ -16,10 +18,42 @@ test("a new vault has four open steps, each with an action", () => {
   expect(showSetup(true, false, list)).toBe(true);
 });
 
-test("backups need a folder and a verified backup", () => {
-  expect(done({ ...fresh, backup: { folder: "/x", last_verified: null } }).backup).toBe(false);
-  expect(done({ ...fresh, backup: { folder: null, last_verified: 1 } }).backup).toBe(false);
-  expect(done({ ...fresh, backup: { folder: "/x", last_verified: 1 } }).backup).toBe(true);
+test("backups need a folder, a verified backup, a schedule, and a folder Nura can reach", () => {
+  expect(done({ ...fresh, backup: { ...backedUp, last_verified: null } }).backup).toBe(false);
+  expect(done({ ...fresh, backup: { ...backedUp, folder: null } }).backup).toBe(false);
+  expect(done({ ...fresh, backup: { ...backedUp, schedule: "off" } }).backup).toBe(false);
+  expect(done({ ...fresh, backup: { ...backedUp, folder_available: false } }).backup).toBe(false);
+  expect(done({ ...fresh, backup: backedUp }).backup).toBe(true);
+  expect(done({ ...fresh, backup: { ...backedUp, schedule: "weekly" } }).backup).toBe(true);
+});
+
+test("the backup text says what is true", () => {
+  const detail = (backup: Facts["backup"]) => steps({ ...fresh, backup }).find((s) => s.key === "backup")?.detail;
+  expect(detail(backedUp)).toBe("Nura backs up your vault every day, and a backup opened correctly when tested.");
+  expect(detail({ ...backedUp, schedule: "weekly" })).toContain("every week");
+  expect(detail({ ...backedUp, schedule: "off" })).toBe("Scheduled backups are off. Choose daily or weekly backups.");
+  expect(detail({ ...backedUp, folder_available: false })).toBe("Nura can't reach your backup folder. Connect it or choose another folder.");
+  expect(detail(unset)).toBe("Choose a backup folder and make a backup. Nura tests that it opens.");
+});
+
+test("the reminders text names only what is switched on", () => {
+  const detail = (prefs: Reminders["prefs"]) => steps({ ...fresh, reminders: { state: "allowed", prefs } }).find((s) => s.key === "reminders")?.detail;
+  expect(detail({ tasks: true, events: false, daily: false })).toBe("Reminders are on for timed tasks.");
+  expect(detail({ tasks: false, events: true, daily: true })).toBe("Reminders are on for events and the daily reminder.");
+  expect(detail({ tasks: true, events: true, daily: true })).toBe("Reminders are on for timed tasks, events, and the daily reminder.");
+});
+
+test("the list hides for good only when every status was read and every step is done", () => {
+  expect(settled(ready)).toBe(true);
+  expect(settled(fresh)).toBe(false);
+  // One status failed to load: the rest are done, but that one might not be.
+  for (const key of ["backup", "customers", "reminders", "planYears"] as const) {
+    const partial = { ...ready, [key]: undefined };
+    expect(finished(steps(partial))).toBe(true);
+    expect(settled(partial)).toBe(false);
+  }
+  // A Mac that can't show reminders was still read.
+  expect(settled({ ...ready, reminders: { ...on, state: "unavailable" } })).toBe(true);
 });
 
 test("reminders count only when allowed and something is switched on", () => {

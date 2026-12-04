@@ -5,7 +5,7 @@
   import { Input } from "$lib/components/ui/input";
   import { Pin, PinOff } from "@lucide/svelte";
   import { call, undo, undos } from "./call";
-  import { actionsFor, ago, hrefOf, isPinned, kindNames, type Visit } from "./recents";
+  import { actionsFor, ago, hitRecord, hrefOf, isPinned, kindNames, type Visit } from "./recents";
   import { memory } from "./recents.svelte";
 
   let { open = $bindable() }: { open: boolean } = $props();
@@ -48,7 +48,7 @@
     ...context.map(([title, to]) => ({ group: forHere, title, detail: "", key: to, run: () => goto(to) })),
     ...pins.map((v) => opener(v, "Pinned", kindNames[v.kind])),
     ...visited.map((v) => opener(v, "Recent", `${kindNames[v.kind]}, ${ago(v.at, now)}`)),
-    ...hits.map((h) => ({ group: places[h.kind][0], title: h.title, detail: h.detail ?? "", key: h.kind + h.id, run: () => goto(places[h.kind][1] + h.id) })),
+    ...hits.map((h) => ({ group: places[h.kind][0], title: h.title, detail: h.detail ?? "", key: h.kind + h.id, record: hitRecord(h, now) ?? undefined, run: () => goto(places[h.kind][1] + h.id) })),
     ...offered.map(([title, to]) => ({ group: "Actions", title, detail: "", key: to, run: () => goto(to) })),
     ...(clearable ? [{ group: "Actions", title: "Clear recent", detail: "Pins stay", key: "clear-recent", run: () => memory.clearRecent() }] : []),
     ...recent.map((c) => ({ group: "Undo a change", title: `Undo: ${c.label}`, detail: "", key: c.batch, run: () => undo(c.batch) })),
@@ -105,22 +105,27 @@
       {#each items as item, i (item.group + item.key)}
         {#if i === 0 || items[i - 1].group !== item.group}<li role="presentation" class="text-muted-foreground px-3 pt-3 text-sm font-bold">{item.group}</li>{/if}
         {@const pinned = item.record && memory.isPinned(item.record)}
-        <li id="hit-{i}" role="option" aria-selected={i === active}>
-          <button type="button" tabindex="-1" class="hit" onpointermove={() => (active = i)} onclick={() => pick(item)}><b>{item.title}</b> <span class="text-muted-foreground">{item.detail}</span></button>
+        <!-- The search box handles the keys. A record row says it can be pinned with ⌘P, so the pin button is for the mouse only. -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <li id="hit-{i}" role="option" aria-selected={i === active} aria-keyshortcuts={item.record ? "Meta+P" : undefined}
+          aria-describedby={item.record ? (pinned ? "pin-on" : "pin-off") : undefined} onpointermove={() => (active = i)} onclick={() => pick(item)}>
+          <span class="hit"><b>{item.title}</b> <span class="text-muted-foreground">{item.detail}</span></span>
           {#if item.record}
             {@const record = item.record}
-            <button type="button" tabindex="-1" class="pin" onpointermove={() => (active = i)} aria-pressed={pinned} aria-label="{pinned ? 'Unpin' : 'Pin'} {item.title}" aria-keyshortcuts="Meta+P"
-              title="{pinned ? 'Unpin' : 'Pin'} (⌘P)" onclick={() => toggle(record)}>{#if pinned}<PinOff size={15} aria-hidden="true" />{:else}<Pin size={15} aria-hidden="true" />{/if}</button>
+            <button type="button" tabindex="-1" aria-hidden="true" class="pin" aria-pressed={pinned} title="{pinned ? 'Unpin' : 'Pin'} (⌘P)"
+              onclick={(event) => { event.stopPropagation(); toggle(record); }}>{#if pinned}<PinOff size={15} aria-hidden="true" />{:else}<Pin size={15} aria-hidden="true" />{/if}</button>
           {/if}
         </li>
       {/each}
     </ul>
+    <span id="pin-on" hidden>Pinned. Command-P unpins it.</span>
+    <span id="pin-off" hidden>Command-P pins it to the top of search.</span>
   </Dialog.Content>
 </Dialog.Root>
 
 <style>
-  li[role="option"] { position: relative; }
-  .hit { width: 100%; text-align: left; padding: 9px 14px; border-radius: 20px; }
+  li[role="option"] { position: relative; cursor: default; }
+  .hit { display: block; width: 100%; text-align: left; padding: 9px 14px; border-radius: 20px; }
   .hit:has(+ .pin) { padding-right: 48px; }
   [aria-selected="true"] .hit { background: var(--accent); }
   .pin { position: absolute; top: 50%; right: 8px; display: grid; place-items: center; width: 30px; height: 30px; translate: 0 -50%; border-radius: var(--pebble-3); color: var(--muted-foreground); opacity: 0.55; transition: opacity 0.2s, background 0.2s, border-radius 0.4s ease-out; }

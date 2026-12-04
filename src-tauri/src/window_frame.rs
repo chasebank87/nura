@@ -2,6 +2,10 @@
 //!
 //! The frame holds no client data, so it lives in a small JSON file next to the vault, not in it.
 //! All numbers are logical points, which is how macOS places windows across displays.
+//!
+//! `x` and `y` are the outer frame's top left, title bar included, and `width` and `height` the
+//! content size. `inset` is how far the content starts below the outer top. The window builder
+//! places the content, not the outer frame, so restoring adds the inset back.
 
 use std::{
     fs,
@@ -35,6 +39,9 @@ pub struct Frame {
     pub maximized: bool,
     #[serde(default)]
     pub fullscreen: bool,
+    /// Title bar height. Older files have none, which costs one title bar of drift once.
+    #[serde(default)]
+    pub inset: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,9 +66,16 @@ impl Frame {
     }
 
     fn usable(&self) -> bool {
-        [self.x, self.y, self.width, self.height].iter().all(|n| n.is_finite())
+        [self.x, self.y, self.width, self.height, self.inset].iter().all(|n| n.is_finite())
             && self.width > 0.0
             && self.height > 0.0
+            && self.inset >= 0.0
+            && self.inset < self.height
+    }
+
+    /// Where the builder must put the content so the outer frame lands at `x` and `y`.
+    pub fn content_origin(&self) -> (f64, f64) {
+        (self.x, self.y + self.inset)
     }
 }
 
@@ -86,6 +100,7 @@ fn centered(area: &Rect) -> Frame {
         height,
         maximized: false,
         fullscreen: false,
+        inset: 0.0,
     }
 }
 
@@ -103,10 +118,12 @@ pub fn place(saved: Option<Frame>, areas: &[Rect]) -> Option<Frame> {
         // Its display is gone. Start fresh on the main one, and drop the old zoom too.
         return Some(centered(main));
     };
-    let (width, height) = clamp_size(saved.width, saved.height, area);
+    // The title bar takes part of the work area's height too.
+    let room = Rect { height: (area.height - saved.inset).max(0.0), ..*area };
+    let (width, height) = clamp_size(saved.width, saved.height, &room);
     // Pull it fully inside the work area it is mostly on.
     let x = saved.x.min(area.x + area.width - width).max(area.x);
-    let y = saved.y.min(area.y + area.height - height).max(area.y);
+    let y = saved.y.min(area.y + area.height - height - saved.inset).max(area.y);
     Some(Frame { x, y, width, height, ..saved })
 }
 
@@ -118,6 +135,7 @@ pub fn load(dir: &Path) -> Option<Frame> {
     parse(fs::read_to_string(path(dir)).ok().as_deref())
 }
 
+/// Only call this through `persist`, which keeps writes one at a time.
 fn write(dir: &Path, frame: &Frame) {
     let Ok(text) = serde_json::to_string(frame) else { return };
     let tmp = dir.join(format!("{FILE}.tmp"));
@@ -129,28 +147,50 @@ fn write(dir: &Path, frame: &Frame) {
 
 /// The last frame seen. Kept here so a maximized window still remembers its normal size.
 static LAST: Mutex<Option<Frame>> = Mutex::new(None);
-static WRITER: OnceLock<Mutex<Sender<PathBuf>>> = OnceLock::new();
+/// Held for each write, so two writers never share the temporary file.
+static WRITING: Mutex<()> = Mutex::new(());
+static WRITER: OnceLock<Mutex<Sender<(WebviewWindow, PathBuf)>>> = OnceLock::new();
 
 fn last() -> std::sync::MutexGuard<'static, Option<Frame>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// One thread writes, after the events stop for a moment.
-fn writer() -> Sender<PathBuf> {
+/// Writes the newest frame seen. Each write reads `LAST` while it holds the write lock, so a
+/// write that waited its turn writes what is newest then, never an older copy.
+fn persist(dir: &Path) {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = *last();
+    if let Some(frame) = frame {
+        write(dir, &frame);
+    }
+}
+
+/// Notes the frame once the events stop for a moment. Zooming and full screen animate through
+/// many sizes before the window reports the new state, so reading on each event could save a
+/// size from the middle of the animation as the normal frame. Reading after the events settle
+/// sees the end state.
+fn writer() -> Sender<(WebviewWindow, PathBuf)> {
     let sender = WRITER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let (tx, rx) = mpsc::channel::<(WebviewWindow, PathBuf)>();
         thread::spawn(move || {
-            while let Ok(mut dir) = rx.recv() {
+            while let Ok(mut job) = rx.recv() {
                 loop {
                     match rx.recv_timeout(SETTLE) {
-                        Ok(next) => dir = next,
+                        Ok(next) => job = next,
                         Err(RecvTimeoutError::Timeout) => break,
                         Err(RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                let frame = *last();
-                if let Some(frame) = frame {
-                    write(&dir, &frame);
+                let (window, dir) = job;
+                // Read the window on the main thread and write here, holding no lock while
+                // waiting for it.
+                let (done, seen) = mpsc::channel();
+                let watched = window.clone();
+                let sent = window.run_on_main_thread(move || {
+                    let _ = done.send(capture(&watched).is_some());
+                });
+                if sent.is_ok() && seen.recv() == Ok(true) {
+                    persist(&dir);
                 }
             }
         });
@@ -160,16 +200,16 @@ fn writer() -> Sender<PathBuf> {
 }
 
 /// Reads the window's frame now. A minimized window keeps what was seen before.
+/// Call it on the main thread, where the window answers without waiting.
 fn capture(window: &WebviewWindow) -> Option<Frame> {
     if window.is_minimized().unwrap_or(false) {
         return None;
     }
     let maximized = window.is_maximized().ok()?;
     let fullscreen = window.is_fullscreen().ok()?;
-    // Ask the window everything before taking the lock. Off the main thread these calls wait
-    // for it, and the main thread may be waiting for this lock in a move event.
     let scale = window.scale_factor().ok()?;
     let at = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let content = window.inner_position().ok()?.to_logical::<f64>(scale);
     let size = window.inner_size().ok()?.to_logical::<f64>(scale);
     let mut guard = last();
     let frame = if maximized || fullscreen {
@@ -177,7 +217,15 @@ fn capture(window: &WebviewWindow) -> Option<Frame> {
         let before = (*guard)?;
         Frame { maximized, fullscreen, ..before }
     } else {
-        Frame { x: at.x, y: at.y, width: size.width, height: size.height, maximized, fullscreen }
+        Frame {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height,
+            maximized,
+            fullscreen,
+            inset: (content.y - at.y).max(0.0),
+        }
     };
     frame.usable().then(|| {
         *guard = Some(frame);
@@ -185,11 +233,17 @@ fn capture(window: &WebviewWindow) -> Option<Frame> {
     })
 }
 
-/// Saves the frame right away, such as before the window is destroyed.
+/// Saves the frame now, such as before the window is destroyed. On the main thread this runs
+/// at once. Elsewhere it is queued behind anything already sent to the window, such as a hide,
+/// and the caller does not wait for it.
 pub fn save_now(window: &WebviewWindow, dir: &Path) {
-    if let Some(frame) = capture(window) {
-        write(dir, &frame);
-    }
+    let watched = window.clone();
+    let dir = dir.to_path_buf();
+    let _ = window.run_on_main_thread(move || {
+        if capture(&watched).is_some() {
+            persist(&dir);
+        }
+    });
 }
 
 /// Saves the frame whenever the window moves or resizes.
@@ -197,9 +251,7 @@ pub fn follow(window: &WebviewWindow, dir: PathBuf) {
     let watched = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            if capture(&watched).is_some() {
-                let _ = writer().send(dir.clone());
-            }
+            let _ = writer().send((watched.clone(), dir.clone()));
         }
         // Quitting may not leave time for the delayed write.
         WindowEvent::CloseRequested { .. } => save_now(&watched, &dir),
@@ -243,9 +295,11 @@ pub fn restore<'a>(
         return builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center();
     };
     *last() = Some(Frame { maximized: false, fullscreen: false, ..frame });
+    // On macOS the builder's position is the content's top left, not the outer frame's.
+    let (x, y) = frame.content_origin();
     builder
         .inner_size(frame.width, frame.height)
-        .position(frame.x, frame.y)
+        .position(x, y)
         .maximized(frame.maximized)
         .fullscreen(frame.fullscreen)
 }
@@ -258,7 +312,7 @@ mod tests {
     const SIDE: Rect = Rect { x: 1512.0, y: -200.0, width: 2560.0, height: 1415.0 };
 
     fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
-        Frame { x, y, width, height, maximized: false, fullscreen: false }
+        Frame { x, y, width, height, maximized: false, fullscreen: false, inset: 0.0 }
     }
 
     #[test]
@@ -270,6 +324,8 @@ mod tests {
         assert_eq!(parse(Some(r#"{"x":1,"y":2,"width":0,"height":700}"#)), None);
         assert_eq!(parse(Some(r#"{"x":1,"y":2,"width":-5,"height":700}"#)), None);
         assert_eq!(parse(Some(r#"[1,2,3]"#)), None);
+        assert_eq!(parse(Some(r#"{"x":1,"y":2,"width":900,"height":700,"inset":-3}"#)), None);
+        assert_eq!(parse(Some(r#"{"x":1,"y":2,"width":900,"height":700,"inset":700}"#)), None);
         assert_eq!(
             parse(Some(r#"{"x":10,"y":40,"width":1000,"height":700}"#)),
             Some(frame(10.0, 40.0, 1000.0, 700.0)),
@@ -343,5 +399,33 @@ mod tests {
             Some(frame(0.0, 0.0, 800.0, 600.0))
         );
         assert_eq!(place(None, &[small]), Some(frame(0.0, 0.0, 800.0, 600.0)));
+    }
+
+    #[test]
+    fn restoring_puts_the_outer_frame_back_where_it_was() {
+        // Saved from a titled window: outer top at 100, content 28 points lower.
+        let saved = Frame { inset: 28.0, ..frame(200.0, 100.0, 1000.0, 700.0) };
+        let placed = place(Some(saved), &[LAPTOP]).unwrap();
+        assert_eq!(placed, saved);
+        // The builder gets the content origin, which puts the outer top back at 100.
+        assert_eq!(placed.content_origin(), (200.0, 128.0));
+        let outer_after = placed.content_origin().1 - placed.inset;
+        assert_eq!(outer_after, saved.y, "no drift by the title bar height");
+    }
+
+    #[test]
+    fn the_title_bar_counts_when_pulling_inside() {
+        // Content reaching the bottom edge moves up by the title bar too.
+        let saved = Frame { inset: 28.0, ..frame(100.0, 300.0, 1000.0, 700.0) };
+        assert_eq!(
+            place(Some(saved), &[LAPTOP]),
+            Some(Frame { inset: 28.0, ..frame(100.0, 217.0, 1000.0, 700.0) })
+        );
+        // A frame taller than the work area leaves room for the title bar.
+        let tall = Frame { inset: 28.0, ..frame(0.0, 25.0, 1000.0, 2000.0) };
+        assert_eq!(
+            place(Some(tall), &[LAPTOP]),
+            Some(Frame { inset: 28.0, ..frame(0.0, 25.0, 1000.0, 892.0) })
+        );
     }
 }

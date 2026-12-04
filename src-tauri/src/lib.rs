@@ -34,15 +34,16 @@ fn lock(app: &AppHandle) {
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);
-    // The next window opens where this one is.
+    // Cover before anything slow. This does not depend on page code.
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    // The next window opens where this one is. A hidden window still reports its frame, and
+    // off the main thread this is queued behind the hide without waiting for it.
     if let Ok(dir) = data_dir(app) {
         for window in app.webview_windows().values() {
             window_frame::save_now(window, &dir);
         }
-    }
-    // Cover before anything slow. This does not depend on page code.
-    for window in app.webview_windows().values() {
-        let _ = window.hide();
     }
     let app = app.clone();
     thread::spawn(move || {

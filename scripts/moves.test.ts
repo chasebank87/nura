@@ -9,9 +9,17 @@ test("quick picks count from today", () => {
   expect(days("2026-12-04")).toEqual({ Tomorrow: "2026-12-05", "In 2 days": "2026-12-06", "Next Monday": "2026-12-07", "Next week": "2026-12-11" });
 });
 
-test("next Monday is a week away from a Monday, and a day away from a Sunday", () => {
-  expect(days("2026-12-07")["Next Monday"]).toBe("2026-12-14");
-  expect(days("2026-12-06")["Next Monday"]).toBe("2026-12-07");
+test("a day shows once, under its first name", () => {
+  // Sunday: next Monday is tomorrow.
+  expect(days("2026-12-06")).toEqual({ Tomorrow: "2026-12-07", "In 2 days": "2026-12-08", "Next week": "2026-12-13" });
+  // Saturday: next Monday is in 2 days.
+  expect(days("2026-12-05")).toEqual({ Tomorrow: "2026-12-06", "In 2 days": "2026-12-07", "Next week": "2026-12-12" });
+  // Monday: next week is next Monday.
+  expect(days("2026-12-07")).toEqual({ Tomorrow: "2026-12-08", "In 2 days": "2026-12-09", "Next Monday": "2026-12-14" });
+  for (const today of ["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"]) {
+    const list = picks(today).map((p) => p.day);
+    expect(new Set(list).size).toBe(list.length);
+  }
 });
 
 test("quick picks cross months, years and leap days", () => {

@@ -1,6 +1,6 @@
 // The quick log sheet's rules: what it takes from the page, where its draft lives, and the full form it hands off to.
 import { expect, test } from "bun:test";
-import { followTitle, fullDraft, fullForm, logFor, nowTime, quickDraft, shortcut } from "../src/lib/app/shortcuts";
+import { firstToAsk, followTitle, fullDraft, fullForm, handoff, handoffOf, logFor, nowTime, quickDraft, shortcut } from "../src/lib/app/shortcuts";
 
 test("Command-L logs an activity, and Control-Command-L stays with Lock", () => {
   const press = (more = {}) => shortcut({ key: "l", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...more }, true);
@@ -35,4 +35,23 @@ test("the full form gets the same customer and event", () => {
 test("the time starts now, and a follow-up is named after the type", () => {
   expect(nowTime(new Date(2026, 0, 2, 9, 5))).toBe("09:05");
   expect([followTitle("Phone call"), followTitle(undefined)]).toEqual(["Follow up on phone call", "Follow up"]);
+});
+
+test("before the window closes, the newest form with changes asks first", () => {
+  const page = { name: "page", dirty: true };
+  const sheet = { name: "sheet", dirty: true };
+  const asks = (f: { dirty: boolean }) => f.dirty;
+  expect(firstToAsk([page, sheet], asks)).toBe(sheet);
+  // Once the sheet has its answer, the page under it asks next, and with no changes left the window closes.
+  sheet.dirty = false;
+  expect(firstToAsk([page, sheet], asks)).toBe(page);
+  page.dirty = false;
+  expect(firstToAsk([page, sheet], asks)).toBeUndefined();
+  expect(firstToAsk([], asks)).toBeUndefined();
+});
+
+test("each hand-off to the full form is marked apart from the last", () => {
+  expect(handoffOf(handoff(1))).toBe(1);
+  expect(handoffOf(handoff(2))).not.toBe(handoffOf(handoff(1)));
+  for (const state of [{}, null, undefined, { handoff: "1" }, { customers: ["c1"] }]) expect(handoffOf(state)).toBeUndefined();
 });

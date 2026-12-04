@@ -25,7 +25,7 @@
   <a href="/tasks/{task.id}"><b>{task.title}</b><span class="text-muted-foreground text-sm">{[task.customer ?? task.event, when(task)].filter(Boolean).join(", ")}</span></a>
   {#if task.priority === "high" && task.state === "open"}<Chip tone="bad">High priority</Chip>{/if}
   {#if task.state === "open"}
-    <button type="button" class="due" aria-label="Reschedule {task.title}, due {when(task)}" aria-haspopup="dialog" onclick={() => (moving = true)}><Chip tone={dueTone(task.due)}>{named(dues, task.due)}</Chip></button>
+    <button type="button" class="due" aria-label={task.due_date ? `Reschedule ${task.title}, due ${when(task)}` : `Reschedule ${task.title}`} aria-haspopup="dialog" onclick={() => (moving = true)}><Chip tone={dueTone(task.due)}>{named(dues, task.due)}</Chip></button>
   {:else}
     <Chip tone={dueTone(task.due)}>{named(dues, task.due)}</Chip>
   {/if}

@@ -10,7 +10,7 @@
   import Nura from "$lib/nura/Nura.svelte";
   import { cms, salesYear } from "$lib/plans/api";
   import { backups } from "$lib/settings/api";
-  import { DISMISSED, finished, progress, showSetup, steps, type Facts, type Reminders } from "./setup";
+  import { DISMISSED, progress, settled, showSetup, steps, type Facts, type Reminders } from "./setup";
 
   // A status that can't be read leaves its step out rather than showing it as not done.
   const quiet = <T,>(work: Promise<T>) => work.catch(() => undefined);
@@ -24,7 +24,7 @@
       quiet(cms.datasets()),
     ]);
     const facts: Facts = { backup, customers: people?.length, reminders, planYears: sets?.map((s) => s.plan_year), year: salesYear(todayText()) };
-    return { dismissed: dismissed !== null, list: steps(facts) };
+    return { dismissed: dismissed !== null, list: steps(facts), settled: settled(facts) };
   });
 
   let hidden = $state(false);
@@ -33,9 +33,9 @@
   const count = $derived(progress(list));
   const shown = $derived(!hidden && showSetup(setup.data !== undefined, setup.data?.dismissed ?? false, list));
 
-  // Once everything is done, the list stays away even if a step slips later.
+  // Once everything is read and done, the list stays away even if a step slips later.
   $effect(() => {
-    if (setup.data && !setup.data.dismissed && finished(list)) void call("draft_save", { key: DISMISSED, body: "done" }).catch(() => {});
+    if (setup.data && !setup.data.dismissed && setup.data.settled) void call("draft_save", { key: DISMISSED, body: "done" }).catch(() => {});
   });
 
   async function hide() {
