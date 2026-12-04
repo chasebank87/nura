@@ -26,7 +26,7 @@
         {#each figures as f (f.key)}
           <div class="mt-3">
             <p><a class="text-3xl font-extrabold hover:underline" href={href(request, f)} aria-label="{f.label}: {show(f)}. Open the list">{show(f)}</a></p>
-            <p class="text-muted-foreground text-sm">{labels[f.key]}. <button type="button" class="underline" onclick={() => (details = f)} aria-label="How {f.label} is made">How it's made</button></p>
+            <p class="text-muted-foreground text-sm">{labels[f.key]}. <button type="button" class="underline" onclick={() => (details = f)} aria-label="How {f.label} is calculated">How it's calculated</button></p>
             {#if f.change}<p class="text-sm font-semibold">{changeText(f)}</p>{/if}
             <LeftOut figure={f} {request} />
           </div>

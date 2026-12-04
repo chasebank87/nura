@@ -203,6 +203,8 @@
 	/* Choices that replace each other (Cards or Table) sit in one track. */
 	.segment {
 		@apply inline-flex gap-0.5 rounded-full p-1;
+		width: fit-content;
+		justify-self: start;
 		background: var(--secondary);
 	}
 	.segment .pill {
@@ -277,20 +279,35 @@
 	.tick:indeterminate::before {
 		content: "-";
 	}
+	/* Columns follow the page column, not the window: the sidebar takes 220px of it. */
 	.two {
-		@apply grid items-start gap-4 sm:grid-cols-2;
+		@apply grid items-start gap-4;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@container page (width >= 40rem) {
+		.two {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
 	}
 	.split {
-		@apply grid items-start gap-3.5 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)];
+		@apply grid items-start gap-3.5;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@container page (width >= 60rem) {
+		.split {
+			grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+		}
 	}
 	.facts {
-		@apply mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2;
+		@apply mt-3 grid gap-x-4 gap-y-2;
+		grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+		max-width: 40rem;
 	}
 	.facts dt {
 		@apply text-muted-foreground;
 	}
 	.facts dd {
-		@apply text-right font-semibold break-words;
+		@apply text-left font-semibold break-words tabular-nums;
 	}
 	.panel {
 		@apply grid w-full max-w-md gap-3 rounded-[2rem] bg-card p-6 text-left text-card-foreground;

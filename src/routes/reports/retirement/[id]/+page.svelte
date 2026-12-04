@@ -27,7 +27,7 @@
 <Section from={loaded}>
   {#snippet children({ plan, affected })}
     <Hero title="Choose report fields" detail="Customers affected when {plan.name} retires">
-      {#snippet actions()}<Button variant="secondary" href="/plans/{id}/retire">Back</Button><ExportPdf save={() => reports.retirement(id, $state.snapshot(fields))} what="The file names {plural(affected.length, 'customer')} and has the fields you chose." />{/snippet}
+      {#snippet actions()}<Button variant="secondary" href="/plans/{id}/retire">Back</Button><ExportPdf save={() => reports.retirement(id, $state.snapshot(fields))} what="The PDF lists {plural(affected.length, 'customer')} with the fields you chose." />{/snippet}
     </Hero>
     <div class="split">
       <section class="card">

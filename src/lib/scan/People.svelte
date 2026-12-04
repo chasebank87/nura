@@ -338,7 +338,7 @@
     };
     if (does[key]) { event.preventDefault(); void does[key](); }
   }
-  const title = (q: Question) => (q.kind === "value" ? `${label(q.read.field)}${q.line && detail && detail.lines.length > 1 ? `, line ${detail.lines.indexOf(q.line) + 1}` : ""}` : q.kind === "line" ? "About this line" : q.kind === "familiar" ? "Looks familiar" : q.kind === "repeat" ? "Printed twice" : q.kind === "existing" ? "Policy is here already" : q.kind === "apart" ? "Same member ID, another person?" : "The same person?");
+  const title = (q: Question) => (q.kind === "value" ? `${label(q.read.field)}${q.line && detail && detail.lines.length > 1 ? `, line ${detail.lines.indexOf(q.line) + 1}` : ""}` : q.kind === "line" ? "About this line" : q.kind === "familiar" ? "Possible duplicate" : q.kind === "repeat" ? "Printed twice" : q.kind === "existing" ? "Policy is here already" : q.kind === "apart" ? "Same member ID, another person?" : "The same person?");
 </script>
 
 <svelte:document onkeydown={keys} />
@@ -526,7 +526,7 @@
   </button>
 {/snippet}
 
-<Ask bind:open={asking} title="Approve {plural(clear, 'person', 'people')}?" detail="These have no marks and match nobody you have. {look.toLocaleString()} with something to look at {look === 1 ? 'stays' : 'stay'} for you. A wrong but likely looking digit has no mark, so look through them if you can." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
+<Ask bind:open={asking} title="Approve {plural(clear, 'person', 'people')}?" detail="None of these have a flagged value or match a customer you have. The {look.toLocaleString()} that need a look {look === 1 ? 'stays' : 'stay'} in your list. A misread digit can look right and go unflagged, so skim them first." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
 
 <style>
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 6px 16px 6px 12px; border-radius: 99px; background: var(--card); }
@@ -586,6 +586,6 @@
   kbd { padding: 0 6px; border-radius: 7px; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, transparent); font: inherit; font-size: 11.5px; font-weight: 700; }
   .hints { display: flex; flex-wrap: wrap; gap: 4px 15px; font-size: 12.5px; color: var(--muted-foreground); }
   @container (max-width: 600px) { .values { grid-template-columns: 1.3fr 1fr; } .values .wide:not(:nth-child(4)) { grid-column: auto; } .edit { grid-template-columns: minmax(0, 1fr); } }
-  @media (max-width: 899px) { .review { grid-template-columns: minmax(0, 1fr); } .people { position: static; } .rows { max-height: 150px; } .edit { grid-template-columns: minmax(0, 1fr); } }
+  @container page (width < 960px) { .review { grid-template-columns: minmax(0, 1fr); } .people { position: static; } .rows { max-height: 150px; } }
   @media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
 </style>

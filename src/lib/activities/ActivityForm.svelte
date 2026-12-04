@@ -44,7 +44,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={record ? "Edit activity" : "What happened?"}>
+  <Hero title={record ? "Edit activity" : "Log activity"}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : form.values.follow && !record ? "Save both" : "Save activity"}</Button>

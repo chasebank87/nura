@@ -82,7 +82,7 @@
         {:else if key === "in_force"}{c.in_force}{:else}{c.name}{/if}
       {/snippet}
       {#snippet selection(picked)}<Button size="sm" variant="secondary" onclick={() => askExport(picked)}>Mailing export</Button><Button size="sm" onclick={() => goto("/tasks/group", { state: { customers: picked.map((c) => c.id) } })}>Add tasks</Button>{/snippet}
-      {#snippet empty()}<Empty title="Nobody here yet" detail="Add your first customer or bring in a list."><Button href="/customers/new">New customer</Button><Button variant="secondary" href="/customers/import">Import CSV</Button></Empty>{/snippet}
+      {#snippet empty()}<Empty title="No customers yet" detail="Add a customer or import a list."><Button href="/customers/new">New customer</Button><Button variant="secondary" href="/customers/import">Import CSV</Button></Empty>{/snippet}
     </DataList>
   {/snippet}
 </Section>

@@ -11,7 +11,7 @@
   <p class="text-muted-foreground text-sm">{period(figure)}</p>
   {#if figure.change}<p class="text-sm font-semibold">{changeText(figure)}</p>{/if}
   <LeftOut {figure} {request} />
-  <button type="button" class="pill how" onclick={() => ondetails(figure)} aria-label="How {figure.label} is made">How it's made</button>
+  <button type="button" class="pill how" onclick={() => ondetails(figure)} aria-label="How {figure.label} is calculated">How it's calculated</button>
 </section>
 
 <style>

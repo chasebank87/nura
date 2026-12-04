@@ -72,7 +72,7 @@
         <Button variant="secondary" onclick={() => restoreAll(chosen)}>Restore {plural(chosen.length, "item")}</Button>
         <Button variant="destructive" onclick={() => askPurge(chosen.map((i) => i.id))}>Remove for good</Button>
       {/snippet}
-      {#snippet empty()}<Empty mood="happy" title="Trash is empty" detail="Deleted records wait here for 30 days before they are removed for good." />{/snippet}
+      {#snippet empty()}<Empty mood="happy" title="Trash is empty" detail="Deleted records stay here for 30 days. Then Nura deletes them for good." />{/snippet}
     </DataList>
     {#if list.length > 0}
       <div class="note flex flex-wrap items-center gap-3">

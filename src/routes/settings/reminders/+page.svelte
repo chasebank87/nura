@@ -51,7 +51,7 @@
   };
 </script>
 
-<Hero title="Reminders" detail="They never show names, titles or counts." />
+<Hero title="Reminders" detail="Reminders never show customer names, task or event titles, or counts." />
 <SettingsNav />
 <Section from={status}>
   {#snippet children({ state: current, prefs })}

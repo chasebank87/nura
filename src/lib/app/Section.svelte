@@ -15,12 +15,12 @@
 </script>
 
 {#if from.data !== undefined}
-  {#if from.problem}<p class="note bad" role="alert">This part may be out of date. {from.problem}
+  {#if from.problem}<p class="note bad" role="alert">Couldn't refresh this part. {from.problem}
     {#if gone}<a class="underline" href={back.to}>Back to {back.name}</a>{:else}<button type="button" class="underline" onclick={from.reload}>Try again</button>{/if}</p>{/if}
   {@render children(from.data)}
 {:else if from.problem}
   <section class="card" role="alert">
-    <Empty mood="worry" title={gone ? "This record no longer exists" : "This part didn't load"} detail={gone ? "It may have been moved to Trash or removed for good." : from.problem} heading={alone ? "h1" : "h2"}>
+    <Empty mood="worry" title={gone ? "This record no longer exists" : "This part didn't load"} detail={gone ? "It may be in Trash, or deleted for good." : from.problem} heading={alone ? "h1" : "h2"}>
       {#if !gone}<Button onclick={from.reload}>Try again</Button>{/if}
       {#if alone}<Button variant={gone ? "default" : "secondary"} href={back.to}>Back to {back.name}</Button>{/if}
     </Empty>

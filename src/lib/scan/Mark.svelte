@@ -108,5 +108,5 @@
   .cover { position: absolute; background: #352d48; border-radius: 4px; pointer-events: none; }
   .divider { position: absolute; top: 0; bottom: 0; width: 14px; margin-left: -7px; cursor: col-resize; background: linear-gradient(#a53782, #a53782) center / 3px 100% no-repeat; }
   .divider:focus-visible { background: linear-gradient(#2f5bc0, #2f5bc0) center / 5px 100% no-repeat; }
-  @media (max-width: 1000px) { .both { grid-template-columns: minmax(0, 1fr); } }
+  @container page (width < 736px) { .both { grid-template-columns: minmax(0, 1fr); } }
 </style>

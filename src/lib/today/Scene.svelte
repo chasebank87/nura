@@ -53,7 +53,7 @@
   .near { fill: #86c3ef; }
   .trace { fill: none; stroke: #fff; stroke-width: 3.5; stroke-linecap: round; stroke-dasharray: 7 13; }
   .coral { transform-box: fill-box; transform-origin: 50% 100%; }
-  @media (max-width: 760px) { .copy { max-width: 100%; padding-bottom: 170px; } .nura { right: 24px; } .wide { padding-bottom: 58px; } }
+  @container page (width < 740px) { .copy { max-width: 100%; padding-bottom: 170px; } .nura { right: 24px; } .wide { padding-bottom: 58px; } }
   @media (prefers-color-scheme: dark) {
     .scene { background: linear-gradient(#302f61, #5d5796 60%, #7a6aa3); color: #fff; }
     .night { display: block; }

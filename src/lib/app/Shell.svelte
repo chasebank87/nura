@@ -122,9 +122,9 @@
     <div class="brand"><Nura size={40} /><span>Nura</span></div>
     {#each places as [name, to] (name)}
       {@const Icon = icons[name]}
-      <a href={to} aria-current={current === name ? "page" : undefined} class:bottom={name === "Settings"}><Icon size={19} aria-hidden="true" /><span>{name}</span></a>
+      <a href={to} title={name} aria-current={current === name ? "page" : undefined} class:bottom={name === "Settings"}><Icon size={19} aria-hidden="true" /><span>{name}</span></a>
     {/each}
-    <button type="button" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
+    <button type="button" title="Lock" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
   </nav>
   <div class="page" {@attach scroller.attach}>
     <div class="top">
@@ -145,16 +145,20 @@
   nav a:not([aria-current]):hover, nav button:hover { background: color-mix(in srgb, var(--section) 9%, var(--card)); color: var(--foreground); }
   nav a[aria-current] { background: var(--section); color: var(--primary-foreground); }
   .bottom { margin-top: auto; }
-  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; }
+  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; container: page / inline-size; }
+  .top, main { width: 100%; max-width: 1480px; margin-inline: auto; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
   main:focus { outline: none; }
   .find { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 42px; padding: 9px 16px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 18px; }
-  @media (max-width: 900px) {
+  @media (max-width: 1100px) {
     .shell { grid-template-columns: 78px minmax(0, 1fr); }
-    nav { align-items: center; padding: 14px 8px; border-radius: 99px; }
-    nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    nav { align-items: center; padding: 14px 8px; border-radius: 39px; }
+    .brand { justify-content: center; padding: 0 0 12px; }
+    .brand :global(svg) { width: 34px; height: 34px; }
+    nav a, nav button { justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+    nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
   @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } }
 </style>

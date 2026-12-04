@@ -380,7 +380,7 @@
 
         {#if detail.likely.length && !finished}
           <div class="note grid gap-3">
-            <div class="flex items-center gap-3"><Nura mood="think" size={48} /><p><b>Looks familiar.</b> {detail.action === "add" ? "You chose to add this as a new customer." : detail.action === "update" ? "You chose to update a customer." : "Choose what to do before you approve it."}</p></div>
+            <div class="flex items-center gap-3"><Nura mood="think" size={48} /><p><b>Possible duplicate.</b> {detail.action === "add" ? "You chose to add this as a new customer." : detail.action === "update" ? "You chose to update a customer." : "Choose what to do before you approve it."}</p></div>
             <ul class="grid gap-2">
               {#each detail.likely as l, i (l.id)}
                 <li class="twin">
@@ -467,14 +467,14 @@
     <ul class="all">
       {#each shown.slice(0, 500) as r (r.id)}
         <li><button type="button" id="{uid}-row-{r.id}" class="row" aria-current={r.id === id ? "true" : undefined} onclick={() => go(r.id)}><span class="truncate font-semibold">{r.name || "No name yet"}</span>
-          {#if r.state === "approved"}<Chip tone="good">Approved</Chip>{:else if r.state === "skipped"}<Chip>Skipped</Chip>{:else if r.state !== "open"}<Chip tone="good">{r.state === "added" ? "Added" : "Updated"}</Chip>{:else if r.clear}<Chip tone="info">Clear</Chip>{:else if r.twins}<Chip tone="warn">Looks familiar</Chip>{:else}<Chip tone="warn">{r.open ? `${r.open} to check` : "To match"}</Chip>{/if}</button></li>
+          {#if r.state === "approved"}<Chip tone="good">Approved</Chip>{:else if r.state === "skipped"}<Chip>Skipped</Chip>{:else if r.state !== "open"}<Chip tone="good">{r.state === "added" ? "Added" : "Updated"}</Chip>{:else if r.clear}<Chip tone="info">Clear</Chip>{:else if r.twins}<Chip tone="warn">Possible duplicate</Chip>{:else}<Chip tone="warn">{r.open ? `${r.open} to check` : "To match"}</Chip>{/if}</button></li>
       {/each}
     </ul>
     {#if shown.length > 500}<p class="text-muted-foreground text-sm">The first 500 of {shown.length.toLocaleString()} are listed. D goes to the next one that needs a look.</p>{/if}
   </section>
 {/if}
 
-<Ask bind:open={asking} title="Approve {plural(clear, 'record')}?" detail="These have no marks and match nobody you have. {look.toLocaleString()} with something to look at {look === 1 ? 'stays' : 'stay'} for you. A wrong but likely looking digit has no mark, so look through them if you can." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
+<Ask bind:open={asking} title="Approve {plural(clear, 'record')}?" detail="None of these have a flagged value or match a customer you have. The {look.toLocaleString()} that need a look {look === 1 ? 'stays' : 'stay'} in your list. A misread digit can look right and go unflagged, so skim them first." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
 
 <style>
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; border-radius: 99px; background: var(--card); }
@@ -501,6 +501,6 @@
   .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; max-height: 320px; overflow: auto; padding: 4px; }
   .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; width: 100%; min-width: 0; padding: 7px 8px 7px 14px; border-radius: 99px; background: var(--background); text-align: left; }
   .row[aria-current] { box-shadow: 0 0 0 2.5px var(--section); }
-  @media (max-width: 899px) { .review { grid-template-columns: minmax(0, 1fr); } .left { position: static; } .left :global(.view) { max-height: 320px; } }
+  @container page (width < 960px) { .review { grid-template-columns: minmax(0, 1fr); } .left { position: static; } .left :global(.view) { max-height: 320px; } }
   @media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
 </style>

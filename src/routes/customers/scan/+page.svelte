@@ -113,7 +113,7 @@
   {#if data?.started}<Button variant="ghost" size={slim ? "sm" : undefined} disabled={busy} onclick={() => (dropping = true)}>Discard scan</Button>{/if}
 {/snippet}
 {#if slim}<h1 class="sr-only">Scan printouts</h1>{:else}
-<Hero title="Scan printouts" detail={done ? "Finished." : data?.started ? details[step] : "Turn paper into customers that you check."}>
+<Hero title="Scan printouts" detail={done ? "Finished." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
   {#snippet actions()}{@render away()}{/snippet}
 </Hero>
 {/if}
@@ -122,10 +122,10 @@
 {#if done}
   <section class="card grid justify-items-center gap-4 px-6 py-8 text-center">
     <span bind:this={party}><Nura mood={done.totals.added + done.totals.updated ? "joy" : "wave"} size={130} /></span>
-    <h2 class="text-xl">{!done.complete ? "Finished, and not complete" : done.totals.added || done.totals.updated ? "Your printout is in Nura" : "The scan is finished"}</h2>
-    {#if !done.complete}<p>Some lines or records had no decision. They were not added.</p>{/if}
+    <h2 class="text-xl">{!done.complete ? "Scan finished, with some left out" : done.totals.added || done.totals.updated ? "Your printout is in Nura" : "The scan is finished"}</h2>
+    {#if !done.complete}<p>Nura didn't add the lines or records that had no decision.</p>{/if}
     <div class="w-full max-w-sm text-left"><Counts totals={done.totals} /></div>
-    <p class="note max-w-md">Paper with customer details is still around. Store it safely, or shred it. Files that you chose are still where they were.</p>
+    <p class="note max-w-md">Your printouts still have customer details on them. Store them safely or shred them. Nura didn't move the files you chose.</p>
     <div class="flex flex-wrap justify-center gap-2"><Button href="/customers">See customers</Button><Button variant="secondary" disabled={busy} onclick={() => { done = undefined; }}>Scan more</Button></div>
   </section>
 {:else}

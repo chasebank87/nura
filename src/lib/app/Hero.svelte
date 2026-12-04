@@ -38,4 +38,10 @@
   .art circle { fill: var(--section); stroke: none; }
   .trace { stroke-dasharray: 7 13; }
   .wave { position: absolute; left: 0; bottom: -1px; width: 100%; height: 26px; fill: color-mix(in srgb, var(--section) 22%, var(--section-soft)); }
+  /* A narrow page gives the title the row and puts the buttons on their own line. */
+  @container page (width < 760px) {
+    .actions { flex-basis: 100%; }
+    .lead { padding-right: 24px; }
+    .peek { display: none; }
+  }
 </style>

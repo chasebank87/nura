@@ -43,7 +43,7 @@
     </Hero>
     {#if r.retired_on}<p class="note">{r.retired ? "Retired" : "Retires"} {day(r.retired_on)}. {r.retired_reason}</p>{/if}
     {#if marks.length > 0}
-      <div class="note flex flex-wrap items-center gap-3"><span class="flex-1">{marks.includes("copied") ? "This plan was copied from another year. Check its premium, ID and amounts." : "Some values need a check."}</span>
+      <div class="note flex flex-wrap items-center gap-3"><span class="flex-1">{marks.includes("copied") ? "This plan was copied from another year. Check its premium, ID and amounts." : "Some of this plan's values aren't checked yet. Check them, then mark the plan reviewed."}</span>
         <Button variant="secondary" onclick={() => act(() => plans.reviewed(id), "Marked as reviewed")}>Mark reviewed</Button></div>
     {/if}
     {#if p.duplicates.length > 0}<p class="note">Same CMS ID, year and type: {#each p.duplicates as d, i (d.id)}{i ? ", " : ""}<a class="underline" href="/plans/{d.id}">{d.name}</a>{/each}.</p>{/if}

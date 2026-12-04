@@ -100,19 +100,21 @@
     {#if found.all === 0}
       <section class="card"><Empty title="Nothing logged yet" detail="Log a call, an email or a visit and it shows up here."><Button href="/activities/new">Log activity</Button></Empty></section>
     {:else}
-      <div class="flex flex-wrap items-center gap-2">
-        <Input class="max-w-64" type="search" placeholder="Search this list" aria-label="Search this list" value={search.text} oninput={(e) => narrow({ text: e.currentTarget.value })} />
+      <div class="grid gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <Input class="min-w-52 max-w-80 flex-1" type="search" placeholder="Search this list" aria-label="Search this list" value={search.text} oninput={(e) => narrow({ text: e.currentTarget.value })} />
+          <SavedViews name="activities" {now} {apply} />
+          <div class="ml-auto flex flex-wrap items-center gap-2">
+            <ExportList list="activities" count={found.total} ids={async () => (await everyMatch(found.total)).map((a) => a.id)} />
+            <div class="segment" role="group" aria-label="View">
+              <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
+              <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
+            </div>
+          </div>
+        </div>
         <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filters">
           <button type="button" class="pill" aria-pressed={search.type_id === null} onclick={() => narrow({ type_id: null })}>All {found.types.reduce((n, t) => n + t.count, 0).toLocaleString()}</button>
           {#each found.types as t (t.id)}<button type="button" class="pill" aria-pressed={search.type_id === t.id} onclick={() => narrow({ type_id: t.id })}>{t.name} {t.count.toLocaleString()}</button>{/each}
-        </div>
-        <SavedViews name="activities" {now} {apply} />
-        <div class="ml-auto flex flex-wrap items-center gap-2">
-          <ExportList list="activities" count={found.total} ids={async () => (await everyMatch(found.total)).map((a) => a.id)} />
-          <div class="segment" role="group" aria-label="View">
-            <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
-            <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
-          </div>
         </div>
       </div>
       {#if found.total > 0}

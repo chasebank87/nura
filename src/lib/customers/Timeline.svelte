@@ -27,7 +27,7 @@
   </div>
 {/if}
 <section class="card">
-  {#if brief}<h2>Lately</h2>{/if}
+  {#if brief}<h2>Recent history</h2>{/if}
   {#if found.length === 0}
     {#if entries.length === 0}<p class="text-muted-foreground mt-2">Nothing has happened yet.</p>
     {:else}<Empty mood="happy" title="Nothing matches" detail="Try another type or date."><button type="button" class="pill" onclick={() => { kind = from = to = ""; }}>Clear filters</button></Empty>{/if}

@@ -25,7 +25,7 @@
   let returning = $state(false);
 
   const schedules = [["off", "Off"], ["daily", "Daily"], ["weekly", "Weekly"]] as const;
-  const kinds = { manual: "Made by hand", daily: "Daily", weekly: "Weekly" };
+  const kinds = { manual: "Manual", daily: "Daily", weekly: "Weekly" };
   const refresh = () => void changed.dispatchEvent(new Event("change"));
 
   // A scheduled backup runs without this page, so look again until it ends.
@@ -120,9 +120,9 @@
         </div>
       </section>
       <section class="card">
-        {#if s.last_verified && s.warning === "none"}<Empty mood="sleep" title="Sleep well" detail="Your newest backup opened correctly when tested." />
+        {#if s.last_verified && s.warning === "none"}<Empty mood="sleep" title="Backup verified" detail="Your newest backup opened correctly when tested." />
         {:else if s.warning === "damaged_documents"}<Empty mood="worry" title="A document is damaged" detail="Look for a good copy in an older backup, or add the file again. Then make a new backup." />
-        {:else}<Empty mood="worry" title="A backup would help" detail="Keep it on another drive, so one accident can't take both copies." />{/if}
+        {:else}<Empty mood="worry" title="Make a new backup" detail="Keep it on another drive, so one accident can't take both copies." />{/if}
         <p class="text-muted-foreground text-sm">A backup opens with the passphrase you have when you make it. A later passphrase change doesn't change earlier backups.</p>
       </section>
     </div>
@@ -175,7 +175,7 @@
 </Section>
 
 {#if working}<Working title={working === "backup" ? "Backing up" : "Checking the backup"} passes={working === "backup" ? ["Writing the encrypted backup", "Opening the backup to check it"] : ["Opening the backup to check it"]} />{/if}
-<PassphraseAsk bind:open={deleting} title="Delete this replaced vault?" action="Delete" detail="This can't be undone. Type the passphrase of the vault that is open now."
+<PassphraseAsk bind:open={deleting} title="Delete this replaced vault?" action="Delete" detail="This can't be undone. Enter the passphrase for the vault that's open now."
   run={async (p) => { if (target) await backups.deleteReplaced(target.id, p); refresh(); }} />
-<PassphraseAsk bind:open={returning} title="Go back to this vault?" action="Go back" detail="The vault that is open now is kept for 30 days. Nura locks, and the other vault opens with its own passphrase. Type the passphrase of the vault that is open now."
+<PassphraseAsk bind:open={returning} title="Go back to this vault?" action="Go back" detail="Enter the passphrase for the vault that's open now. Nura then locks and switches to the replaced vault, which opens with its own passphrase. The vault that's open now is kept for 30 days."
   run={async (p) => { if (target) await backups.returnReplaced(target.id, p); }} />

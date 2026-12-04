@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
+  import { X } from "@lucide/svelte";
   import Ask from "$lib/app/Ask.svelte";
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
@@ -13,7 +14,10 @@
   import { Input } from "$lib/components/ui/input";
   import { counties, countyText, customers } from "$lib/customers/api";
   import { comparison, dataAge, salesYear } from "$lib/plans/api";
-  import { addPlan, ageNotice, cellNote, keyOf, keyText, removePlan, replacePlan, snpName, sourceText, type Cell, type Filters, type Key, type Sort } from "$lib/plans/compare";
+  import {
+    MOST, addPlan, ageNotice, cellNote, keyOf, keyText, premiumOf, removePlan, replacePlan, shownGroups, snpName, sourceText,
+    type Cell, type Filters, type Key, type Sort,
+  } from "$lib/plans/compare";
 
   const people = new Loaded(customers.list);
   const places = new Loaded(counties);
@@ -41,8 +45,15 @@
     max_premium: Number.isNaN(premiumCents) ? null : premiumCents, max_moop: Number.isNaN(moopCents) ? null : moopCents,
     min_stars: minStars ? Number(minStars) : null, show_snp: showSnp, sort,
   });
+  const moreActive = $derived([carrier, maxPremium.trim(), maxMoop.trim(), minStars].filter(Boolean).length + (showSnp ? 1 : 0));
 
-  const list = new Loaded(() => comparison.list(year, customer || null, county || null, $state.snapshot(filters)));
+  // Each load remembers the place it was asked for. Until the answer for the current place arrives, the list is stale.
+  const listKey = $derived(`${year}|${customer}|${county}`);
+  const list = new Loaded(async () => {
+    const key = listKey;
+    return { key, ...(await comparison.list(year, customer || null, county || null, $state.snapshot(filters))) };
+  });
+  const listStale = $derived(list.data !== undefined && list.data.key !== listKey);
   $effect(() => {
     void [year, customer, county, filters];
     const timer = setTimeout(() => void list.reload(), 150);
@@ -51,7 +62,12 @@
 
   // The plans side by side, in the order they were picked.
   let chosen = $state<Key[]>([]);
-  const grid = new Loaded(async () => (chosen.length ? comparison.grid(year, $state.snapshot(chosen) as Key[]) : null));
+  const gridKey = $derived(`${year}|${chosen.map(keyText).join(",")}`);
+  const grid = new Loaded(async () => {
+    const key = gridKey;
+    return { key, grid: chosen.length ? await comparison.grid(year, $state.snapshot(chosen) as Key[]) : null };
+  });
+  const gridBusy = $derived(grid.data !== undefined && grid.data.key !== gridKey);
   $effect(() => {
     void [chosen, year];
     void grid.reload();
@@ -65,12 +81,20 @@
   });
   let hideSame = $state(false);
   let sources = $state(false);
+  // In the stacked layout one pane shows at a time.
+  let pane = $state<"plans" | "compare">("plans");
+
+  const isPicked = (k: Key) => chosen.some((c) => keyText(c) === keyText(k));
+  /** A picked plan's name, from the list or the grid. */
+  const nameOf = (k: Key) =>
+    list.data?.plans.find((p) => keyText(keyOf(p)) === keyText(k))?.name ?? grid.data?.grid?.plans.find((p) => keyText(keyOf(p)) === keyText(k))?.name ?? keyText(k);
 
   let waiting = $state<Key>();
   let replacing = $state(false);
   let replaced = $state("");
   function toggle(k: Key) {
-    if (chosen.some((c) => keyText(c) === keyText(k))) return void (chosen = removePlan(chosen, k));
+    if (isPicked(k)) return void (chosen = removePlan(chosen, k));
+    if (listStale) return;
     const next = addPlan(chosen, k);
     if (!next.full) return void (chosen = next.chosen);
     waiting = k;
@@ -96,7 +120,7 @@
     await finish(k, customer);
   }
   async function finish(k: Key, id: string) {
-    const done = await act(() => comparison.choose(year, id, list.data?.county ?? null, k, $state.snapshot(chosen) as Key[]), "Plan chosen. The comparison is on the customer's timeline.", "Choose plan from comparison");
+    const done = await act(() => comparison.choose(year, id, list.data?.county ?? null, k, $state.snapshot(chosen) as Key[]), "Comparison saved to the customer's timeline.", "Choose plan from comparison");
     if (done) await goto(`/policies/new?customer=${id}&plan=${done.id}&year=${year}`);
     return done !== null;
   }
@@ -106,52 +130,65 @@
   const shown = (cell: Cell) => (cell.kind === "unknown" ? "Unknown" : cell.text);
 </script>
 
-<Hero title="Compare plans" detail="Plans sold in one county, side by side. Everything is read from CMS data on this Mac.">
+<Hero title="Compare plans" detail="Pick a county, then tick up to {MOST} plans to compare. Uses the CMS data on this Mac.">
   {#snippet actions()}
     {#if customer}<Button variant="secondary" href="/customers/{customer}">Back to customer</Button>{/if}
     <Button variant="secondary" href="/plans">Back to plans</Button>
   {/snippet}
 </Hero>
 
-<section class="card grid gap-4 sm:grid-cols-3">
-  <label class="grid gap-1.5 font-semibold">Plan year
-    <select class="select" bind:value={year}>{#each years as y (y)}<option value={y}>{y}</option>{/each}</select>
-  </label>
-  <label class="grid gap-1.5 font-semibold">Customer
-    <select class="select" bind:value={customer} onchange={() => (county = state_ = "")} disabled={!people.data}>
-      <option value="">None, pick a county</option>
-      {#each people.data ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-    </select>
-  </label>
-  {#if !person?.county_fips}
-    <div class="grid gap-1.5">
-      <span class="font-semibold">County</span>
-      <div class="flex gap-2">
-        <select class="select" aria-label="State" bind:value={state_} onchange={() => (county = "")} disabled={!places.data}>
-          <option value="">State</option>
+<div class="grid gap-2">
+  <section class="card flex flex-wrap items-end gap-3">
+    <label class="grid w-28 gap-1.5 font-semibold">Plan year
+      <select class="select" bind:value={year}>{#each years as y (y)}<option value={y}>{y}</option>{/each}</select>
+    </label>
+    <label class="grid w-64 max-w-full gap-1.5 font-semibold">Customer
+      <select class="select" bind:value={customer} onchange={() => (county = state_ = "")} disabled={!people.data}>
+        <option value="">None, pick a county</option>
+        {#each people.data ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+      </select>
+    </label>
+    {#if person?.county_fips}
+      <div class="grid gap-1.5">
+        <span class="font-semibold">County</span>
+        <span class="flex h-8 items-center">{(!listStale && list.data?.county_name) || countyText(places.data, person.county_fips)}</span>
+      </div>
+    {:else}
+      <label class="grid w-44 gap-1.5 font-semibold">State
+        <select class="select" bind:value={state_} onchange={() => (county = "")} disabled={!places.data}>
+          <option value="">Choose a state</option>
           {#each places.data ?? [] as s (s.fips)}<option value={s.fips}>{s.name}</option>{/each}
         </select>
-        <select class="select" aria-label="County" bind:value={county} disabled={!state_}>
-          <option value="">County</option>
+      </label>
+      <label class="grid w-56 max-w-full gap-1.5 font-semibold">County
+        <select class="select" bind:value={county} disabled={!state_}>
+          <option value="">Choose a county</option>
           {#each places.data?.find((s) => s.fips === state_)?.counties ?? [] as [code, name] (code)}<option value={code}>{name}</option>{/each}
         </select>
-      </div>
-    </div>
+      </label>
+    {/if}
+  </section>
+  {#if list.data?.dataset}
+    {@const d = list.data.dataset}
+    <p class="text-muted-foreground px-5 text-sm">
+      {dataAge(d)}{d.release ? `, release ${d.release}` : ""}.{d.origin === "csv" ? " It was imported from a CSV file, so it has only name, carrier and premium." : !d.pbp ? " It has no PBP benefit files, so benefit figures are unknown." : ""}
+    </p>
+    {#if ageNotice(d)}<p class="old px-5 text-sm font-semibold" role="status">{ageNotice(d)}</p>{/if}
   {/if}
-</section>
+</div>
 
 <Section from={list}>
   {#snippet children(l)}
     {#if l.needs_county}
       <section class="card">
         {#if person && l.candidates.length > 0}
-          <Empty mood="happy" title="Which county?" detail="{person.name} has no county. Their ZIP can be in {plural(l.candidates.length, 'county', 'counties')}. Pick one, or choose another above.">
+          <Empty mood="happy" title="Which county?" detail="{person.name}'s ZIP covers {plural(l.candidates.length, 'county', 'counties')}. Which one do they live in?">
             <div class="flex flex-wrap justify-center gap-2">
               {#each l.candidates as code (code)}<Button variant="secondary" onclick={() => { county = code; state_ = code.slice(0, 2); }}>{countyText(places.data, code)}</Button>{/each}
             </div>
           </Empty>
         {:else if person}
-          <Empty mood="happy" title="Which county?" detail="{person.name} has no county, and no county is known for their ZIP. Choose the state and county above."><Button variant="secondary" href="/customers/{customer}/edit">Edit customer</Button></Empty>
+          <Empty mood="happy" title="Which county?" detail="{person.name}'s record has no county, and their ZIP doesn't match one. Choose a county above or add it to their record."><Button variant="secondary" href="/customers/{customer}/edit">Edit customer</Button></Empty>
         {:else}
           <Empty mood="happy" title="Pick a customer or a county" detail="The list shows the plans sold in that county." />
         {/if}
@@ -162,138 +199,207 @@
           <Button href="/settings/plan-data">{l.download ? "Download or import CMS data" : "Import CMS data"}</Button>
         </Empty>
       </section>
-    {:else}
-      <p class="note">{dataAge(l.dataset)}{l.dataset.release ? `, release ${l.dataset.release}` : ""}.{l.dataset.old ? " It may be out of date." : ""}{l.dataset.origin === "csv" ? " It came from Nura's own CSV layout, so only name, carrier and premium are known." : !l.dataset.pbp ? " It has no PBP benefit files, so benefit figures are unknown." : ""}</p>
-      <section class="card grid gap-4 sm:grid-cols-4">
-        <label class="grid gap-1.5 font-semibold">Plan type
-          <select class="select" bind:value={planType}><option value="">Any</option>{#each l.types as t (t)}<option value={t}>{t}</option>{/each}</select>
-        </label>
-        <label class="grid gap-1.5 font-semibold">Drug coverage
-          <select class="select" bind:value={drugs}><option value="">Any</option><option value="yes">Covers drugs</option><option value="no">No drug coverage</option></select>
-        </label>
-        <label class="grid gap-1.5 font-semibold">Carrier
-          <select class="select" bind:value={carrier}><option value="">Any</option>{#each l.carriers as c (c)}<option value={c}>{c}</option>{/each}</select>
-        </label>
-        <label class="grid gap-1.5 font-semibold">Sort by
-          <select class="select" bind:value={sort}>{#each sorts as [value, name] (value)}<option {value}>{name}</option>{/each}</select>
-        </label>
-        <label class="grid gap-1.5 font-semibold">Highest monthly premium
-          <Input inputmode="decimal" placeholder="Any" bind:value={maxPremium} aria-invalid={Number.isNaN(premiumCents)} />
-          {#if Number.isNaN(premiumCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 50 or 49.90.</span>{/if}
-        </label>
-        <label class="grid gap-1.5 font-semibold">Highest out-of-pocket maximum
-          <Input inputmode="decimal" placeholder="Any" bind:value={maxMoop} aria-invalid={Number.isNaN(moopCents)} />
-          {#if Number.isNaN(moopCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 5000.</span>{/if}
-        </label>
-        <label class="grid gap-1.5 font-semibold">Lowest star rating
-          <select class="select" bind:value={minStars}><option value="">Any</option>{#each stars as s (s)}<option value={String(Number(s) * 10)}>{s} stars</option>{/each}</select>
-        </label>
-        <label class="flex items-center gap-2 self-end font-semibold"><input type="checkbox" bind:checked={showSnp} />Show Special Needs Plans</label>
-      </section>
+    {:else if l.total === 0}
       <section class="card">
-        {#if l.total === 0}
-          <Empty mood="happy" title="No plans found" detail="No plans were found for {l.county_name} in {year}. {dataAge(l.dataset)}." />
-        {:else}
-          <p class="text-muted-foreground text-sm" role="status">
-            {plural(l.plans.length, "plan")} in {l.county_name}{l.plans.length < l.total ? ` out of ${l.total}` : ""}.
-            {#if l.hidden_snp > 0}{plural(l.hidden_snp, "Special Needs Plan is", "Special Needs Plans are")} hidden.{/if}
-            Plans with an unknown value stay in the list and sort last.
-          </p>
-          {#if l.plans.length === 0}
-            <Empty mood="happy" title="No plans match" detail="Try fewer filters." />
-          {:else}
-            <ul class="mt-3 grid gap-3">
-              {#each l.plans as p (`${p.contract}${p.plan}${p.segment}`)}
-                {@const k = keyOf(p)}
-                {@const picked = chosen.some((c) => keyText(c) === keyText(k))}
-                <li class="flex flex-wrap items-center gap-2">
-                  <span class="min-w-56 flex-1">
-                    <b class="break-words">{p.name}</b>
-                    <span class="text-muted-foreground block text-sm">{p.carrier}, {keyText(k)}, {p.plan_type ?? (p.kind === "drug" ? "drug plan" : "Medicare Advantage")}</span>
-                    <span class="block text-sm">
-                      <span title={cellNote(p.premium)}>Premium {shown(p.premium)}</span>,
-                      <span title={cellNote(p.moop)}>out-of-pocket maximum {shown(p.moop)}</span>,
-                      <span title={cellNote(p.stars)}>rating {shown(p.stars)}</span>
-                    </span>
-                  </span>
-                  {#if p.snp_type}<Chip tone="info"><span title={snpName(p.snp_type)}>{p.snp_type}</span></Chip>{/if}
-                  {#if p.catalog_id}<Chip tone="good">In your catalog</Chip>{/if}
-                  <Button variant={picked ? "default" : "secondary"} aria-pressed={picked} onclick={() => toggle(k)}>{picked ? "Comparing" : "Compare"}</Button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        {/if}
+        <Empty mood="happy" title="No plans in {l.county_name}" detail="The {year} CMS data lists none here. {dataAge(l.dataset)}." />
       </section>
+    {:else}
+      <div class="compare">
+        <div class="work" data-active={pane}>
+          <div class="switch segment" role="group" aria-label="View">
+            <button type="button" class="pill" aria-pressed={pane === "plans"} onclick={() => (pane = "plans")}>Plans {l.plans.length}</button>
+            <button type="button" class="pill" aria-pressed={pane === "compare"} onclick={() => (pane = "compare")}>Compare {chosen.length} of {MOST}</button>
+          </div>
+
+          <section class="card pane picker" aria-labelledby="picker-title">
+            <h2 id="picker-title">Plans in {l.county_name}</h2>
+            <div class="fields mt-3">
+              <label class="grid content-start gap-1.5 text-sm font-semibold">Plan type
+                <select class="select" bind:value={planType}><option value="">Any</option>{#each l.types as t (t)}<option value={t}>{t}</option>{/each}</select>
+              </label>
+              <label class="grid content-start gap-1.5 text-sm font-semibold">Drug coverage
+                <select class="select" bind:value={drugs}><option value="">Any</option><option value="yes">Covers drugs</option><option value="no">No drug coverage</option></select>
+              </label>
+              <label class="grid content-start gap-1.5 text-sm font-semibold">Sort by
+                <select class="select" bind:value={sort}>{#each sorts as [value, name] (value)}<option {value}>{name}</option>{/each}</select>
+              </label>
+            </div>
+            <details class="more mt-3" open={moreActive > 0 || Number.isNaN(premiumCents) || Number.isNaN(moopCents) ? true : undefined}>
+              <summary class="text-sm font-semibold">More filters{#if moreActive > 0}<span class="count">{moreActive}<span class="sr-only"> on</span></span>{/if}</summary>
+              <div class="fields mt-3">
+                <label class="grid content-start gap-1.5 text-sm font-semibold">Carrier
+                  <select class="select" bind:value={carrier}><option value="">Any</option>{#each l.carriers as c (c)}<option value={c}>{c}</option>{/each}</select>
+                </label>
+                <label class="grid content-start gap-1.5 text-sm font-semibold">Max premium
+                  <Input inputmode="decimal" placeholder="Any" bind:value={maxPremium} aria-invalid={Number.isNaN(premiumCents)} />
+                  {#if Number.isNaN(premiumCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 50 or 49.90.</span>{/if}
+                </label>
+                <label class="grid content-start gap-1.5 text-sm font-semibold">Max out-of-pocket
+                  <Input inputmode="decimal" placeholder="Any" bind:value={maxMoop} aria-invalid={Number.isNaN(moopCents)} />
+                  {#if Number.isNaN(moopCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 5000.</span>{/if}
+                </label>
+                <label class="grid content-start gap-1.5 text-sm font-semibold">Min stars
+                  <select class="select" bind:value={minStars}><option value="">Any</option>{#each stars as s (s)}<option value={String(Number(s) * 10)}>{s} stars</option>{/each}</select>
+                </label>
+              </div>
+              <label class="mt-3 flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={showSnp} />Show Special Needs Plans</label>
+            </details>
+
+            <p class="text-muted-foreground mt-3 text-sm" role="status">
+              {plural(l.plans.length, "plan")}{l.plans.length < l.total ? ` out of ${l.total}` : ""}.
+              {#if l.hidden_snp > 0}{plural(l.hidden_snp, "Special Needs Plan is", "Special Needs Plans are")} hidden.{/if}
+              Unknown values sort last.
+            </p>
+            {#if l.plans.length === 0}
+              <Empty mood="happy" title="No plans match" detail="Try fewer filters." />
+            {:else}
+              <ul class="rows mt-2" class:stale={listStale} aria-busy={listStale}>
+                {#each l.plans as p (`${p.contract}${p.plan}${p.segment}`)}
+                  {@const k = keyOf(p)}
+                  {@const picked = isPicked(k)}
+                  <li>
+                    <label class="row" class:picked>
+                      <input type="checkbox" class="tick mt-0.5" checked={picked} disabled={listStale && !picked} aria-label="Compare {p.name}"
+                        onchange={(e) => { toggle(k); e.currentTarget.checked = isPicked(k); }} />
+                      <span class="min-w-0">
+                        <b class="block break-words">{p.name}</b>
+                        <span class="text-muted-foreground block text-sm">{p.carrier} · {keyText(k)} · {p.plan_type ?? (p.kind === "drug" ? "Drug plan" : "Medicare Advantage")}</span>
+                        {#if p.snp_type || p.catalog_id}
+                          <span class="mt-1 flex flex-wrap gap-1.5">
+                            {#if p.snp_type}<Chip tone="info"><span title={snpName(p.snp_type)}>{p.snp_type}</span></Chip>{/if}
+                            {#if p.catalog_id}<Chip tone="good">In your catalog</Chip>{/if}
+                          </span>
+                        {/if}
+                      </span>
+                      <span class="figs">
+                        <span title={cellNote(p.premium)} class:unknown={p.premium.kind === "unknown"}><span class="lbl">Premium</span> {shown(p.premium)}</span>
+                        <span title={cellNote(p.moop)} class:unknown={p.moop.kind === "unknown"}><span class="lbl">OOP max</span> {shown(p.moop)}</span>
+                        <span title={cellNote(p.stars)} class:unknown={p.stars.kind === "unknown"}><span class="lbl">Rating</span> {shown(p.stars)}</span>
+                      </span>
+                    </label>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+
+            {#if chosen.length > 0}
+              <div class="tray" aria-label="Picked plans" role="group">
+                <ul class="flex min-w-0 flex-1 flex-wrap gap-1.5">
+                  {#each chosen as k (keyText(k))}
+                    {@const name = nameOf(k)}
+                    <li class="picked-chip">
+                      <span class="truncate" title={name}>{name}</span>
+                      <button type="button" class="drop" aria-label="Remove {name}" onclick={() => (chosen = removePlan(chosen, k))}><X class="size-3.5" /></button>
+                    </li>
+                  {/each}
+                </ul>
+                <Button size="sm" class="rounded-full" onclick={() => (pane = "compare")}>Compare {chosen.length}</Button>
+              </div>
+            {/if}
+          </section>
+
+          <section class="card pane matrix" aria-labelledby="matrix-title">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <h2 id="matrix-title" class="flex-1">{chosen.length ? `Comparing ${plural(chosen.length, "plan")}` : "Comparison"}</h2>
+              <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={hideSame} />Only show differences</label>
+              <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={sources} />Show sources</label>
+            </div>
+            <p class="text-muted-foreground mt-2 text-sm">Lowest appears only when every plan gives a comparable amount. Turn on Show sources to see where each value comes from.</p>
+            {#if hideSame && grid.data?.grid && grid.data.grid.same > 0}
+              <p class="text-muted-foreground text-sm" role="status">{plural(grid.data.grid.same, "row is", "rows are")} the same for every plan and hidden.</p>
+            {/if}
+
+            {#if chosen.length === 0}
+              <div class="blank mt-3">
+                <div class="ghosts" aria-hidden="true"><i></i><i></i><i></i></div>
+                <p class="prompt">Tick up to {MOST} plans to compare them here.</p>
+              </div>
+            {:else}
+              <Section from={grid}>
+                {#snippet children({ grid: g })}
+                  {#if g}
+                    {@const ghost = g.plans.length === 1}
+                    {@const groups = shownGroups(g.groups, hideSame)}
+                    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                    <div class="frame mt-3" class:busy={gridBusy} tabindex="0" role="region" aria-label="Plan comparison" aria-busy={gridBusy}>
+                      <table style:--n={g.plans.length + (ghost ? 1 : 0)}>
+                        <colgroup>
+                          <col class="label-col" />
+                          {#each g.plans as p (keyText(keyOf(p)))}<col class="plan-col" />{/each}
+                          {#if ghost}<col class="plan-col" />{/if}
+                        </colgroup>
+                        <thead>
+                          <tr>
+                            <th scope="col" class="corner"><span class="sr-only">Figure</span></th>
+                            {#each g.plans as p (keyText(keyOf(p)))}
+                              <th scope="col" class="plan">
+                                <span class="flex items-start gap-1">
+                                  <span class="line-clamp-2 flex-1 font-extrabold" title={p.name}>{p.name}</span>
+                                  <Button size="icon-xs" variant="ghost" aria-label="Remove {p.name}" onclick={() => (chosen = removePlan(chosen, keyOf(p)))}><X /></Button>
+                                </span>
+                                <span class="text-muted-foreground block text-xs font-normal">{p.carrier} · {keyText(keyOf(p))}</span>
+                                {#if p.snp_type}<span class="mt-1 block"><Chip tone="info"><span title={snpName(p.snp_type)}>{p.snp_type}</span></Chip></span>{/if}
+                                <Button size="sm" class="mt-2" aria-label={person ? `Choose ${p.name} for ${person.name}` : undefined} onclick={() => choose(keyOf(p))}>Choose</Button>
+                              </th>
+                            {/each}
+                            {#if ghost}<td class="ghost-head"><span>Add another plan to compare</span></td>{/if}
+                          </tr>
+                        </thead>
+                        {#if groups.length === 0}
+                          <tbody><tr><td class="all-same" colspan={g.plans.length + (ghost ? 2 : 1)}>Every row is the same for these plans.</td></tr></tbody>
+                        {/if}
+                        {#each groups as group (group.key)}
+                          <tbody>
+                            <tr class="band"><th scope="colgroup" colspan={g.plans.length + (ghost ? 2 : 1)}><span>{group.label}</span></th></tr>
+                            {#each group.rows as r (r.figure)}
+                              <tr class:differs={!r.same} class:same={r.same}>
+                                <th scope="row">{r.label}</th>
+                                {#each r.cells as c, i (i)}
+                                  {@const note = c.kind === "unknown" ? cellNote(c) : sourceText(c)}
+                                  <td title={cellNote(c)} class:unknown={c.kind === "unknown"} class:lowest={r.lowest.includes(i)}>
+                                    {shown(c)}
+                                    {#if r.lowest.includes(i)}<span class="low">Lowest</span>{/if}
+                                    {#if sources}<span class="src line-clamp-2" title={note}>{note}</span>{/if}
+                                  </td>
+                                {/each}
+                                {#if ghost}<td class="ghost"></td>{/if}
+                              </tr>
+                            {/each}
+                          </tbody>
+                        {/each}
+                      </table>
+                    </div>
+                  {:else}
+                    <div class="blank busy mt-3" aria-busy="true">
+                      <div class="ghosts" aria-hidden="true"><i></i><i></i><i></i></div>
+                    </div>
+                  {/if}
+                {/snippet}
+              </Section>
+            {/if}
+          </section>
+        </div>
+      </div>
     {/if}
   {/snippet}
 </Section>
 
-{#if chosen.length > 0}
-  <Section from={grid}>
-    {#snippet children(g)}
-      {#if g}
-        <section class="card grid gap-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <h2 class="flex-1">Side by side</h2>
-            <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" bind:checked={hideSame} />Hide rows that are the same</label>
-            <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" bind:checked={sources} />Show sources</label>
-          </div>
-          {#if ageNotice(g.dataset)}<p class="note warn" role="status">{ageNotice(g.dataset)}</p>{/if}
-          {#if hideSame && g.same > 0}<p class="text-muted-foreground text-sm" role="status">{plural(g.same, "row is", "rows are")} the same for every plan and hidden.</p>{/if}
-          <p class="text-muted-foreground text-sm">The lowest cost in a row is marked only when every plan has a single known value of the same kind, such as all dollar amounts for the same period. Hover a value to see its source.</p>
-          <div class="overflow-x-auto">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col"><span class="sr-only">Figure</span></th>
-                  {#each g.plans as p (`${p.contract}${p.plan}${p.segment}`)}
-                    <th scope="col" class="align-top">
-                      <b class="break-words">{p.name}</b>
-                      <span class="text-muted-foreground block text-sm font-normal">{p.carrier}, {keyText(keyOf(p))}</span>
-                      {#if p.snp_type}<span class="block"><Chip tone="info">{p.snp_type}</Chip></span>{/if}
-                      <span class="mt-2 flex flex-wrap gap-2">
-                        <Button size="sm" onclick={() => choose(keyOf(p))}>{person ? `Choose for ${person.name}` : "Choose"}</Button>
-                        <Button size="sm" variant="ghost" onclick={() => (chosen = removePlan(chosen, keyOf(p)))}>Remove</Button>
-                      </span>
-                    </th>
-                  {/each}
-                </tr>
-              </thead>
-              {#each g.groups as group (group.key)}
-                <tbody>
-                  <tr><th scope="colgroup" colspan={g.plans.length + 1} class="pt-4 text-left">{group.label}</th></tr>
-                  {#each group.rows.filter((r) => !(hideSame && r.same)) as r (r.figure)}
-                    <tr>
-                      <th scope="row" class="text-left font-normal">{r.label}</th>
-                      {#each r.cells as c, i (i)}
-                        <td title={cellNote(c)} class:text-muted-foreground={c.kind === "unknown"}>
-                          {shown(c)}
-                          {#if r.lowest.includes(i)} <Chip tone="good">Lowest</Chip>{/if}
-                          {#if sources}<span class="text-muted-foreground block text-xs break-all">{c.kind === "unknown" ? cellNote(c) : sourceText(c)}</span>{/if}
-                        </td>
-                      {/each}
-                    </tr>
-                  {/each}
-                </tbody>
-              {/each}
-            </table>
-          </div>
-        </section>
-      {/if}
-    {/snippet}
-  </Section>
-{/if}
-
-<Ask bind:open={replacing} title="Replace which plan?" detail="Up to four plans fit side by side." action="Replace" disabled={!replaced} onconfirm={replace}>
+<Ask bind:open={replacing} title="Replace which plan?" detail="You can compare {MOST} plans at a time. Pick one to swap out." action="Replace" disabled={!replaced} onconfirm={replace}>
   <ul class="grid gap-2">
-    {#each grid.data?.plans ?? [] as p (`${p.contract}${p.plan}${p.segment}`)}
-      <li><label class="flex items-center gap-2"><input type="radio" name="replaced" value={keyText(keyOf(p))} bind:group={replaced} />{p.name}</label></li>
+    {#each grid.data?.grid?.plans ?? [] as p, i (`${p.contract}${p.plan}${p.segment}`)}
+      {@const premium = grid.data?.grid ? premiumOf(grid.data.grid, i) : null}
+      <li>
+        <label class="flex items-center gap-2">
+          <input type="radio" name="replaced" value={keyText(keyOf(p))} bind:group={replaced} />
+          <span class="flex-1">{p.name}</span>
+          {#if premium}<span class="text-muted-foreground text-sm tabular-nums" title={cellNote(premium)}>{shown(premium)}</span>{/if}
+        </label>
+      </li>
     {/each}
   </ul>
 </Ask>
 
-<Ask bind:open={asking} title="Choose for which customer?" detail="The plan is added to your catalog if needed, the comparison goes on the customer's timeline, and the sale form opens." action="Choose" disabled={!who} onconfirm={() => (target ? finish(target, who) : false)}>
+<Ask bind:open={asking} title="Who is this policy for?" detail="Nura saves the comparison to their timeline, adds the plan to your catalog if needed, and opens a new policy with it." action="Choose" disabled={!who} onconfirm={() => (target ? finish(target, who) : false)}>
   <label class="grid gap-1.5 font-semibold">Customer
     <select class="select" bind:value={who}>
       <option value="">Choose a customer</option>
@@ -301,3 +407,72 @@
     </select>
   </label>
 </Ask>
+
+<style>
+  .old { color: var(--warn); }
+
+  /* The picker and the comparison: side by side when there is room, one at a time when there isn't. */
+  .compare { container: compare / inline-size; }
+  .work { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+  .switch { justify-self: start; }
+  .pane { min-width: 0; }
+  @container compare (width >= 1180px) {
+    .work { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); }
+    .switch, .tray { display: none; }
+    .pane { position: sticky; top: 0; max-height: calc(100vh - 140px); overflow: auto; overscroll-behavior: contain; }
+    .matrix { display: flex; flex-direction: column; overflow: hidden; }
+    .matrix .frame { flex: 1 1 auto; min-height: 0; max-height: none; }
+  }
+  @container compare (width < 1180px) {
+    .work[data-active="plans"] .matrix, .work[data-active="compare"] .picker { display: none; }
+  }
+
+  /* Filters */
+  .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 12px; }
+  .more summary { cursor: pointer; width: fit-content; }
+  .more .count { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; margin-left: 6px; padding: 0 6px; border-radius: 99px; background: var(--section-soft); font-size: 12px; font-weight: 800; }
+
+  /* The list */
+  .rows { display: grid; gap: 2px; transition: opacity 0.2s; }
+  .rows.stale, .busy { opacity: 0.6; }
+  .row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 1rem; cursor: pointer; }
+  .row:hover { background: color-mix(in srgb, var(--section-soft) 50%, transparent); }
+  .row.picked { background: var(--section-soft); }
+  .row:has(.tick:disabled) { cursor: default; }
+  .figs { display: grid; justify-items: end; font-size: 0.875rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .figs .lbl { color: var(--muted-foreground); font-weight: 500; font-size: 0.75rem; }
+  .figs .unknown { color: var(--muted-foreground); font-weight: 500; }
+
+  /* Plans picked in the stacked layout stay in reach at the bottom. */
+  .tray { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 8px 8px 8px 12px; border-radius: 99px; background: var(--card); box-shadow: var(--shadow-float); }
+  .picked-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 14rem; padding: 2px 4px 2px 10px; border-radius: 99px; background: var(--section-soft); font-size: 12.5px; font-weight: 700; }
+  .drop { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 99px; color: var(--muted-foreground); }
+  .drop:hover { background: var(--card); color: var(--foreground); }
+
+  /* Empty matrix */
+  .blank { display: grid; }
+  .blank > * { grid-area: 1 / 1; }
+  .ghosts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; height: 14rem; }
+  .ghosts i { border: 2px dashed color-mix(in srgb, var(--muted-foreground) 30%, transparent); border-radius: 1.2rem; }
+  .prompt { place-self: center; padding: 8px 16px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); font-weight: 600; text-align: center; }
+
+  /* The comparison table */
+  .frame { overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
+  table { table-layout: fixed; width: calc(11rem + var(--n) * 15rem); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
+  .label-col { width: 11rem; }
+  .plan-col { width: 15rem; }
+  th, td { padding: 10px 12px; border-top: 1px solid var(--secondary); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  thead th, thead td { position: sticky; top: 0; z-index: 2; background: var(--card); border-top: 0; }
+  thead .corner { left: 0; z-index: 3; }
+  th[scope="row"] { position: sticky; left: 0; z-index: 1; background: var(--card); font-weight: 400; }
+  .band th { padding-top: 8px; padding-bottom: 8px; background: var(--section-soft); font-weight: 800; }
+  .band span { position: sticky; left: 12px; }
+  tr.differs th[scope="row"] { box-shadow: inset 3px 0 0 var(--section); }
+  tr.same :is(th, td), td.unknown { color: var(--muted-foreground); }
+  td.lowest { background: color-mix(in srgb, var(--good) 12%, var(--card)); }
+  .low { display: block; font-size: 0.75rem; font-weight: 700; color: var(--good); }
+  .src { margin-top: 2px; font-size: 0.75rem; color: var(--muted-foreground); }
+  .ghost-head span { display: grid; place-items: center; min-height: 6rem; padding: 8px; border: 2px dashed color-mix(in srgb, var(--muted-foreground) 30%, transparent); border-radius: 1rem; color: var(--muted-foreground); font-weight: 600; text-align: center; }
+  td.ghost { border-left: 2px dashed color-mix(in srgb, var(--muted-foreground) 20%, transparent); }
+  .all-same { color: var(--muted-foreground); text-align: center; padding: 24px 12px; }
+</style>
