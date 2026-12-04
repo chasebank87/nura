@@ -1,7 +1,9 @@
-export type Command = "palette" | "new" | "save" | "find" | "settings" | "undo" | "close";
+import { recordAt, type Here } from "./recents";
+
+export type Command = "palette" | "new" | "save" | "find" | "settings" | "undo" | "close" | "log";
 type Keys = { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };
 
-const keys: Record<string, Command> = { k: "palette", n: "new", s: "save", f: "find", ",": "settings", z: "undo" };
+const keys: Record<string, Command> = { k: "palette", n: "new", s: "save", f: "find", ",": "settings", z: "undo", l: "log" };
 
 /** The command for a key press, if it is one. While text is edited, Command-Z belongs to the text. */
 export function shortcut(event: Keys, editing: boolean): Command | null {
@@ -37,3 +39,39 @@ export class Once {
     return true;
   }
 }
+
+/** What the quick log sheet starts with: the customer, policy and event of the page it opens over. */
+export type LogFor = { customer: string; policy: string; event: string };
+
+/** The links a quick log takes from the page. A policy page names its customer once it has loaded. */
+export function logFor(path: string, here: Here | null): LogFor {
+  const at = recordAt(path);
+  const none = { customer: "", policy: "", event: "" };
+  if (at?.kind === "customer") return { ...none, customer: at.id };
+  if (at?.kind === "event") return { ...none, event: at.id };
+  if (at?.kind === "policy") return { ...none, policy: at.id, customer: here?.kind === "policy" && here.id === at.id ? (here.customer ?? "") : "" };
+  return none;
+}
+
+/** The quick log keeps its own draft, apart from the full form's "activity:new:" drafts. */
+export const quickDraft = (to: LogFor) => `activity:quick:${to.customer}:${to.policy}:${to.event}`;
+
+/** The full form's draft key, as ActivityForm names it from its address. */
+export const fullDraft = (to: Pick<LogFor, "customer" | "event">) => `activity:new:${to.customer}${to.event}`;
+
+/** The full activity form for the same links. The form reads ?customer= and ?event=. */
+export function fullForm(to: LogFor): string {
+  const query = new URLSearchParams();
+  if (to.customer) query.set("customer", to.customer);
+  if (to.event) query.set("event", to.event);
+  const text = query.toString();
+  return text ? `/activities/new?${text}` : "/activities/new";
+}
+
+/** The time now as the time field writes it. */
+export function nowTime(now = new Date()): string {
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The task a quick follow-up date adds. */
+export const followTitle = (type: string | undefined) => (type ? `Follow up on ${type.toLowerCase()}` : "Follow up");

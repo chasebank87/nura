@@ -5,6 +5,8 @@
   import Chip from "$lib/app/Chip.svelte";
   import { day, money, plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import PinButton from "$lib/app/PinButton.svelte";
+  import { memory } from "$lib/app/recents.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -19,6 +21,7 @@
   const plan = new Loaded(() => plans.get(id));
   const places = new Loaded(counties);
   let deleting = $state(false);
+  $effect(() => { if (plan.code === "not_found") void memory.forget({ kind: "plan", id }); });
 
   async function remove() {
     const receipt = await act(() => plans.remove(id), "Moved to Trash");
@@ -33,6 +36,7 @@
     {@const marks = reviewMarks(r.review)}
     <Hero title={r.name} detail="{r.carrier}, {yearName(r.plan_year)}">
       {#snippet actions()}
+        <PinButton kind="plan" {id} name={r.name} />
         <Button variant="secondary" href="/plans/{id}/edit">Edit</Button>
         {#if r.retired_on}
           <Button variant="secondary" href="/plans/{id}/retire">Follow-up tasks</Button>

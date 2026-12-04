@@ -5,6 +5,8 @@
   import Chip from "$lib/app/Chip.svelte";
   import { addDays, instant, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import PinButton from "$lib/app/PinButton.svelte";
+  import { memory } from "$lib/app/recents.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -14,6 +16,7 @@
 
   let { id }: { id: string } = $props();
   const task = new Loaded(() => tasks.get(id));
+  $effect(() => { if (task.code === "not_found") void memory.forget({ kind: "task", id }); });
   let deleting = $state(false);
   $effect(() => keepFresh(task.reload));
 
@@ -30,6 +33,7 @@
   {#snippet children(t)}
     <Hero title={t.title} detail={when(t)}>
       {#snippet actions()}
+        <PinButton kind="task" {id} name={t.title} />
         <Button variant="ghost" onclick={() => (deleting = true)}>Delete</Button>
         <Button variant="secondary" href="/tasks/{id}/edit">Edit</Button>
         {#if t.state === "open"}

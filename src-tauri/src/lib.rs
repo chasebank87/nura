@@ -6,6 +6,7 @@ mod records;
 mod reminders;
 mod scan;
 mod vault;
+mod window_frame;
 
 use std::{
     path::PathBuf,
@@ -33,6 +34,12 @@ fn lock(app: &AppHandle) {
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);
+    // The next window opens where this one is.
+    if let Ok(dir) = data_dir(app) {
+        for window in app.webview_windows().values() {
+            window_frame::save_now(window, &dir);
+        }
+    }
     // Cover before anything slow. This does not depend on page code.
     for window in app.webview_windows().values() {
         let _ = window.hide();
@@ -79,14 +86,14 @@ fn allowed(url: &tauri::Url) -> bool {
 
 fn open_window(app: &AppHandle) -> tauri::Result<()> {
     let number = app.state::<Arc<Shared>>().window.fetch_add(1, Ordering::SeqCst);
-    WebviewWindowBuilder::new(app, format!("main-{number}"), WebviewUrl::default())
+    let dir = data_dir(app)?;
+    let builder = WebviewWindowBuilder::new(app, format!("main-{number}"), WebviewUrl::default())
         .title("Nura")
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(960.0, 640.0)
         .incognito(true)
         .on_navigation(allowed)
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .build()?;
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    let window = window_frame::restore(app, &dir, builder).build()?;
+    window_frame::follow(&window, dir);
     Ok(())
 }
 
@@ -94,6 +101,8 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
 /// The page decides what each one means there, such as which form to save.
 const COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("new", "New", Some("Cmd+N"), "File"),
+    // A sheet over the page. Lock keeps Ctrl+Cmd+L.
+    ("log", "Log Activity…", Some("Cmd+L"), "File"),
     ("save", "Save", Some("Cmd+S"), "File"),
     // Command-Z stays with text. The page uses it for records when no field is being edited.
     ("undo", "Undo Last Change", None, "Edit"),
@@ -272,7 +281,9 @@ mod tests {
     #[test]
     fn menu_shortcuts_are_the_standard_ones() {
         let keys: Vec<_> = COMMANDS.iter().filter_map(|c| c.2).collect();
-        assert_eq!(keys, ["Cmd+N", "Cmd+S", "Cmd+F", "Cmd+,"]);
+        assert_eq!(keys, ["Cmd+N", "Cmd+L", "Cmd+S", "Cmd+F", "Cmd+,"]);
+        let file: Vec<_> = COMMANDS.iter().filter(|c| c.3 == "File").map(|c| c.1).collect();
+        assert_eq!(file, ["New", "Log Activity…", "Save"]);
         // The page gets the id inside a script, so it must be a plain word.
         assert!(COMMANDS.iter().all(|c| c.0.bytes().all(|b| b.is_ascii_lowercase())));
     }

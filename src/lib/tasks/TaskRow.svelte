@@ -3,9 +3,11 @@
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import { dues, dueTone, named, tasks, when, type Task } from "./api";
+  import MoveAsk from "./MoveAsk.svelte";
 
   let { task, oncomplete }: { task: Task; oncomplete?: (from: HTMLElement) => void } = $props();
   let busy = $state(false);
+  let moving = $state(false);
   const done = $derived(task.state === "completed");
 
   async function toggle(event: MouseEvent) {
@@ -22,8 +24,13 @@
   <button type="button" class="check" class:on={done} disabled={busy} aria-label="{task.state === 'open' ? 'Complete' : 'Reopen'} {task.title}" onclick={toggle}><Check size={15} strokeWidth={3} aria-hidden="true" /></button>
   <a href="/tasks/{task.id}"><b>{task.title}</b><span class="text-muted-foreground text-sm">{[task.customer ?? task.event, when(task)].filter(Boolean).join(", ")}</span></a>
   {#if task.priority === "high" && task.state === "open"}<Chip tone="bad">High priority</Chip>{/if}
-  <Chip tone={dueTone(task.due)}>{named(dues, task.due)}</Chip>
+  {#if task.state === "open"}
+    <button type="button" class="due" aria-label="Reschedule {task.title}, due {when(task)}" aria-haspopup="dialog" onclick={() => (moving = true)}><Chip tone={dueTone(task.due)}>{named(dues, task.due)}</Chip></button>
+  {:else}
+    <Chip tone={dueTone(task.due)}>{named(dues, task.due)}</Chip>
+  {/if}
 </div>
+{#if task.state === "open"}<MoveAsk bind:open={moving} ids={[task.id]} title={task.title} due={task.due_date} />{/if}
 
 <style>
   .row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 22px; background: var(--background); transition: background-color 0.15s; }
@@ -39,5 +46,10 @@
   .check :global(svg path) { stroke-dasharray: 24; stroke-dashoffset: 24; transition: stroke-dashoffset 0.28s 0.08s ease-out; }
   .check.on { border-radius: var(--pebble-2); background: var(--good); border-color: var(--good); color: var(--card); }
   .check.on :global(svg path) { stroke-dashoffset: 0; }
-  @media (prefers-reduced-motion: reduce) { .check, .check :global(svg path) { transition: none; } }
+  /* The due chip moves the task. It lifts a little to say so. */
+  .due { flex: none; border-radius: 99px; transition: scale 0.4s var(--ease-blubber), box-shadow 0.2s; }
+  .due:hover { scale: 1.06; box-shadow: var(--shadow-rest); }
+  .due:active { scale: 0.96; }
+  .due:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { .check, .check :global(svg path), .due { transition: none; } .due:is(:hover, :active) { scale: none; } }
 </style>

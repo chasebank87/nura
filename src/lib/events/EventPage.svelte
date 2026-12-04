@@ -6,6 +6,8 @@
   import { plural } from "$lib/app/format";
   import Review from "$lib/app/Review.svelte";
   import { Loaded } from "$lib/app/load.svelte";
+  import PinButton from "$lib/app/PinButton.svelte";
+  import { memory } from "$lib/app/recents.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
   import LinkedDocuments from "$lib/documents/LinkedDocuments.svelte";
@@ -21,6 +23,7 @@
   const event = new Loaded(() => events.get(id));
   let deleting = $state(false);
   let preview = $state<Preview>();
+  $effect(() => { if (event.code === "not_found") void memory.forget({ kind: "event", id }); });
 
   const tabs = (e: Event_) => [["people", `People ${e.attendees.length}`], ["policies", `Policies ${e.policies.length}`], ["costs", "Costs and results"], ["outcome", "Outcome"], ["documents", "Documents"], ["about", "About"]] as const;
   const tab = $derived(page.url.searchParams.get("tab") ?? "people");
@@ -41,6 +44,7 @@
   {#snippet children(e)}
     <Ticket event={e.record} pastDue={e.past_due}>
       {#snippet actions()}
+        <PinButton kind="event" {id} name={e.record.name} />
         {#if e.past_due}<Button onclick={() => act(() => events.save(id, { status: "completed" }, e.record.version), "Event completed")}>Mark completed</Button>{/if}
         <Button variant="secondary" href="/events/{id}/edit">Edit</Button>
         <Button variant="ghost" onclick={askDelete}>Delete</Button>

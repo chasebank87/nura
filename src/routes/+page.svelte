@@ -14,6 +14,7 @@
   import { burst } from "$lib/today/burst";
   import Ring from "$lib/today/Ring.svelte";
   import Scene from "$lib/today/Scene.svelte";
+  import Setup from "$lib/today/Setup.svelte";
 
   const now = new Loaded(today);
   $effect(() => keepFresh(now.reload));
@@ -62,6 +63,8 @@
   <p>{new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}. {now.data ? summary(now.data) : ""}</p>
   <div class="mt-2 flex flex-wrap gap-2"><Button href="/activities/new">Log activity</Button><Button variant="secondary" href="/customers/new">New customer</Button></div>
 </Scene>
+
+<Setup />
 
 <Section from={now}>
   {#snippet children(t)}

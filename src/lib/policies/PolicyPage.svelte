@@ -6,6 +6,8 @@
   import Chip from "$lib/app/Chip.svelte";
   import { day, instant, money } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import PinButton from "$lib/app/PinButton.svelte";
+  import { memory } from "$lib/app/recents.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -23,6 +25,7 @@
   let changing = $state(false);
   let residual = $state(false);
   let deleting = $state(false);
+  $effect(() => { if (policy.code === "not_found") void memory.forget({ kind: "policy", id }); });
 
   async function remove() {
     const receipt = await act(() => policies.remove(id), "Moved to Trash");
@@ -36,6 +39,7 @@
     {@const r = p.record}
     <Hero title={r.plan_name} detail={p.customer.name}>
       {#snippet actions()}
+        <PinButton kind="policy" {id} name={r.plan_name} customer={p.customer.id} />
         <Button variant="ghost" onclick={() => (deleting = true)}>Delete</Button>
         <Button variant="secondary" href="/policies/{id}/edit">Edit</Button>
         <Button onclick={() => (changing = true)}>Change status</Button>
