@@ -135,6 +135,11 @@
 	:root {
 		/* A damped spring. Webviews without linear() fall back to an overshooting curve. */
 		--ease-blubber: cubic-bezier(0.3, 1.6, 0.5, 1);
+		/* Pebbles: uneven circles for small round things. Neighbours use different ones, and hover morphs to another. */
+		--pebble-1: 38% 62% 55% 45% / 58% 42% 58% 42%;
+		--pebble-2: 62% 38% 45% 55% / 42% 58% 42% 58%;
+		--pebble-3: 52% 48% 38% 62% / 46% 60% 40% 54%;
+		--pebble-4: 45% 55% 62% 38% / 60% 44% 56% 40%;
 		/* Depth tinted toward the brand, so surfaces lift without looking heavy. */
 		--shadow-rest: 0 1px 2px rgb(53 37 90 / 0.05), 0 6px 20px -10px rgb(83 50 150 / 0.16);
 		--shadow-lift: 0 2px 4px rgb(53 37 90 / 0.06), 0 18px 36px -14px rgb(83 50 150 / 0.28);
@@ -213,6 +218,15 @@
 	.segment .pill[aria-pressed="true"] {
 		background: var(--card);
 		box-shadow: var(--shadow-rest), inset 0 0 0 1px color-mix(in srgb, var(--section) 25%, transparent);
+	}
+	.pebble {
+		border-radius: var(--pebble-1);
+	}
+	.pebble:nth-child(3n + 2) {
+		border-radius: var(--pebble-3);
+	}
+	.pebble:nth-child(3n) {
+		border-radius: var(--pebble-4);
 	}
 	/* A placeholder in the shape of what is loading. */
 	.bone {

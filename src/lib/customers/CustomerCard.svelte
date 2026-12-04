@@ -25,6 +25,6 @@
   .who { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; }
   /* The picture sits half on the color, with a ring in the card's own color. */
   .who > :global(.avatar) { margin-top: -28px; box-shadow: 0 0 0 5px var(--card); transition: border-radius 0.5s; }
-  .person:hover .who > :global(.avatar) { border-radius: 62% 38% 45% 55% / 42% 58% 42% 58%; }
+  .person:hover .who > :global(.avatar) { border-radius: var(--pebble-2); }
   @media (prefers-reduced-motion: reduce) { .who > :global(.avatar) { transition: none; } }
 </style>

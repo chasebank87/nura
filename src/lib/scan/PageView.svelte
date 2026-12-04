@@ -65,7 +65,9 @@
   .spot.now { border-color: #9a5b00; background: #ffb3004d; box-shadow: 0 0 0 3px #9a5b0055; border-style: solid; }
   .cover { position: absolute; border-radius: 5px; background: #352d48; }
   .tools { position: absolute; right: 22px; bottom: 14px; display: flex; gap: 6px; }
-  .tools button { width: 34px; height: 34px; border-radius: 50%; background: var(--card); color: var(--foreground); font-size: 19px; font-weight: 800; box-shadow: 0 2px 10px rgb(0 0 0 / 0.25); }
+  .tools button { width: 34px; height: 34px; border-radius: var(--pebble-1); transition: border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); background: var(--card); color: var(--foreground); font-size: 19px; font-weight: 800; box-shadow: 0 2px 10px rgb(0 0 0 / 0.25); }
+  .tools button:nth-child(even) { border-radius: var(--pebble-3); }
+  .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); }
   .tools button:disabled { color: var(--muted-foreground); }
   @media (prefers-reduced-motion: reduce) { .band { transition: none; } }
 </style>

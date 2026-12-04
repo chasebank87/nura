@@ -12,5 +12,5 @@
 <span class="avatar" aria-hidden="true" style:background={color} style:width="{size}px" style:height="{size}px" style:font-size="{size * 0.36}px">{initials}</span>
 
 <style>
-  .avatar { display: grid; place-items: center; flex: none; color: #232634; font-weight: 800; border-radius: 38% 62% 55% 45% / 58% 42% 58% 42%; }
+  .avatar { display: grid; place-items: center; flex: none; color: #232634; font-weight: 800; border-radius: var(--pebble-1); }
 </style>

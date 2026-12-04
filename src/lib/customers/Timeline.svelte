@@ -45,5 +45,7 @@
 </section>
 
 <style>
-  .icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 99px; background: var(--section-soft); color: var(--section); }
+  .icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--pebble-1); background: var(--section-soft); color: var(--section); }
+  li:nth-child(3n + 2) > .icon { border-radius: var(--pebble-3); }
+  li:nth-child(3n) > .icon { border-radius: var(--pebble-4); }
 </style>

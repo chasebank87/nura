@@ -141,7 +141,7 @@
   .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; background: radial-gradient(520px 380px at 92% 0, color-mix(in srgb, var(--section) 11%, transparent), transparent 70%), var(--background); }
   nav { display: flex; flex-direction: column; gap: 3px; margin: 12px 0 12px 12px; padding: 14px 12px; border-radius: 28px; background: var(--card); box-shadow: var(--shadow-rest); overflow: auto; }
   .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px 12px; font-weight: 800; font-size: 17px; }
-  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, color 0.2s, scale 0.5s var(--ease-blubber); }
+  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, color 0.2s, border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); }
   nav a:not([aria-current]):hover, nav button:hover { background: color-mix(in srgb, var(--section) 9%, var(--card)); color: var(--foreground); }
   nav a[aria-current] { background: var(--section); color: var(--primary-foreground); }
   .bottom { margin-top: auto; }
@@ -157,7 +157,10 @@
     nav { align-items: center; padding: 14px 8px; border-radius: 39px; }
     .brand { justify-content: center; padding: 0 0 12px; }
     .brand :global(svg) { width: 34px; height: 34px; }
-    nav a, nav button { justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+    nav a, nav button { justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: var(--pebble-1); }
+    nav a:nth-of-type(3n + 2) { border-radius: var(--pebble-3); }
+    nav a:nth-of-type(3n) { border-radius: var(--pebble-4); }
+    nav a:hover, nav a[aria-current] { border-radius: var(--pebble-2); }
     nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
   @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } }

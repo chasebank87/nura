@@ -548,7 +548,9 @@
   .dot { flex: none; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--info); }
   .person { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; padding: 14px 18px; }
   .person:focus { outline: none; }
-  .step { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--secondary); }
+  .step { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); }
+  .step + .step { border-radius: var(--pebble-3); }
+  .step:hover { border-radius: var(--pebble-2); }
   .step.small { width: 26px; height: 26px; }
   .strips { display: grid; gap: 4px; }
   .values { display: grid; grid-template-columns: 1.35fr 0.8fr 0.95fr 1.7fr; gap: 6px 8px; }

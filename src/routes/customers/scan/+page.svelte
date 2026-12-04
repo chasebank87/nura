@@ -158,11 +158,13 @@
 
 <style>
   .steps { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 99px; background: var(--card); justify-self: start; }
+  .steps button:nth-child(3n + 2) i { border-radius: var(--pebble-3); }
+  .steps button:nth-child(3n) i { border-radius: var(--pebble-4); }
   .steps button { display: flex; align-items: center; gap: 8px; padding: 6px 16px 6px 7px; border-radius: 99px; font-weight: 700; color: var(--muted-foreground); }
   .steps button:disabled { opacity: 0.6; }
   .slim .steps { padding: 4px; }
   .slim .steps button { padding: 3px 14px 3px 5px; font-size: 14px; }
-  .steps i { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--secondary); font-style: normal; font-size: 13px; }
+  .steps i { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--pebble-1); background: var(--secondary); font-style: normal; font-size: 13px; }
   .steps [aria-current] { background: var(--section); color: var(--primary-foreground); }
   .steps [aria-current] i { background: var(--primary-foreground); color: var(--section); }
 </style>

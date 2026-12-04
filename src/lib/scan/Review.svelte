@@ -485,7 +485,9 @@
   .left { position: sticky; top: 0; min-width: 0; }
   .panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: none; width: auto; min-width: 0; }
   .panel:focus { outline: none; }
-  .step { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%; background: var(--secondary); }
+  .step { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); }
+  .step + .step { border-radius: var(--pebble-3); }
+  .step:hover { border-radius: var(--pebble-2); }
   .field { display: grid; gap: 6px; padding: 4px 0; }
   .field :global(:is(input, select)) { scroll-margin: 70px 0 110px; }
   .field.bad { padding: 12px 14px; border-radius: 20px; background: color-mix(in srgb, var(--warn) 13%, var(--card)); box-shadow: inset 4px 0 0 var(--warn); }
