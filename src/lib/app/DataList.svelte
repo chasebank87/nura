@@ -142,7 +142,7 @@
     <div class="ml-auto flex flex-wrap items-center gap-2">
       {#if exportable(exports)}<ExportList list={exports} count={found.length} ids={() => found.map((r) => r.id)} />{/if}
       {#if card}
-        <div class="flex gap-1" role="group" aria-label="View">
+        <div class="segment" role="group" aria-label="View">
           <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
           <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
         </div>
@@ -259,6 +259,8 @@
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .check { width: 40px; min-width: 40px; }
   th button { min-height: 24px; font-weight: 600; }
+  /* Tracks the row under the pointer across a wide table, sticky cells included. */
+  .scroll tbody tr:hover > td { background: color-mix(in srgb, var(--section) 6%, var(--card)); }
   @media (max-width: 1100px) {
     th, td { padding-left: 5px; padding-right: 5px; }
     td { max-width: 180px; }

@@ -12,7 +12,6 @@
   import { prefs } from "$lib/settings/prefs.svelte";
   import { dues, dueTone, keepFresh, named, priorities, purposes, tasks, when, type Task } from "$lib/tasks/api";
   import TaskRow from "$lib/tasks/TaskRow.svelte";
-  import { burst } from "$lib/today/burst";
 
   const list = new Loaded(() => tasks.list());
   $effect(() => keepFresh(list.reload));
@@ -37,9 +36,8 @@
   ];
   const groups = dues.map(([key, label]) => ({ label, match: (t: Task) => t.due === key }));
 
-  function react(from: HTMLElement) {
+  function react() {
     if (!prefs.celebrations) return;
-    burst(from, 12);
     mood = "joy";
     setTimeout(() => (mood = "happy"), 1200);
   }

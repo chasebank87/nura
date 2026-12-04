@@ -26,11 +26,11 @@
     </Empty>
   </section>
 {:else}
-  <p class="loading" role="status">Loading</p>
+  <div class="loading" role="status"><span class="sr-only">Loading</span><i class="bone h-40"></i><i class="bone h-24 w-2/3"></i></div>
 {/if}
 
 <style>
   /* Fast loads never flash this. */
-  .loading { opacity: 0; animation: show 0s 0.3s forwards; padding: 24px; }
+  .loading { display: grid; gap: 14px; opacity: 0; animation: show 0s 0.3s forwards; }
   @keyframes show { to { opacity: 1; } }
 </style>

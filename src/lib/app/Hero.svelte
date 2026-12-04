@@ -38,6 +38,4 @@
   .art circle { fill: var(--section); stroke: none; }
   .trace { stroke-dasharray: 7 13; }
   .wave { position: absolute; left: 0; bottom: -1px; width: 100%; height: 26px; fill: color-mix(in srgb, var(--section) 22%, var(--section-soft)); }
-  @media (prefers-reduced-motion: no-preference) { .trace { animation: flow 3.5s linear infinite; } }
-  @keyframes flow { to { stroke-dashoffset: -80; } }
 </style>

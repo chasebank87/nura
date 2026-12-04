@@ -32,9 +32,8 @@
     left = data.needs_you.length;
   });
 
-  function react(from: HTMLElement) {
+  function react() {
     if (!prefs.celebrations) return;
-    burst(from, 12);
     reacting = true;
     setTimeout(() => (reacting = false), 1400);
   }
@@ -124,5 +123,6 @@
 </Section>
 
 <style>
-  .item { display: grid; justify-items: start; gap: 2px; padding: 10px 12px; border-radius: 22px; background: var(--background); }
+  .item { display: grid; justify-items: start; gap: 2px; padding: 10px 12px; border-radius: 22px; background: var(--background); transition: background-color 0.15s; }
+  .item:hover { background: color-mix(in srgb, var(--section) 7%, var(--background)); }
 </style>

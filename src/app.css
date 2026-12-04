@@ -135,6 +135,18 @@
 	:root {
 		/* A damped spring. Webviews without linear() fall back to an overshooting curve. */
 		--ease-blubber: cubic-bezier(0.3, 1.6, 0.5, 1);
+		/* Depth tinted toward the brand, so surfaces lift without looking heavy. */
+		--shadow-rest: 0 1px 2px rgb(53 37 90 / 0.05), 0 6px 20px -10px rgb(83 50 150 / 0.16);
+		--shadow-lift: 0 2px 4px rgb(53 37 90 / 0.06), 0 18px 36px -14px rgb(83 50 150 / 0.28);
+		--shadow-float: 0 4px 10px rgb(53 37 90 / 0.08), 0 28px 60px -18px rgb(60 30 110 / 0.35);
+	}
+	/* Shadows disappear on a dark page, so dusk uses an edge light instead. */
+	@media (prefers-color-scheme: dark) {
+		:root {
+			--shadow-rest: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.03);
+			--shadow-lift: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px color-mix(in srgb, var(--section) 30%, transparent), 0 16px 32px -14px rgb(0 0 0 / 0.5);
+			--shadow-float: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 24px 56px -18px rgb(0 0 0 / 0.6);
+		}
 	}
 	@supports (transition-timing-function: linear(0, 1)) {
 		:root {
@@ -164,9 +176,14 @@
 	}
 	.card {
 		@apply rounded-[1.9rem] bg-card p-5 text-card-foreground;
+		box-shadow: var(--shadow-rest);
 	}
 	.lift {
-		@apply transition-transform hover:-translate-y-1 motion-reduce:transition-none motion-reduce:hover:translate-y-0;
+		@apply hover:-translate-y-1 motion-reduce:hover:translate-y-0;
+		transition: translate 0.35s cubic-bezier(0.3, 1.3, 0.5, 1), box-shadow 0.25s, scale 0.5s var(--ease-blubber);
+	}
+	.lift:hover {
+		box-shadow: var(--shadow-lift);
 	}
 	.note {
 		@apply rounded-3xl px-4 py-3;
@@ -182,6 +199,49 @@
 	.pill[aria-pressed="true"] {
 		@apply text-foreground;
 		background: var(--section-soft);
+	}
+	/* Choices that replace each other (Cards or Table) sit in one track. */
+	.segment {
+		@apply inline-flex gap-0.5 rounded-full p-1;
+		background: var(--secondary);
+	}
+	.segment .pill {
+		@apply bg-transparent px-3 py-1;
+	}
+	.segment .pill[aria-pressed="true"] {
+		background: var(--card);
+		box-shadow: var(--shadow-rest), inset 0 0 0 1px color-mix(in srgb, var(--section) 25%, transparent);
+	}
+	/* A placeholder in the shape of what is loading. */
+	.bone {
+		@apply block rounded-[1.9rem];
+		background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--card) 70%, transparent) 50%, transparent 65%) var(--muted);
+		background-size: 250% 100%;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.bone {
+			animation: sheen 1.8s ease-in-out infinite;
+		}
+	}
+	@keyframes sheen {
+		from {
+			background-position: 100% 0;
+		}
+		to {
+			background-position: -50% 0;
+		}
+	}
+	progress {
+		@apply h-2.5 appearance-none overflow-hidden rounded-full;
+	}
+	progress::-webkit-progress-bar {
+		@apply rounded-full;
+		background: var(--muted);
+	}
+	progress::-webkit-progress-value {
+		@apply rounded-full;
+		background: var(--section);
+		transition: inline-size 0.3s;
 	}
 	.select {
 		@apply h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-base md:text-sm dark:bg-input/30;
@@ -216,6 +276,7 @@
 	}
 	.panel {
 		@apply grid w-full max-w-md gap-3 rounded-[2rem] bg-card p-6 text-left text-card-foreground;
+		box-shadow: var(--shadow-rest);
 	}
 	.problem {
 		@apply text-sm font-semibold empty:hidden;
@@ -249,6 +310,26 @@
 	background: var(--primary);
 	color: var(--primary-foreground);
 	font-weight: 800;
+}
+
+/* Dialogs match the app's panels and settle in with a light spring. These come from a library, so the rules sit outside layers. */
+[data-slot="dialog-content"] {
+	border-radius: 2rem;
+	padding: 1.5rem;
+	box-shadow: var(--shadow-float);
+}
+[data-slot="dialog-content"][data-open] {
+	--tw-duration: 340ms;
+	--tw-ease: cubic-bezier(0.3, 1.35, 0.5, 1);
+	--tw-enter-scale: 0.94;
+	--tw-enter-translate-y: 10px;
+}
+[data-slot="dialog-content"] > [data-slot="dialog-close"] {
+	top: 0.75rem;
+	right: 0.75rem;
+}
+[data-slot="dialog-overlay"] {
+	background: color-mix(in srgb, #2a1d45 22%, transparent);
 }
 
 /* The "Little animations" setting. Short rather than none, so fade-ins still end visible. */

@@ -36,6 +36,4 @@
   text { text-anchor: middle; font-weight: 800; fill: var(--foreground); pointer-events: none; }
   .inside { fill: var(--primary-foreground); }
   .trace { fill: none; stroke: var(--primary-foreground); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 7 13; opacity: 0.35; pointer-events: none; }
-  @media (prefers-reduced-motion: no-preference) { .trace { animation: flow 3.5s linear infinite; } }
-  @keyframes flow { to { stroke-dashoffset: -80; } }
 </style>

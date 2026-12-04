@@ -47,7 +47,7 @@
     {#if rows.length === 0}
       <section class="card"><Empty title="No events yet" detail="Plan your first event."><Button href="/events/new">New event</Button></Empty></section>
     {:else}
-      <div class="flex gap-1" role="group" aria-label="View">
+      <div class="segment" role="group" aria-label="View">
         <button type="button" class="pill" aria-pressed={view === "month"} onclick={() => show("?view=month")}>Month</button>
         <button type="button" class="pill" aria-pressed={view === "list"} onclick={() => show("?view=list")}>List</button>
       </div>

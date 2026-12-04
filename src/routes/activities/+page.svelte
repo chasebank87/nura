@@ -109,7 +109,7 @@
         <SavedViews name="activities" {now} {apply} />
         <div class="ml-auto flex flex-wrap items-center gap-2">
           <ExportList list="activities" count={found.total} ids={async () => (await everyMatch(found.total)).map((a) => a.id)} />
-          <div class="flex gap-1" role="group" aria-label="View">
+          <div class="segment" role="group" aria-label="View">
             <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
             <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
           </div>
