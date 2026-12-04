@@ -1051,10 +1051,16 @@ pub fn edit(db: &Connection, id: &str, field: &str, value: Option<&str>) -> Resu
     let mut records = all(db)?;
     let at = home(&records, id, field)?;
     let record = &mut records[at];
-    record.checked.remove(field);
+    // A part of the name is an answer about the name.
+    let part = field.ends_with("_name");
+    record.checked.remove(if part { "name" } else { field });
     match value {
         Some(value) => drop(record.edits.insert(field.to_owned(), fields::check_edit(field, value)?)),
         None => drop(record.edits.remove(field)),
+    }
+    // A whole name, or going back to what was read, takes the place of typed parts.
+    if field == "name" {
+        record.edits.retain(|f, _| !f.ends_with("_name"));
     }
     let policy = fields::POLICY.contains(&field);
     save_answers(db, &records, &records[at], !policy)

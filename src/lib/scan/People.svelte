@@ -32,6 +32,9 @@
   /** The question that is shown: an open one, or a value that was opened to change it. */
   let at = $state("");
   let draft = $state("");
+  // The name is typed in two parts.
+  let first = $state("");
+  let last = $state("");
   let error = $state("");
   let problem = $state("");
   let said = $state("");
@@ -71,7 +74,7 @@
   const mood = $derived<Mood>(happy ? "joy" : problem ? "worry" : decided === list.length ? "happy" : ready ? "happy" : "think");
   const focus = $derived(question?.kind === "value" ? question.read.spots[0] : undefined);
   const MAIN = ["name", "birth_date", "phone", "email"] as const;
-  const blank = (field: string): Read => ({ field, read: "", value: null, marks: [], settled: false, edited: false, reordered: false, others: [], spots: [] });
+  const blank = (field: string): Read => ({ field, read: "", value: null, marks: [], settled: false, edited: false, reordered: false, others: [], spots: [], first: null, last: null });
   const main = $derived(detail ? [...MAIN.map((f) => detail!.reads.find((r) => r.field === f) ?? blank(f)), ...detail.reads.filter((r) => !(MAIN as readonly string[]).includes(r.field))] : []);
   const others = $derived(choices.filter(([key]) => key in fieldNames && !main.some((r) => r.field === key)));
   const POLICY = ["product", "policy_number", "effective_date", "end_date", "sale_date", "policy_status", "allowance"] as const;
@@ -129,6 +132,16 @@
     untrack(() => { at = ""; differences = {}; chosen = {}; if (next) void open(next); });
   });
 
+  function reset(r: Read) {
+    draft = start(r);
+    first = r.first ?? "";
+    last = r.last ?? "";
+  }
+  /** True when a part of the name was typed and not saved yet. */
+  const partsChanged = (r: Read) => r.field === "name" && (first.trim() !== (r.first ?? "") || last.trim() !== (r.last ?? ""));
+  /** Whether there is typing to save. */
+  const changed = (r: Read) => (r.field === "name" ? partsChanged(r) : draft.trim() !== start(r));
+
   /** What a value starts with. A date that isn't sure starts empty, and other text shows what was read. */
   function start(r: Read): string {
     if (r.value !== null) return r.value;
@@ -141,7 +154,7 @@
     at = next;
     error = "";
     await tick();
-    if (question?.kind === "value") draft = start(question.read);
+    if (question?.kind === "value") reset(question.read);
     if (question?.kind === "familiar" && detail) for (const l of detail.likely) void compare(l.id);
     if (question?.kind === "existing") chosen[question.line.id] ??= question.line.existing?.differences.filter((d) => d.now === null).map((d) => d.field) ?? [];
     await tick();
@@ -187,6 +200,23 @@
       return false;
     }
   }
+  /** Saves the typed parts of the name. Each part that changed is its own answer. */
+  async function saveParts(): Promise<boolean> {
+    if (question?.kind !== "value" || !detail) return false;
+    const { read, line } = question;
+    const at = line?.id ?? detail.id;
+    error = "";
+    try {
+      if (first.trim() !== (read.first ?? "")) await scan.edit(at, "first_name", first.trim());
+      if (last.trim() !== (read.last ?? "")) await scan.edit(at, "last_name", last.trim());
+      await again();
+      return true;
+    } catch (raw) {
+      error = explainScan(raw);
+      await again();
+      return false;
+    }
+  }
   const settle = (field: string, line: LineView | null = null) => answer(() => scan.settle(line?.id ?? detail!.id, field, true));
 
   /** Return: a changed value is saved, and an unchanged one is confirmed when that is enough. */
@@ -194,9 +224,10 @@
     if (question?.kind !== "value") return;
     const { read, line } = question;
     const typed = draft.trim();
-    if (typed !== start(read)) return void (await save(typed));
+    if (read.field === "name" && partsChanged(read)) return void (await saveParts());
+    if (read.field !== "name" && typed !== start(read)) return void (await save(typed));
     if (!question.open) return void point(asked[0]?.id ?? "");
-    if (firm(read)) return void (error = read.field === "name" ? "A customer needs a name." : "Choose or type a value first.");
+    if (firm(read)) return void (error = read.field === "name" ? "A customer needs a first or last name." : "Choose or type a value first.");
     // What can't be saved as it is must be left empty on purpose, never by a quick Return.
     if (read.value === null && typed !== "") return void (await save(typed));
     if (read.value === null) return void (document.querySelector(`#${CSS.escape(uid)}-choices button`) as HTMLElement | null)?.focus();
@@ -290,7 +321,7 @@
     const target = event.target as HTMLElement;
     if (target.id === `${uid}-answer`) {
       if (event.key === "Enter") { event.preventDefault(); void confirm(); }
-      else if (event.key === "Escape") { event.preventDefault(); if (question?.kind === "value") draft = start(question.read); error = ""; panel?.focus({ preventScroll: true }); }
+      else if (event.key === "Escape") { event.preventDefault(); if (question?.kind === "value") reset(question.read); error = ""; panel?.focus({ preventScroll: true }); }
       return;
     }
     if (typing(target) || event.repeat) return;
@@ -369,7 +400,12 @@
         <dl class="values">
           {#each main as r (r.field)}
             {@const key = valueId(null, r.field)}
-            <div class:wide={r.field === "email" || r.field === "address" || r.field === "notes"}><dt>{fieldNames[r.field]}</dt><dd>{@render value(r, key)}</dd></div>
+            {#if r.field === "name"}
+              <div><dt>First name</dt><dd>{@render value({ ...r, field: "first_name", value: r.first }, key)}</dd></div>
+              <div><dt>Last name</dt><dd>{@render value({ ...r, field: "last_name", value: r.last, read: "" }, key)}</dd></div>
+            {:else}
+              <div class:wide={r.field === "email" || r.field === "address" || r.field === "notes"}><dt>{fieldNames[r.field]}</dt><dd>{@render value(r, key)}</dd></div>
+            {/if}
           {/each}
         </dl>
 
@@ -413,6 +449,8 @@
                     <select id="{uid}-answer" class="select" aria-label={label(r.field)} bind:value={draft} onchange={() => save(draft)}><option value="">Unknown</option><option value="qualified">Qualified</option><option value="not_qualified">Not qualified</option></select>
                   {:else if r.field === "status"}
                     <select id="{uid}-answer" class="select" aria-label={label(r.field)} bind:value={draft} onchange={() => save(draft)}><option value="">Not set</option>{#each ["lead", "prospect", "client", "inactive"] as s (s)}<option value={s}>{statusName(s)}</option>{/each}</select>
+                  {:else if r.field === "name"}
+                    <div class="two"><Input id="{uid}-answer" aria-label="First name" placeholder="First name" bind:value={first} autocomplete="off" spellcheck={false} aria-invalid={!!error || question.open} aria-describedby="{uid}-why" /><Input aria-label="Last name" placeholder="Last name" bind:value={last} autocomplete="off" spellcheck={false} aria-invalid={!!error || question.open} aria-describedby="{uid}-why" /></div>
                   {:else}
                     <Input id="{uid}-answer" type={isDate(r.field) ? "date" : "text"} aria-label={label(r.field)} bind:value={draft} autocomplete="off" spellcheck={false} aria-invalid={!!error || question.open} aria-describedby="{uid}-why" />
                   {/if}
@@ -428,11 +466,11 @@
                   {#if r.others.length && !isDate(r.field) && !["policy_status", "allowance"].includes(r.field)}{#each r.others.filter((o) => o.trim()) as o (o)}<Button size="sm" variant="secondary" disabled={busy} onclick={() => save(o)}>{o}</Button>{/each}
                   {:else if r.others.length}<span class="text-muted-foreground self-center text-sm">Also read as {r.others.join(", ")}</span>{/if}
                 {/if}
-                {#if draft.trim() !== start(r)}<Button size="sm" disabled={busy} onclick={() => save(draft.trim())}>Save</Button>{/if}
+                {#if changed(r)}<Button size="sm" disabled={busy} onclick={() => (r.field === "name" ? saveParts() : save(draft.trim()))}>Save</Button>{/if}
                 {#if question.open && !firm(r) && r.value === null && !r.marks.includes("text_gateway")}<Button size="sm" variant="secondary" disabled={busy} onclick={() => save("")}>Leave it empty</Button>{/if}
                 {#if question.open && line && firm(r)}<Button size="sm" variant="secondary" disabled={busy} onclick={() => policy(line, "none")}>No policy from this line</Button>{/if}
                 {#if r.edited}<Button size="sm" variant="ghost" disabled={busy} onclick={() => save(null)}>Use what was read</Button>{/if}
-                {#if !question.open && draft.trim() === start(r)}<Button size="sm" variant="ghost" onclick={() => point(asked[0]?.id ?? "")}>Close</Button>{/if}
+                {#if !question.open && !changed(r)}<Button size="sm" variant="ghost" onclick={() => point(asked[0]?.id ?? "")}>Close</Button>{/if}
               </div>
             {:else if question.kind === "line"}
               <p class="text-sm">{[...question.line.doubts.map((d) => doubtText[d]), question.line.seen ? "This was scanned and added before." : ""].filter(Boolean).join(" ")}</p>

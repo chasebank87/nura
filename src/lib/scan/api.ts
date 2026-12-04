@@ -24,6 +24,8 @@ export type State = "open" | "approved" | "skipped" | "added" | "updated";
 export type Summary = { id: string; name: string; state: State; signature: string; page: string; open: number; twins: number; clear: boolean; lines: number; policies: number };
 export type Read = {
   field: string; read: string; value: string | null; marks: string[]; settled: boolean; edited: boolean; reordered: boolean; others: string[]; spots: Spot[];
+  /** The first and last name the customer would get. Only the name has them. */
+  first: string | null; last: string | null;
 };
 export type Cell = { text: string; spots: Spot[]; hidden: boolean };
 export type Detail = {

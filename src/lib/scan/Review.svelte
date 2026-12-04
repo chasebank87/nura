@@ -101,6 +101,9 @@
       const typing = old && drafts[focused] !== start(old) ? drafts[focused] : undefined;
       detail = found;
       drafts = Object.fromEntries(found.reads.map((r) => [r.field, r.field === old?.field && typing !== undefined ? typing : start(r)]));
+      const name = found.reads.find((r) => r.field === "name");
+      drafts.first_name = name?.first ?? "";
+      drafts.last_name = name?.last ?? "";
       errors = {};
       updating = found.action === "update" ? (found.target ?? "") : "";
       if (updating) { chosen[updating] = found.fields; void compare(updating); }
@@ -153,11 +156,22 @@
     }
   }
 
+  /** The first and last name are typed apart, and both answer for the name. */
+  const home = (field: string) => (field === "first_name" || field === "last_name" ? "name" : field);
+
+  /** What a field shows before the user types. */
+  function initial(field: string) {
+    const read = detail?.reads.find((r) => r.field === home(field));
+    if (!read) return "";
+    if (field === "first_name") return read.first ?? "";
+    if (field === "last_name") return read.last ?? "";
+    return start(read);
+  }
+
   /** Saves a changed field when the cursor leaves it. */
   async function leave(field: string) {
-    const read = detail?.reads.find((r) => r.field === field);
     const typed = (drafts[field] ?? "").trim();
-    if (!detail || finished || (read ? typed === start(read) : typed === "")) return true;
+    if (!detail || finished || typed === initial(field)) return true;
     return edit(field, typed);
   }
 
@@ -284,8 +298,7 @@
       if (event.key === "Enter") { event.preventDefault(); void confirmField(field); }
       else if (event.key === "Escape") {
         event.preventDefault();
-        const read = detail?.reads.find((r) => r.field === field);
-        drafts[field] = read ? start(read) : "";
+        drafts[field] = initial(field);
         delete errors[field];
         focused = "";
         panel?.focus({ preventScroll: true });
@@ -305,14 +318,14 @@
 
   /** Return in a field: a changed value is saved, and an unchanged one is confirmed as it is. */
   async function confirmField(field: string) {
-    const read = detail?.reads.find((r) => r.field === field);
+    const read = detail?.reads.find((r) => r.field === home(field));
     const typed = (drafts[field] ?? "").trim();
-    if (read && typed === start(read) && isOpen(read)) {
+    if (read && typed === initial(field) && isOpen(read)) {
       // What can't be saved as it is must be changed or left empty on purpose, never by a quick Return.
       if (read.value === null && typed !== "") return void edit(field, typed);
-      if (read.field === "name" && read.value === null) return void (errors.name = "A customer needs a name.");
+      if (read.field === "name" && read.value === null) return void (errors[field] = "A customer needs a first or last name.");
       if (read.value === null) return void document.getElementById(`${uid}-${field}-choices`)?.querySelector("button")?.focus();
-      return void settle(field);
+      return void settle(read.field);
     }
     if (await leave(field)) await nextDoubt();
   }
@@ -397,10 +410,19 @@
           {#each detail.reads as r (r.field)}
             {@const bad = isOpen(r)}
             <div class="field" class:bad>
-              <div class="flex items-baseline gap-2"><label class="font-bold" for="{uid}-{r.field}">{fieldNames[r.field]}</label>
+              <div class="flex items-baseline gap-2">{#if r.field === "name"}<span class="font-bold">Name</span>{:else}<label class="font-bold" for="{uid}-{r.field}">{fieldNames[r.field]}</label>{/if}
                 {#if r.edited}<span class="text-muted-foreground text-xs">Changed by you. <button type="button" class="underline" disabled={finished} onclick={() => edit(r.field, null)}>Use what was read</button></span>{:else if r.settled && r.marks.length}<span class="inline-flex items-center gap-1 text-xs font-semibold text-[var(--good)]"><Check size={13} aria-hidden="true" />Checked by you</span>{/if}
               </div>
-              {#if r.field === "status"}
+              {#if r.field === "name"}
+                <!-- The first name box has the name's id, so jumping to the name lands in it. -->
+                <div class="two">
+                  {#each [["first_name", "First name", `${uid}-name`], ["last_name", "Last name", `${uid}-last_name`]] as [part, label, box] (part)}
+                    <div class="grid gap-1"><label class="text-muted-foreground text-sm" for={box}>{label}</label>
+                      <Input id={box} data-field={part} disabled={finished} bind:value={drafts[part]} autocomplete="off" spellcheck={false} aria-invalid={!!errors[part] || bad} aria-describedby={bad || errors[part] ? `${uid}-name-note` : undefined} onfocus={() => (focused = "name")} onblur={() => leave(part)} />
+                      {#if errors[part]}<p class="problem text-destructive" role="alert">{errors[part]}</p>{/if}</div>
+                  {/each}
+                </div>
+              {:else if r.field === "status"}
                 <select id="{uid}-{r.field}" data-field={r.field} class="select" disabled={finished} bind:value={drafts[r.field]} onfocus={() => (focused = r.field)} onchange={() => leave(r.field)}><option value="">Not set</option>{#each statuses as [key, label] (key)}<option value={key}>{label}</option>{/each}</select>
               {:else}
                 <Input id="{uid}-{r.field}" data-field={r.field} type={type(r.field)} disabled={finished} bind:value={drafts[r.field]} autocomplete="off" spellcheck={false} aria-invalid={!!errors[r.field] || bad} aria-describedby={bad || errors[r.field] ? `${uid}-${r.field}-note` : undefined} onfocus={() => (focused = r.field)} onblur={() => leave(r.field)} />

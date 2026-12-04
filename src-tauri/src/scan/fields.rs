@@ -106,6 +106,9 @@ pub struct Read {
     /// How many words of the name are the first name, when the page shows where it ends.
     #[serde(skip)]
     pub first_words: Option<usize>,
+    /// The parts of the name that the customer would get. Only the name has them.
+    pub first: Option<String>,
+    pub last: Option<String>,
 }
 
 impl Read {
@@ -451,7 +454,7 @@ pub type Edits = BTreeMap<String, String>;
 
 /// Checks a value that the user typed.
 pub fn check_edit(field: &str, value: &str) -> Result<String> {
-    let Some(field) = csv::FIELDS.iter().chain(&POLICY).find(|f| **f == field) else {
+    let Some(field) = csv::FIELDS.iter().chain(&POLICY).chain(&NAME_PARTS).find(|f| **f == field) else {
         return invalid("field", Reason::NotAllowed);
     };
     let value = value.trim();
@@ -521,6 +524,8 @@ pub fn read(
             others: vec![],
             spots: from.iter().flat_map(|c| c.spots.clone()).collect(),
             first_words: None,
+            first: None,
+            last: None,
         };
         let nothing = *field != "name" && *field != "notes" && sheet::placeholder(&text);
         if hidden {
@@ -577,6 +582,9 @@ pub fn read(
             read.marks.push(Mark::Required);
         } else {
             read.settled = edit.is_some() || checked.contains(*field);
+        }
+        if *field == "name" {
+            name_parts(&mut read, edits);
         }
         out.push(read);
     }
@@ -775,6 +783,8 @@ pub fn policy(
             others,
             spots: from.iter().flat_map(|c| c.spots.clone()).collect(),
             first_words: None,
+            first: None,
+            last: None,
         });
     }
     consistent(&mut out);
@@ -880,29 +890,58 @@ pub fn together(
         if let Some(edit) = edits.get(*field) {
             best.edited = true;
             best.reordered = false;
+            best.first_words = None;
             best.value = (!edit.is_empty()).then(|| edit.clone());
             best.marks.retain(|m| *m != Mark::Required || best.value.is_none());
         }
         best.settled = (best.edited || checked.contains(*field)) && !best.marks.contains(&Mark::Required);
+        if *field == "name" {
+            name_parts(&mut best, edits);
+        }
         out.push(best);
     }
     out
 }
 
 /// The customer that a record would make.
-/// The name goes in two parts when the page shows where the first name ends. Otherwise saving splits it.
 pub fn row(reads: &[Read]) -> Row {
     let filled = |r: &Read| r.value.clone().map(|v| (r.field.to_owned(), Value::from(v)));
     let mut row: Row = reads.iter().filter_map(filled).collect();
-    let name = reads.iter().find(|r| r.field == "name");
-    if let Some((value, n)) = name.and_then(|r| Some((r.value.as_deref()?, r.first_words?))) {
-        let words: Vec<&str> = value.split_whitespace().collect();
-        if n > 0 && n < words.len() {
-            row.insert("first_name".into(), words[..n].join(" ").into());
-            row.insert("last_name".into(), words[n..].join(" ").into());
-        }
+    if let Some(name) = reads.iter().find(|r| r.field == "name" && r.value.is_some()) {
+        row.insert("first_name".into(), name.first.clone().into());
+        row.insert("last_name".into(), name.last.clone().into());
     }
     row
+}
+
+/// Works out the first and last name of a name that was read: where the page shows the first name ends, or by
+/// the rules for a whole name. A part the user typed takes the place of the part that was read.
+fn name_parts(read: &mut Read, edits: &Edits) {
+    let proposed = read.value.as_deref().map_or((None, None), |value| {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        match read.first_words {
+            Some(n) if n > 0 && n < words.len() => (Some(words[..n].join(" ")), Some(words[n..].join(" "))),
+            _ => customers::split(value),
+        }
+    });
+    let typed = |field: &str| edits.get(field).map(|v| Some(v.trim().to_owned()).filter(|v| !v.is_empty()));
+    let (first, last) = (typed("first_name").unwrap_or(proposed.0), typed("last_name").unwrap_or(proposed.1));
+    if NAME_PARTS.iter().any(|p| edits.contains_key(*p)) {
+        let whole = customers::join(first.as_deref(), last.as_deref());
+        read.value = (!whole.is_empty()).then_some(whole);
+        read.edited = true;
+        read.reordered = false;
+        if read.value.is_some() {
+            read.marks.retain(|m| *m != Mark::Required);
+            read.settled = true;
+        } else {
+            if !read.marks.contains(&Mark::Required) {
+                read.marks.push(Mark::Required);
+            }
+            read.settled = false;
+        }
+    }
+    (read.first, read.last) = if read.value.is_some() { (first, last) } else { (None, None) };
 }
 
 /// The name of the pretend field that settles doubts about the record itself.
@@ -961,8 +1000,51 @@ mod tests {
         let mut edits = Edits::new();
         edits.insert("name".into(), "Mary Berg".into());
         let all = read(&mapping, &cells, &edits, &BTreeSet::new());
-        assert_eq!(parts(&all), [None, None]);
+        assert_eq!(parts(&all), [Some("Mary".into()), Some("Berg".into())]);
         assert_eq!(row(&all)["name"], "Mary Berg");
+
+        // Lines of one person, with the name typed again.
+        let line = (mapping.as_slice(), cells.as_slice());
+        let all = together(&[line, line], &edits, &BTreeSet::new());
+        assert_eq!(parts(&all), [Some("Mary".into()), Some("Berg".into())]);
+    }
+
+    /// Invented people. The review has a box for each part, and a typed part takes the place of the one read.
+    #[test]
+    fn a_typed_part_of_the_name_replaces_the_part_that_was_read() {
+        let mapping = vec![Some("name".to_owned())];
+        let cells = [cell("VAN DER BERG, MARY ANN", 1.0)];
+        let typed = |pairs: &[(&str, &str)]| -> Edits {
+            pairs.iter().map(|(f, v)| ((*f).to_owned(), (*v).to_owned())).collect()
+        };
+        let name = |edits: &Edits| {
+            let all = read(&mapping, &cells, edits, &BTreeSet::new());
+            all.into_iter().find(|r| r.field == "name").unwrap()
+        };
+        let r = name(&Edits::new());
+        assert_eq!((r.first.as_deref(), r.last.as_deref()), (Some("MARY ANN"), Some("VAN DER BERG")));
+        assert!(!r.edited);
+
+        let r = name(&typed(&[("last_name", "Vanderberg")]));
+        assert_eq!(r.value.as_deref(), Some("MARY ANN Vanderberg"));
+        assert_eq!((r.first.as_deref(), r.last.as_deref()), (Some("MARY ANN"), Some("Vanderberg")));
+        assert!(r.edited && r.settled && !r.reordered);
+
+        let r = name(&typed(&[("first_name", ""), ("last_name", "Vanderberg")]));
+        assert_eq!((r.value.as_deref(), r.first.as_deref()), (Some("Vanderberg"), None));
+
+        let r = name(&typed(&[("first_name", ""), ("last_name", " ")]));
+        assert_eq!(r.value, None);
+        assert!(r.marks.contains(&Mark::Required) && !r.settled);
+
+        let row = row(&[name(&typed(&[("first_name", "Mae")]))]);
+        assert_eq!(
+            (&row["first_name"], &row["last_name"], &row["name"]),
+            (&"Mae".into(), &"VAN DER BERG".into(), &"Mae VAN DER BERG".into())
+        );
+        assert_eq!(check_edit("first_name", "  Mae ").unwrap(), "Mae");
+        assert_eq!(check_edit("last_name", "").unwrap(), "");
+        assert!(check_edit("last_name", &"x".repeat(101)).is_err());
     }
 
     /// Invented people. Both looks can agree on an l where an i is printed, so the name and the email are compared.
@@ -1081,7 +1163,7 @@ mod tests {
         let all = read(&mapping, &cells, &Edits::new(), &checked);
         assert_eq!(open_marks(&all, &[], false, &checked), 0);
         assert_eq!(open_marks(&all, &[Doubt::Alone], false, &checked), 1);
-        assert_eq!(row(&all).len(), 1, "a hidden value is never saved");
+        assert!(!row(&all).contains_key("phone"), "a hidden value is never saved");
     }
 
     #[test]
