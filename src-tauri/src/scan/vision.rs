@@ -248,12 +248,13 @@ pub mod test {
         use crate::error::Result;
 
         thread_local! {
-            static AT: RefCell<(Option<String>, usize)> = const { RefCell::new((None, 0)) };
+            /// The part, the calls in it, and the pages read in it.
+            static AT: RefCell<(Option<String>, usize, usize)> = const { RefCell::new((None, 0, 0)) };
         }
 
         /// Starts a new part, such as one seed of many in a test.
         pub fn part(name: &str) {
-            AT.with(|at| *at.borrow_mut() = (Some(name.to_owned()), 0));
+            AT.with(|at| *at.borrow_mut() = (Some(name.to_owned()), 0, 0));
         }
 
         fn folder(var: &str) -> Option<PathBuf> {
@@ -280,10 +281,27 @@ pub mod test {
             }
         }
 
+        /// The next page that was read. A page can need a second look here and not there, so only pages count.
         pub fn replay_read() -> Option<Vec<u8>> {
             let dir = folder("SCAN_REPLAY")?;
-            let file = dir.join(format!("{:03}-read.bin", next()));
-            Some(std::fs::read(&file).unwrap_or_else(|e| panic!("no recorded reading {file:?}: {e}")))
+            let at = next();
+            let mut all: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.to_string_lossy().ends_with("-read.bin"))
+                .collect();
+            all.sort();
+            let reads = AT.with(|a| {
+                let mut a = a.borrow_mut();
+                a.2 += 1;
+                a.2
+            });
+            let file = all
+                .get(reads - 1)
+                .unwrap_or_else(|| panic!("no recorded reading {reads} in {dir:?} at {at}"));
+            Some(std::fs::read(file).unwrap())
         }
 
         #[derive(serde::Serialize, serde::Deserialize)]

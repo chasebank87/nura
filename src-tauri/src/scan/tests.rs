@@ -356,18 +356,24 @@ fn a_labeled_form_and_a_page_without_structure() {
     assert_eq!(value(&ruth, "birth_date"), Some("1958-04-12"));
     assert_eq!(value(&ruth, "address"), Some("12 Elm St Mason OH 45040"));
     assert_eq!(value(&bench.detail("Harold Finch"), "phone"), Some("(555) 555-0107"));
-    let everything: String = bench.db(|db| {
+    // Every text that is kept. Places are numbers, and their digits can hold the same four by chance.
+    let stored: Vec<String> = bench.db(|db| {
         rows(
             db,
-            "SELECT words, NULL AS cells FROM scan_page UNION ALL SELECT NULL, cells FROM scan_record",
+            "SELECT words AS kept FROM scan_page WHERE words IS NOT NULL UNION ALL SELECT cells FROM scan_record",
             [],
         )
         .unwrap()
         .iter()
-        .map(|r| serde_json::to_string(r).unwrap())
+        .flat_map(|r| texts(&serde_json::from_str(r["kept"].as_str().unwrap()).unwrap()))
         .collect()
     });
-    assert!(!everything.contains("3456"), "the number is in no stored text");
+    let leaked: Vec<&String> = stored.iter().filter(|t| t.contains("3456")).collect();
+    assert!(
+        leaked.is_empty(),
+        "the invented number 900-12-3456 must be in no stored text, and it is in {leaked:?}"
+    );
+    assert!(stored.iter().any(|t| t.contains("0107")), "the check sees the stored text: {stored:?}");
 
     // Marked by hand, the page gives a record.
     let page: String = bench.db(|db| {
@@ -398,6 +404,8 @@ fn updates_change_only_chosen_values_and_twins_need_a_choice() {
     ];
     bench.scan(&[draw(&[table_page("Customers", &people, "Page 1 of 1")], 0.0, false)]);
     bench.confirm();
+    // macOS 15 reads "FINCH. HARRY" in one look and marks the name. This test is about updates.
+    bench.settle_looks();
     let twins: Vec<usize> = bench.list().iter().map(|r| r.twins).collect();
     assert_eq!(twins, [1, 1, 1, 0]);
     let found = bench.detail("RUTH ALVAREZ");
@@ -441,6 +449,16 @@ fn updates_change_only_chosen_values_and_twins_need_a_choice() {
     assert_eq!(bench.db(|db| live(db, "customer", &ruth)).unwrap()["phone"], "555-000-2222");
     assert_eq!(bench.customers().len(), 1);
     assert_eq!(bench.list().iter().filter(|r| r.state == "approved").count(), 3);
+}
+
+/// The texts in a stored value, without its numbers.
+fn texts(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::String(text) => vec![text.clone()],
+        serde_json::Value::Array(all) => all.iter().flat_map(texts).collect(),
+        serde_json::Value::Object(all) => all.values().flat_map(texts).collect(),
+        _ => vec![],
+    }
 }
 
 fn records_locked(bench: &Bench, id: &str) -> bool {

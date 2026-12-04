@@ -76,6 +76,8 @@ pub enum Mark {
     Conflict,
     /// The lines of this person say different things.
     LinesDiffer,
+    /// The name and the email spell the same part with letters that look alike, such as i and l.
+    Lookalike,
 }
 
 impl Mark {
@@ -567,7 +569,64 @@ pub fn read(
         }
         out.push(read);
     }
+    let text = |out: &[Read], field: &str| {
+        out.iter().find(|r| r.field == field && !r.edited && !r.read.is_empty()).map(|r| r.read.clone())
+    };
+    if let (Some(name), Some(email)) = (text(&out, "name"), text(&out, "email"))
+        && clash(&name, &email)
+    {
+        for read in out.iter_mut().filter(|r| r.field == "name" || r.field == "email") {
+            read.marks.push(Mark::Lookalike);
+        }
+    }
     out
+}
+
+/// Letters that the reader takes for each other in small print.
+fn fold(c: char) -> char {
+    match c.to_lowercase().next().unwrap_or(c) {
+        'i' | 'l' | '1' | '|' | '!' => '|',
+        other => other,
+    }
+}
+
+/// True when the name and the email of a line spell a part of the name with letters that look alike, such as
+/// "Dalrymple" and "dairymple", or an initial "i" and "l". One of them was misread, and both looks can agree on it.
+fn clash(name: &str, email: &str) -> bool {
+    let Some((user, _)) = email.split_once('@') else { return false };
+    // The letters of the address, without the numbers that end its parts.
+    let letters: Vec<char> = user
+        .split(|c: char| !c.is_alphanumeric())
+        .flat_map(|part| part.trim_end_matches(|c: char| c.is_ascii_digit()).chars())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let folded: Vec<char> = letters.iter().map(|c| fold(*c)).collect();
+    let words: Vec<Vec<char>> = name
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.chars().flat_map(char::to_lowercase).collect())
+        .collect();
+    for word in words.iter().filter(|w| w.len() >= 3) {
+        let shape: Vec<char> = word.iter().map(|c| fold(*c)).collect();
+        for at in 0..letters.len().saturating_sub(word.len() - 1) {
+            if folded[at..at + word.len()] != shape[..] {
+                continue;
+            }
+            if letters[at..at + word.len()] != word[..] {
+                return true;
+            }
+            // An initial before it, such as the "i" of "iingersoll" for Isadora Ingersoll.
+            if at == 1 {
+                let first = letters[0];
+                let initial = words.iter().any(|w| w[0] == first);
+                let alike = words.iter().any(|w| fold(w[0]) == fold(first));
+                if !initial && alike {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// What the user said about the words of a layout, once for all its lines.
@@ -857,6 +916,27 @@ mod tests {
         let cells = [cell("Ann Lee", 1.0), cell(text, 1.0)];
         let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
         all.into_iter().find(|r| r.field == field).unwrap()
+    }
+
+    /// Invented people. Both looks can agree on an l where an i is printed, so the name and the email are compared.
+    #[test]
+    fn a_name_and_an_email_that_differ_in_lookalike_letters_are_marked() {
+        for (name, email, alike) in [
+            ("Silas Dairymple", "silas_dalrymple10@mail.example.com", true),
+            ("INGERSOLL-NETTLETON, ISADORA", "lingersollnettleton57@example.com", true),
+            ("Ivy Quill", "iquiii4@example.com", true),
+            ("Silas Dalrymple", "silas_dalrymple10@mail.example.com", false),
+            ("INGERSOLL-NETTLETON, ISADORA", "iingersollnettleton57@example.com", false),
+            ("Lisa Ingersoll", "lingersoll@example.com", false),
+            ("Ivy Quill", "IVYQUILL@EXAMPLE.COM", false),
+            ("Ann Lee", "someone@example.com", false),
+        ] {
+            let mapping = vec![Some("name".to_owned()), Some("email".to_owned())];
+            let all = read(&mapping, &[cell(name, 1.0), cell(email, 1.0)], &Edits::new(), &BTreeSet::new());
+            for r in &all {
+                assert_eq!(r.marks.contains(&Mark::Lookalike), alike, "{name} {email} {r:?}");
+            }
+        }
     }
 
     #[test]

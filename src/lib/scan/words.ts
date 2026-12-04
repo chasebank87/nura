@@ -67,6 +67,7 @@ export function markText(mark: string, field: string): string {
     case "order": return "The last day is before the effective date.";
     case "conflict": return field === "end_date" ? "The status says ended, and this day is still to come." : "The status says active, and the last day has passed.";
     case "lines_differ": return "The lines of this person say different things.";
+    case "lookalike": return field === "email" ? "The name is spelled differently here, in letters that look alike, such as i and l." : "The email spells this name differently, in letters that look alike, such as i and l.";
     default: return "Check this value.";
   }
 }

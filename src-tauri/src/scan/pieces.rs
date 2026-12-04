@@ -172,10 +172,31 @@ struct Vote {
 /// Decides what one place says. The reading that most looks agree on wins, and the others are kept beside it.
 fn place(from: f64, to: f64, seen: Vec<Seen>) -> Vec<Word> {
     let mut looks: Vec<(usize, u32, Vec<Word>)> = vec![];
+    // A look can hold the same print twice, in two of its lines of text that overlap. Its places differ a
+    // little. Words beside each other overlap only by a small part of the longer one.
+    let over = |a: &Word, b: &Word| {
+        let inside = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+        inside > 0.5 * a.w.max(b.w)
+    };
+    let mut twice = usize::MAX;
     for s in seen {
-        match looks.iter_mut().find(|l| l.0 == s.look) {
-            Some(look) => look.2.push(s.word),
-            None => looks.push((s.look, s.size, vec![s.word])),
+        let Some(at) = looks.iter().position(|l| l.0 == s.look) else {
+            looks.push((s.look, s.size, vec![s.word]));
+            continue;
+        };
+        let Some(i) = looks[at].2.iter().position(|w| over(w, &s.word)) else {
+            looks[at].2.push(s.word);
+            continue;
+        };
+        if squeeze(&looks[at].2[i].t) == squeeze(&s.word.t) {
+            // The narrower box is the closer one.
+            if s.word.w < looks[at].2[i].w {
+                looks[at].2[i] = s.word;
+            }
+        } else {
+            // Two readings of one look. Each is a reading of its own, so the place is marked.
+            looks.push((twice, s.size, vec![s.word]));
+            twice -= 1;
         }
     }
     let mut votes: Vec<Vote> = vec![];
