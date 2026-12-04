@@ -7,19 +7,24 @@
   import { Toaster } from "$lib/components/ui/sonner";
   import { cmsDownload } from "$lib/plans/api";
   import { launchText } from "$lib/plans/download";
+  import QuickLog from "$lib/activities/QuickLog.svelte";
   import Nura from "$lib/nura/Nura.svelte";
   import { vault } from "$lib/vault/api";
   import Notices from "$lib/settings/Notices.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
   import { call, changed, undoLast } from "./call";
+  import { closeWindow } from "./form.svelte";
   import Island from "./Island.svelte";
   import Palette from "./Palette.svelte";
   import { places, sectionOf } from "./places";
+  import { memory } from "./recents.svelte";
   import { scroller } from "./scroll";
-  import { isPlace, keepsPlace, newPage, Once, shortcut, type Command } from "./shortcuts";
+  import { isPlace, keepsPlace, logFor, newPage, Once, shortcut, type Command, type LogFor } from "./shortcuts";
 
   let { children }: { children: Snippet } = $props();
   let palette = $state(false);
+  // The quick log sheet and the links it starts with, while it shows.
+  let quick = $state<LogFor | null>(null);
   // The page shows once the last view is known, so Today doesn't flash first.
   let ready = $state(false);
 
@@ -29,6 +34,7 @@
 
   onMount(() => {
     void prefs.load().catch(() => {});
+    void memory.load();
     // The plan file download, if the user turned it on. Rust does nothing until a week has passed.
     void cmsDownload.check(false).then((done) => {
       const text = launchText(done);
@@ -48,6 +54,8 @@
   $effect(() => void (document.documentElement.dataset.section = current));
 
   afterNavigate(async ({ type, from, to }) => {
+    // The record on screen, for the palette. Its page adds the name and records the visit.
+    if (to?.url) memory.arrive(to.url.pathname);
     if (ready && to?.url) void call("draft_save", { key: "view:last", body: to.url.pathname + to.url.search }).catch(() => {});
     if (keepsPlace(type, from?.url?.pathname, to?.url?.pathname)) return;
     scroller.top();
@@ -72,14 +80,23 @@
     if (!once.allow(command)) return;
     if (command === "palette") {
       if (palette || !dialogOpen()) palette = !palette;
+    } else if (quick && command === "save") {
+      // The sheet's button sits outside its form, and knows whether it may be saved now.
+      const button = document.querySelector<HTMLButtonElement>("button[type=submit][form=quick-log]");
+      if (button && !button.disabled) button.form?.requestSubmit(button);
+    } else if (quick && command === "close") {
+      // The sheet asks about its changes first, then any form under it.
+      closeWindow();
     } else if (dialogOpen()) {
       return;
     } else if (command === "close") {
-      if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+      closeWindow();
     } else if (command === "new") {
       const to = newPage(page.url.pathname);
       if (to) void goto(to);
       else palette = true;
+    } else if (command === "log") {
+      quick = logFor(page.url.pathname, memory.here);
     } else if (command === "settings") {
       void goto("/settings/security");
     } else if (command === "undo") {
@@ -108,7 +125,12 @@
   }
 
   onMount(() => {
-    const menu = (event: Event) => run((event as CustomEvent<Command>).detail);
+    const menu = (event: Event) => {
+      const command = (event as CustomEvent<Command>).detail;
+      // Rust asks the page before the window closes. Saying it arrived lets a second close ask again instead of closing at once.
+      if (command === "close") void call("window_close_heard").catch(() => {});
+      run(command);
+    };
     document.addEventListener("app-command", menu);
     return () => document.removeEventListener("app-command", menu);
   });
@@ -135,6 +157,7 @@
   </div>
 </div>
 <Palette bind:open={palette} />
+{#if quick}<QuickLog to={quick} onclose={() => (quick = null)} />{/if}
 <Toaster position="bottom-center" />
 
 <style>

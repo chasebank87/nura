@@ -79,6 +79,7 @@
     "allow-document-targets",
     "allow-document-unlink",
     "allow-document-use-version",
+    "allow-draft-delete-if",
     "allow-draft-load",
     "allow-draft-save",
     "allow-event-day",
@@ -209,7 +210,10 @@
     "allow-vault-status",
     "allow-vault-unlock-passphrase",
     "allow-vault-unlock-touch",
+    "allow-visits-load",
+    "allow-visits-save",
     "allow-window-close",
+    "allow-window-close-heard",
     "allow-zip-counties"
   ]
 }

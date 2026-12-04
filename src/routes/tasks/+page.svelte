@@ -11,12 +11,15 @@
   import type { Mood } from "$lib/nura/Nura.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
   import { dues, dueTone, keepFresh, named, priorities, purposes, tasks, when, type Task } from "$lib/tasks/api";
+  import MoveAsk from "$lib/tasks/MoveAsk.svelte";
   import TaskRow from "$lib/tasks/TaskRow.svelte";
 
   const list = new Loaded(() => tasks.list());
   $effect(() => keepFresh(list.reload));
   let selected = $state<string[]>([]);
   let mood = $state<Mood>("happy");
+  let moving = $state<string[]>([]);
+  let picking = $state(false);
 
   const columns: Column<Task>[] = [
     { key: "title", label: "Task", value: (t) => t.title },
@@ -72,9 +75,11 @@
         <Button size="sm" variant="secondary" onclick={() => bulk(act(() => tasks.setState(ids, "open"), `${n} reopened`))}>Reopen</Button>
         <Button size="sm" variant="secondary" onclick={() => bulk(act(() => tasks.setState(ids, "cancelled"), `${n} cancelled`))}>Cancel</Button>
         <Button size="sm" variant="secondary" onclick={() => bulk(act(() => tasks.reschedule(ids, addDays(todayText(), 1)), `${n} moved to tomorrow`))}>Move to tomorrow</Button>
+        <Button size="sm" variant="secondary" aria-haspopup="dialog" onclick={() => { moving = ids; picking = true; }}>Move to…</Button>
         <Button size="sm" onclick={() => bulk(act(() => tasks.setState(ids, "completed"), `${n} completed`))}>Complete</Button>
       {/snippet}
       {#snippet empty()}<Empty title="No tasks yet" detail="Tasks you add appear here, sorted by due date."><Button href="/tasks/new">New task</Button></Empty>{/snippet}
     </DataList>
   {/snippet}
 </Section>
+<MoveAsk bind:open={picking} ids={moving} onmoved={() => (selected = [])} />

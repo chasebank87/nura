@@ -7,6 +7,8 @@
   import Empty from "$lib/app/Empty.svelte";
   import { age, clock, day, instant, money, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import PinButton from "$lib/app/PinButton.svelte";
+  import { memory } from "$lib/app/recents.svelte";
   import Review from "$lib/app/Review.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
@@ -33,6 +35,7 @@
   const answers = new Loaded(() => contact.history(id));
   let deleting = $state(false);
   let preview = $state<Preview>();
+  $effect(() => { if (customer.code === "not_found") void memory.forget({ kind: "customer", id }); });
 
   const standings: Record<string, readonly [string, "good" | "warn" | "info" | "plain"]> = {
     in_force: ["In force", "good"], scheduled: ["Scheduled", "info"], pending: ["Pending", "warn"], undated: ["Needs a date", "warn"], cancelled: ["Cancelled", "plain"], ended: ["Ended", "plain"],
@@ -47,9 +50,20 @@
     deleting = true;
   }
 
+  // Opens the quick log sheet over this page. Command-click opens the full form instead.
+  function logActivity(event: MouseEvent) {
+    event.preventDefault();
+    if (event.metaKey) void goto(`/activities/new?customer=${encodeURIComponent(id)}`);
+    else document.dispatchEvent(new CustomEvent("app-command", { detail: "log" }));
+  }
+
   async function remove() {
     const receipt = await act(() => customers.remove(id), "Moved to Trash");
-    if (receipt) await goto("/customers");
+    if (receipt) {
+      await goto("/customers");
+      // After leaving, so the page can't record the visit again. Undo brings it back on the next visit.
+      void memory.forget({ kind: "customer", id });
+    }
     return receipt !== null;
   }
 </script>
@@ -62,9 +76,10 @@
       {#snippet start()}<Avatar name={r.name} size={76} />{/snippet}
       {#snippet below()}<div class="mt-2 flex flex-wrap gap-1.5"><Chip tone={statusTone(r.status)}>{statusName(r.status)}{r.status_pinned ? ", pinned" : ""}</Chip><Chip tone={may.tone}>{may.text}</Chip>{#if c.proofs.length}<Chip tone={c.proofs.some((p) => p.date) ? "info" : "warn"}>Proof of Appointment{c.proofs.some((p) => p.date) ? "" : ", needs review"}</Chip>{/if}</div>{/snippet}
       {#snippet actions()}
+        <PinButton kind="customer" {id} name={r.name} />
         <ContactButtons customer={r} />
         <Button variant="secondary" href="/customers/{id}/edit">Edit</Button>
-        <Button href="/activities/new?customer={id}">Log activity</Button>
+        <Button href="/activities/new?customer={id}" onclick={logActivity} aria-keyshortcuts="Meta+L" title="Log activity (⌘L). ⌘-click for the full form.">Log activity</Button>
         <Button variant="ghost" onclick={askDelete}>Delete</Button>
       {/snippet}
     </Hero>
