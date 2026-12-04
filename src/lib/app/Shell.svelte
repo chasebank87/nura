@@ -141,14 +141,9 @@
   .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; background: radial-gradient(520px 380px at 92% 0, color-mix(in srgb, var(--section) 11%, transparent), transparent 70%), var(--background); }
   nav { display: flex; flex-direction: column; gap: 3px; margin: 12px 0 12px 12px; padding: 14px 12px; border-radius: 28px; background: var(--card); overflow: auto; }
   .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px 12px; font-weight: 800; font-size: 17px; }
-  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1); }
+  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1), scale 0.5s var(--ease-blubber); }
   nav a:hover, nav button:hover { transform: translateX(4px); }
   nav a[aria-current] { background: var(--section); color: var(--primary-foreground); }
-  /* The active pill gives like a beluga's melon: hover presses it flat and wide, it wobbles, and it jiggles back taller on release.
-     linear() is a damped spring; webviews without it fall back to the overshooting cubic-bezier. */
-  nav a[aria-current] { transition: background 0.2s, scale 0.6s cubic-bezier(0.3, 1.8, 0.5, 1); transition: background 0.2s, scale 0.9s linear(0, 0.199, 0.458, 0.725, 0.961, 1.141, 1.255, 1.304, 1.298, 1.252, 1.183, 1.106, 1.035, 0.977, 0.937, 0.917, 0.913, 0.922, 0.94, 0.961, 0.983, 1.001, 1.014, 1.022, 1.025, 1.023, 1.019, 1.013, 1.007, 1.002, 0.997, 0.994, 0.993, 0.993, 0.994, 0.996, 0.997, 0.999, 1, 1.001, 1); }
-  nav a[aria-current]:hover { transform: none; scale: 1.06 0.9; }
-  nav a[aria-current]:active { scale: 1.09 0.84; }
   .bottom { margin-top: auto; }
   .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
@@ -161,5 +156,5 @@
     nav { align-items: center; padding: 14px 8px; border-radius: 99px; }
     nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
-  @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } nav a:hover, nav button:hover { transform: none; } nav a[aria-current]:hover, nav a[aria-current]:active { scale: none; } }
+  @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } nav a:hover, nav button:hover { transform: none; } }
 </style>
