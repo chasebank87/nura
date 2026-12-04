@@ -98,8 +98,15 @@ type Values = Record<string, string | boolean>;
 /** A hand-off: the full form's values, the hand-off it belongs to, the quick log draft to clear once the full form takes them, and that draft as it was handed over. */
 export type Handoff = { at: number; from: string; draft: string; values: Values };
 
-/** Whether the quick log draft `left` is still the one that was handed over, so clearing it loses nothing typed since. */
-export const handedOver = (left: string | null | undefined, given: Handoff) => left === given.draft;
+/**
+ * Moves the quick log to the full form. The quick log's own draft must save first, so the hand-off is never the only copy
+ * of what was typed. "stay" keeps the sheet open and writes no hand-off. "moved" and "kept" both open the full form;
+ * "kept" means the hand-off didn't save, so the text waits in the quick log's draft.
+ */
+export async function handOver(keep: () => Promise<boolean>, write: () => Promise<boolean>): Promise<"stay" | "moved" | "kept"> {
+  if (!(await keep())) return "stay";
+  return (await write()) ? "moved" : "kept";
+}
 
 /** The quick log's values as the full form names them. A follow-up date turns on the full form's follow-up; without one, it suggests `later`. */
 export function fullValues(quick: Values, type: string | undefined, later: string): Values {

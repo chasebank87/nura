@@ -79,6 +79,7 @@
     "allow-document-targets",
     "allow-document-unlink",
     "allow-document-use-version",
+    "allow-draft-delete-if",
     "allow-draft-load",
     "allow-draft-save",
     "allow-event-day",

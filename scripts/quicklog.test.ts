@@ -1,6 +1,8 @@
 // The quick log sheet's rules: what it takes from the page, where its draft lives, and the full form it hands off to.
 import { expect, test } from "bun:test";
-import { firstToAsk, followTitle, fullDraft, fullForm, fullValues, handedOver, handoff, handoffDraft, handoffOf, logFor, nowTime, quickDraft, readHandoff, shortcut } from "../src/lib/app/shortcuts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { firstToAsk, followTitle, fullDraft, fullForm, fullValues, handOver, handoff, handoffDraft, handoffOf, logFor, nowTime, quickDraft, readHandoff, shortcut } from "../src/lib/app/shortcuts";
 
 test("Command-L logs an activity, and Control-Command-L stays with Lock", () => {
   const press = (more = {}) => shortcut({ key: "l", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...more }, true);
@@ -78,12 +80,24 @@ test("the full form takes only the hand-off it was opened with", () => {
   for (const bad of ["", "{", "null", "5", body({ values: null }), body({ from: 1 }), body({ draft: undefined }), body({ draft: 1 })]) expect(readHandoff(bad, 7)).toBeNull();
 });
 
-test("the full form clears the quick log draft only as it was handed over", () => {
-  const draft = JSON.stringify({ notes: "Called" });
-  const given = { at: 7, from: "activity:quick:c1::", draft, values: {} };
-  expect(handedOver(draft, given)).toBe(true);
-  // Text typed into the quick log after the hand-off, or a draft already gone, stays as it is.
-  expect(handedOver(JSON.stringify({ notes: "Called back" }), given)).toBe(false);
-  expect(handedOver(null, given)).toBe(false);
-  expect(handedOver(undefined, given)).toBe(false);
+test("the hand-off is written only once the quick log's own draft is saved", async () => {
+  const run = async (kept: boolean, written: boolean) => {
+    const wrote: string[] = [];
+    const moved = await handOver(async () => kept, async () => (wrote.push("handoff"), written));
+    return { moved, wrote };
+  };
+  expect(await run(true, true)).toEqual({ moved: "moved", wrote: ["handoff"] });
+  // The hand-off failed, but the text is safe in the quick log's draft, so the full form still opens.
+  expect(await run(true, false)).toEqual({ moved: "kept", wrote: ["handoff"] });
+  // The quick log's draft failed, so the sheet stays open and no hand-off is written that the full form could delete.
+  expect(await run(false, true)).toEqual({ moved: "stay", wrote: [] });
+  expect(await run(false, false)).toEqual({ moved: "stay", wrote: [] });
+});
+
+test("the full form clears the quick log draft in one step, only as it was handed over", () => {
+  const form = readFileSync(join(import.meta.dir, "../src/lib/activities/ActivityForm.svelte"), "utf8");
+  expect(form).toContain('call<boolean>("draft_delete_if", { key: given.from, expected: given.draft })');
+  // No read and compare before a separate clear, which could lose text typed into the quick log in between.
+  expect(form).not.toContain('"draft_load", { key: given.from }');
+  expect(form).not.toContain('"draft_save", { key: given.from');
 });

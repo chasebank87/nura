@@ -11,7 +11,7 @@
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
-  import { fullDraft, handedOver, handoffDraft, handoffOf, readHandoff } from "$lib/app/shortcuts";
+  import { fullDraft, handoffDraft, handoffOf, readHandoff } from "$lib/app/shortcuts";
   import { Button } from "$lib/components/ui/button";
   import { filled, tasks } from "$lib/tasks/api";
   import LinkFields from "$lib/tasks/LinkFields.svelte";
@@ -49,9 +49,8 @@
     // An older hand-off goes too. The quick log kept its own draft of it.
     const cleared = await call("draft_save", { key, body: null }).then(() => true, () => false);
     if (!given || !taken || !cleared) return;
-    // Text typed into ⌘L since the hand-off stays.
-    const left = await call<string | null>("draft_load", { key: given.from }).catch(() => null);
-    if (handedOver(left, given)) await call("draft_save", { key: given.from, body: null }).catch(() => {});
+    // In one step, and only if it is still the draft that was handed over, so text typed into ⌘L since stays.
+    await call<boolean>("draft_delete_if", { key: given.from, expected: given.draft }).catch(() => false);
   }
   onMount(() => {
     if (!record) void receive();

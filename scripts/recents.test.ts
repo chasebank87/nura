@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actionsFor, addVisit, ago, cap, dropLost, hitRecord, hrefOf, isPinned, pin, recordAt, removeRecord, rename, toVisits, type Visit } from "../src/lib/app/recents";
+import { actionsFor, addVisit, ago, cap, catchUp, hitRecord, hrefOf, isPinned, pin, recordAt, removeRecord, rename, toVisits, type Visit } from "../src/lib/app/recents";
 
 const visit = (id: string, at = 0, name = `Name ${id}`): Visit => ({ kind: "customer", id, name, at });
 const ids = (list: Visit[]) => list.map((v) => v.id);
@@ -118,15 +118,53 @@ test("records removed from storage meanwhile drop out, and nothing else does", (
   const stored = [visit("a"), visit("c")];
   // "d" was added on screen and isn't saved yet, so it stays.
   const onScreen = [visit("d"), ...before];
-  expect(ids(dropLost(onScreen, before, stored))).toEqual(["d", "a", "c"]);
-  expect(dropLost(onScreen, before, before)).toBe(onScreen);
-  expect(dropLost(onScreen, [], [])).toBe(onScreen);
+  expect(ids(catchUp(onScreen, before, stored).shown)).toEqual(["d", "a", "c"]);
+  expect(catchUp(onScreen, before, before).shown).toBe(onScreen);
+  expect(catchUp(before, before, before.map((v) => ({ ...v }))).shown).toBe(before);
   // After a save, what was sent and isn't stored (gone or in Trash) leaves the screen, and a newer change stays.
   const sent = [visit("a"), visit("b")];
-  expect(ids(dropLost([visit("e"), ...sent], sent, [visit("a")]))).toEqual(["e", "a"]);
+  expect(ids(catchUp([visit("e"), ...sent], sent, [visit("a")]).shown)).toEqual(["e", "a"]);
+});
+
+test("records brought back elsewhere show again, and changes not saved yet stay", () => {
+  const before = [visit("a"), visit("c")];
+  // Undo or Restore put "b" back. Another window renamed "c".
+  const stored = [visit("a"), visit("b"), visit("c", 0, "Cy")];
+  const { shown, seen } = catchUp(before, before, stored);
+  expect(shown).toEqual(stored);
+  // What this window shows is what it has seen, so its next save doesn't take "b" out.
+  expect(ids(seen)).toEqual(["a", "b", "c"]);
+  // A visit made here goes first, a removal made here stays out, and a rename made here wins.
+  const onScreen = [visit("n", 5), visit("c", 0, "Mine")];
+  const caught = catchUp(onScreen, before, stored);
+  expect(caught.shown).toEqual([visit("n", 5), visit("c", 0, "Mine"), visit("b")]);
+  // "a" was taken out here, so it counts as seen and the next save removes it.
+  expect(ids(caught.seen)).toEqual(["a", "b", "c"]);
+  // A record visited again here moves to the front, ahead of storage's order.
+  expect(ids(catchUp([visit("c", 9), visit("a")], before, stored).shown)).toEqual(["c", "a", "b"]);
+});
+
+test("a full list shows only 20, and the rest isn't counted as seen", () => {
+  const stored = Array.from({ length: cap }, (_, i) => visit(`s${i}`));
+  const { shown, seen } = catchUp([visit("new")], [], stored);
+  expect(shown.length).toBe(cap);
+  expect(shown[0].id).toBe("new");
+  // The last stored record was pushed off screen. It isn't in `seen`, so a save doesn't remove it from storage.
+  expect(seen.length).toBe(cap - 1);
+  expect(ids(seen)).not.toContain(`s${cap - 1}`);
 });
 
 test("a search result is a record when its kind is one", () => {
   expect(hitRecord({ kind: "plan", id: "p1", title: "Gold" }, 5)).toEqual({ kind: "plan", id: "p1", name: "Gold", at: 5 });
   expect(hitRecord({ kind: "activity", id: "a1", title: "Call" }, 5)).toBeNull();
+});
+
+test("a record that is gone is read again, never written out, and Clear recent empties the list outright", () => {
+  const source = readFileSync(join(import.meta.dir, "../src/lib/app/recents.svelte.ts"), "utf8");
+  const forget = source.slice(source.indexOf("async forget("), source.indexOf("isPinned = "));
+  // Writing a removal here would unpin a record that is only in Trash, or that another window restored.
+  expect(forget).not.toContain("#set(");
+  expect(forget).toContain("#queue(which, false)");
+  expect(source).toContain('this.#queue("recent", true, true)');
+  expect(source).toContain('call<unknown>("visits_save", { which, list: sent, before: this.#stored[which], clear })');
 });
