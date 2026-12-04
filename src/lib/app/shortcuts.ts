@@ -89,3 +89,32 @@ export const handoffOf = (state: unknown): number | undefined => {
 
 /** The page state that marks a new hand-off. */
 export const handoff = (now = Date.now()) => ({ handoff: now }) as App.PageState;
+
+/** Where the quick log leaves what it hands to the full form, apart from both forms' drafts. */
+export const handoffDraft = (to: Pick<LogFor, "customer" | "event">) => `activity:handoff:${to.customer}:${to.event}`;
+
+type Values = Record<string, string | boolean>;
+
+/** A hand-off: the full form's values, the hand-off it belongs to, and the quick log draft to clear once the full form takes them. */
+export type Handoff = { at: number; from: string; values: Values };
+
+/** The quick log's values as the full form names them. A follow-up date turns on the full form's follow-up; without one, it suggests `later`. */
+export function fullValues(quick: Values, type: string | undefined, later: string): Values {
+  const { follow_date, ...rest } = quick;
+  return { ...rest, follow: !!follow_date, follow_title: followTitle(type), follow_date: follow_date || later, follow_time: "" };
+}
+
+/** The hand-off the page was opened with, or null when `body` is older, unreadable or names a draft that isn't a quick log's. */
+export function readHandoff(body: string, at: number | undefined): Handoff | null {
+  if (at === undefined) return null;
+  let given: unknown;
+  try {
+    given = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const h = given as Partial<Handoff> | null;
+  if (h?.at !== at || typeof h.from !== "string" || !h.from.startsWith("activity:quick:") || typeof h.values !== "object" || !h.values) return null;
+  const values = Object.fromEntries(Object.entries(h.values).filter(([, v]) => typeof v === "string" || typeof v === "boolean"));
+  return { at, from: h.from, values };
+}

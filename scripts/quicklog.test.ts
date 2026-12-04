@@ -1,6 +1,6 @@
 // The quick log sheet's rules: what it takes from the page, where its draft lives, and the full form it hands off to.
 import { expect, test } from "bun:test";
-import { firstToAsk, followTitle, fullDraft, fullForm, handoff, handoffOf, logFor, nowTime, quickDraft, shortcut } from "../src/lib/app/shortcuts";
+import { firstToAsk, followTitle, fullDraft, fullForm, fullValues, handoff, handoffDraft, handoffOf, logFor, nowTime, quickDraft, readHandoff, shortcut } from "../src/lib/app/shortcuts";
 
 test("Command-L logs an activity, and Control-Command-L stays with Lock", () => {
   const press = (more = {}) => shortcut({ key: "l", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...more }, true);
@@ -23,6 +23,9 @@ test("the sheet's draft never shares a key with the full form's", () => {
   expect(quickDraft(to)).toBe("activity:quick:c1::");
   expect(fullDraft(to)).toBe("activity:new:c1");
   expect(quickDraft(to).startsWith("activity:new:")).toBe(false);
+  // The hand-off has a key of its own, so neither form's autosave or Discard can touch it.
+  expect(handoffDraft(to)).toBe("activity:handoff:c1:");
+  expect([quickDraft(to), fullDraft(to)]).not.toContain(handoffDraft(to));
   expect(quickDraft({ ...to, policy: "p1" })).not.toBe(quickDraft(to));
 });
 
@@ -54,4 +57,23 @@ test("each hand-off to the full form is marked apart from the last", () => {
   expect(handoffOf(handoff(1))).toBe(1);
   expect(handoffOf(handoff(2))).not.toBe(handoffOf(handoff(1)));
   for (const state of [{}, null, undefined, { handoff: "1" }, { customers: ["c1"] }]) expect(handoffOf(state)).toBeUndefined();
+});
+
+test("the quick log's values become the full form's", () => {
+  const quick = { type_id: "t1", date: "2026-01-02", time: "09:05", notes: "Called", customer_id: "c1", policy_id: "", event_id: "" };
+  expect(fullValues({ ...quick, follow_date: "2026-01-05" }, "Phone call", "2026-01-09")).toEqual({
+    ...quick, follow: true, follow_title: "Follow up on phone call", follow_date: "2026-01-05", follow_time: "",
+  });
+  expect(fullValues({ ...quick, follow_date: "" }, undefined, "2026-01-09")).toMatchObject({ follow: false, follow_title: "Follow up", follow_date: "2026-01-09" });
+});
+
+test("the full form takes only the hand-off it was opened with", () => {
+  const body = (more = {}) => JSON.stringify({ at: 7, from: "activity:quick:c1::", values: { notes: "Called", follow: true, bad: 3 }, ...more });
+  expect(readHandoff(body(), 7)).toEqual({ at: 7, from: "activity:quick:c1::", values: { notes: "Called", follow: true } });
+  // An older hand-off, or a page opened without one, takes nothing.
+  expect(readHandoff(body(), 8)).toBeNull();
+  expect(readHandoff(body(), undefined)).toBeNull();
+  // It clears only a quick log draft, and skips anything it can't read.
+  expect(readHandoff(body({ from: "customer:new" }), 7)).toBeNull();
+  for (const bad of ["", "{", "null", "5", body({ values: null }), body({ from: 1 })]) expect(readHandoff(bad, 7)).toBeNull();
 });

@@ -237,13 +237,10 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
     Ok(())
 }
 
-/// The palette's pinned and recent records, saved as drafts. Each lists `[{kind, id, name, at}]`.
-const VISITS: [&str; 2] = ["pins:v1", "recent:v1"];
-
 /// Takes a purged record out of the pinned and recent lists, since they hold its name.
 fn forget_visits(db: &Connection, kind: &str, id: &str) -> Result<()> {
     use rusqlite::OptionalExtension;
-    for key in VISITS {
+    for key in super::visits::KEYS {
         let Some(body) = db
             .query_row("SELECT body FROM draft WHERE key = ?1", [key], |r| r.get::<_, String>(0))
             .optional()?

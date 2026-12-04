@@ -33,16 +33,11 @@ export const hrefOf = (r: RecordRef) => paths[r.kind] + encodeURIComponent(r.id)
 export const hitRecord = (hit: { kind: string; id: string; title: string }, at: number): Visit | null =>
   isKind(hit.kind) ? { kind: hit.kind, id: hit.id, name: hit.title, at } : null;
 
-/** Text that doesn't read as a list gives an empty one, so the palette always opens. */
-export function parseVisits(body: string | null): Visit[] {
-  try {
-    const found: unknown = JSON.parse(body ?? "[]");
-    if (!Array.isArray(found)) return [];
-    const valid = found.filter((v): v is Visit => isKind(v?.kind) && typeof v.id === "string" && v.id !== "" && typeof v.name === "string" && typeof v.at === "number");
-    return valid.filter((v, i) => valid.findIndex((w) => sameRecord(v, w)) === i).slice(0, cap);
-  } catch {
-    return [];
-  }
+/** The valid visits in what storage gave back. Anything that isn't a list gives an empty one, so the palette always opens. */
+export function toVisits(found: unknown): Visit[] {
+  if (!Array.isArray(found)) return [];
+  const valid = found.filter((v): v is Visit => isKind(v?.kind) && typeof v.id === "string" && v.id !== "" && typeof v.name === "string" && typeof v.at === "number");
+  return valid.filter((v, i) => valid.findIndex((w) => sameRecord(v, w)) === i).slice(0, cap);
 }
 
 /**
@@ -72,7 +67,7 @@ export const removeRecord = (list: Visit[], record: RecordRef): Visit[] => (list
 
 /**
  * Drops records that were stored before and are gone from storage now, because removing a record for good
- * also takes it out of the stored lists. Same list when nothing was lost, so a stale list never brings one back.
+ * or moving it to Trash also takes it out of the stored lists. Same list when nothing was lost.
  */
 export const dropLost = (list: Visit[], before: Visit[], stored: Visit[]): Visit[] =>
   before.filter((v) => !isPinned(stored, v)).reduce(removeRecord, list);

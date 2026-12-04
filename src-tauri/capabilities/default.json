@@ -209,6 +209,8 @@
     "allow-vault-status",
     "allow-vault-unlock-passphrase",
     "allow-vault-unlock-touch",
+    "allow-visits-load",
+    "allow-visits-save",
     "allow-window-close",
     "allow-zip-counties"
   ]

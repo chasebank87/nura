@@ -3,9 +3,10 @@
   import { page } from "$app/state";
   import { onDestroy, onMount } from "svelte";
   import { toast } from "svelte-sonner";
-  import { act, asError, call } from "$lib/app/call";
+  import { act, asError } from "$lib/app/call";
   import Ask from "$lib/app/Ask.svelte";
   import Chip from "$lib/app/Chip.svelte";
+  import { askBeforeClose, closeAnswered, closeKept } from "$lib/app/form.svelte";
   import { plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
@@ -105,20 +106,30 @@
     await goto(added === 1 ? `/documents/${receipt.id}` : "/documents");
   }
 
+  const reopen = () => (done = false);
+
+  function stay(next: boolean) {
+    if (next) return;
+    if (leaving === "close") closeKept();
+    leaving = null;
+  }
+
+  function leave() {
+    done = true;
+    const to = leaving;
+    leaving = null;
+    // A form under a quick log or another guard may still ask before the window shuts.
+    if (to === "close") closeAnswered(reopen);
+    else if (to) void goto(to);
+  }
+
   beforeNavigate((navigation) => {
     if (done || !items.length || !navigation.to) return;
     navigation.cancel();
     leaving = navigation.to.url;
   });
-  onMount(() => {
-    const closing = (event: Event) => {
-      if (done || !items.length) return;
-      event.preventDefault();
-      leaving = "close";
-    };
-    document.addEventListener("app-close", closing);
-    return () => document.removeEventListener("app-close", closing);
-  });
+  // In the same line as the forms, so a quick log over this page asks first.
+  onMount(() => askBeforeClose({ asks: () => !done && items.length > 0, ask: () => (leaving = "close"), reopen }));
   onDestroy(() => {
     const tokens = items.map((i) => i.token);
     if (tokens.length) void documents.discard(tokens).catch(() => {});
@@ -192,8 +203,8 @@
   {/if}
 </form>
 
-<Ask bind:open={() => leaving !== null, (next) => !next && (leaving = null)} title="Leave without adding these files?" detail="They won't be in Nura. The originals stay where they are." action="Leave" danger
-  onconfirm={() => { done = true; const to = leaving; leaving = null; if (to === "close") void call("window_close"); else if (to) void goto(to); }} />
+<Ask bind:open={() => leaving !== null, stay} title="Leave without adding these files?" detail="They won't be in Nura. The originals stay where they are." action="Leave" danger
+  onconfirm={leave} />
 
 <style>
   .drop { display: grid; justify-items: center; gap: 8px; padding: 24px; border: 3px dashed var(--border); text-align: center; }

@@ -6,12 +6,58 @@ import { firstToAsk } from "./shortcuts";
 
 type Values = Record<string, string | boolean>;
 
-// Forms on screen, oldest first. Before the window closes, the newest one with changes asks first.
-const open: Form[] = [];
+/** Something on screen that may ask before the window closes: a form, or a page with its own unsaved work. `reopen` makes it ask again after it said to close. */
+export type CloseGuard = { asks: () => boolean; ask: () => void; reopen: () => void };
 
-/** Closes the window once every form with changes has had its say. A form that asks stops it, and closes again after its answer. */
+// Guards on screen, oldest first. Before the window closes, the newest one with changes asks first.
+const open: CloseGuard[] = [];
+// Guards that answered the window closing. If a later one keeps editing, the window stays open, so these ask again next time.
+const answered = new Set<() => void>();
+// A navigation that carries page state, which a form that stops it passes on once the user decides.
+let carrying: { url: string; state: App.PageState } | null = null;
+
+/** Closes the window once every guard with changes has had its say. A guard that asks stops it, and closes again after its answer. */
 export function closeWindow() {
   if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+}
+
+/** Puts `guard` in line to ask before the window closes. Call it from onMount; it returns the cleanup. */
+export function askBeforeClose(guard: CloseGuard) {
+  const closing = (event: Event) => {
+    if (event.defaultPrevented || firstToAsk(open, (g) => g.asks()) !== guard) return;
+    event.preventDefault();
+    guard.ask();
+  };
+  open.push(guard);
+  document.addEventListener("app-close", closing);
+  return () => {
+    open.splice(open.indexOf(guard), 1);
+    answered.delete(guard.reopen);
+    document.removeEventListener("app-close", closing);
+  };
+}
+
+/** A guard said to close anyway. `reopen` makes it ask again if a later guard keeps the window open. */
+export function closeAnswered(reopen: () => void) {
+  answered.add(reopen);
+  closeWindow();
+}
+
+/** A guard kept the window open, so every guard that already answered asks again next time. */
+export function closeKept() {
+  const all = [...answered];
+  answered.clear();
+  for (const reopen of all) reopen();
+}
+
+/** Goes to `href` with page state. A form that asks first keeps the state for when the user leaves. */
+export async function goWith(href: string, state: App.PageState) {
+  carrying = { url: new URL(href, location.href).href, state };
+  try {
+    await goto(href, { state });
+  } finally {
+    carrying = null;
+  }
 }
 
 /** A form that sends only what changed, keeps input after errors, and saves an encrypted draft. */
@@ -23,6 +69,9 @@ export class Form {
   restored = $state(false);
   /** A blocked navigation or window close, until the user decides. */
   leaving = $state<URL | "close" | null>(null);
+  /** Settles once the stored draft has been read. */
+  loaded: Promise<void>;
+  #state: App.PageState | undefined;
   #original: Values = {};
   #key: string;
   #pace = new Pace(() => void this.#save());
@@ -37,7 +86,7 @@ export class Form {
     this.#original = { ...initial };
     this.values = { ...initial };
     // Nothing is saved before the stored draft was read, so it can't be erased first.
-    void this.#restore().finally(() => (this.#ready = true));
+    this.loaded = this.#restore().finally(() => (this.#ready = true));
     $effect(() => {
       JSON.stringify(this.values);
       if (this.#ready && !this.#done) this.#pace.poke();
@@ -46,23 +95,17 @@ export class Form {
       if (this.#done || !this.dirty || !navigation.to) return;
       navigation.cancel();
       this.leaving = navigation.to.url;
+      this.#state = carrying?.url === navigation.to.url.href ? carrying.state : undefined;
     });
-    // The window is about to close. Shell closes it unless a form has a question first. One form asks at a time.
-    const closing = (event: Event) => {
-      if (event.defaultPrevented || firstToAsk(open, (form) => form.#asks()) !== this) return;
-      event.preventDefault();
-      this.leaving = "close";
-    };
-    onMount(() => {
-      open.push(this);
-      document.addEventListener("app-close", closing);
-      return () => {
-        open.splice(open.indexOf(this), 1);
-        document.removeEventListener("app-close", closing);
-      };
-    });
+    // The window is about to close. Shell closes it unless a guard has a question first. One asks at a time.
+    onMount(() => askBeforeClose({ asks: () => this.#asks(), ask: () => (this.leaving = "close"), reopen: this.#reopen }));
     onDestroy(() => this.#pace.stop());
   }
+
+  #reopen = () => {
+    this.#done = false;
+    if (this.dirty) this.#pace.poke();
+  };
 
   #asks() {
     return !this.#done && this.dirty;
@@ -109,7 +152,17 @@ export class Form {
     }
   }
 
-  stay = () => (this.leaving = null);
+  stay = () => {
+    if (this.leaving === "close") closeKept();
+    this.leaving = null;
+  };
+
+  /** Takes values handed over from elsewhere and saves them as this form's draft. False if the draft couldn't be saved. */
+  adopt(given: Values): Promise<boolean> {
+    for (const key of Object.keys(this.values)) if (key in given) this.values[key] = given[key];
+    this.#pace.stop();
+    return this.#save();
+  }
 
   keepDraft = async () => {
     this.#pace.stop();
@@ -126,13 +179,15 @@ export class Form {
     const to = this.leaving;
     this.#done = true;
     this.leaving = null;
-    // Other forms may still have changes, so the close goes through them before the window shuts.
-    if (to === "close") closeWindow();
-    else if (to) void goto(to);
+    // Other guards may still have changes, so the close goes through them before the window shuts.
+    if (to === "close") closeAnswered(this.#reopen);
+    else if (to) void goto(to, { state: this.#state });
   }
 
-  #save(body = this.dirty ? JSON.stringify(this.values) : null) {
-    return (this.#saving = this.#saving.then(() => call("draft_save", { key: this.#key, body }).catch(() => {})));
+  #save(body = this.dirty ? JSON.stringify(this.values) : null): Promise<boolean> {
+    const saved = this.#saving.then(() => call("draft_save", { key: this.#key, body }).then(() => true, () => false));
+    this.#saving = saved;
+    return saved;
   }
 
   async #finish() {

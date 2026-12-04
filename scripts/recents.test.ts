@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actionsFor, addVisit, ago, cap, dropLost, hitRecord, hrefOf, isPinned, parseVisits, pin, recordAt, removeRecord, rename, type Visit } from "../src/lib/app/recents";
+import { actionsFor, addVisit, ago, cap, dropLost, hitRecord, hrefOf, isPinned, pin, recordAt, removeRecord, rename, toVisits, type Visit } from "../src/lib/app/recents";
 
 const visit = (id: string, at = 0, name = `Name ${id}`): Visit => ({ kind: "customer", id, name, at });
 const ids = (list: Visit[]) => list.map((v) => v.id);
@@ -51,13 +51,13 @@ test("removing and renaming change only the record named", () => {
   expect(rename(list, { kind: "customer", id: "b" }, "Name b")).toBe(list);
 });
 
-test("stored text that isn't a list gives an empty one", () => {
-  expect(parseVisits(null)).toEqual([]);
-  expect(parseVisits("not json")).toEqual([]);
-  expect(parseVisits('{"a":1}')).toEqual([]);
-  const body = JSON.stringify([visit("a"), { kind: "spaceship", id: "b", name: "B", at: 1 }, { kind: "plan", id: "", name: "C", at: 1 }, visit("a"), visit("c")]);
-  expect(ids(parseVisits(body))).toEqual(["a", "c"]);
-  expect(parseVisits(JSON.stringify(Array.from({ length: 30 }, (_, i) => visit(String(i))))).length).toBe(cap);
+test("a stored list that isn't one gives an empty one, and bad entries drop out", () => {
+  expect(toVisits(null)).toEqual([]);
+  expect(toVisits("not a list")).toEqual([]);
+  expect(toVisits({ a: 1 })).toEqual([]);
+  const found = [visit("a"), { kind: "spaceship", id: "b", name: "B", at: 1 }, { kind: "plan", id: "", name: "C", at: 1 }, null, visit("a"), visit("c")];
+  expect(ids(toVisits(found))).toEqual(["a", "c"]);
+  expect(toVisits(Array.from({ length: 30 }, (_, i) => visit(String(i)))).length).toBe(cap);
 });
 
 test("only a record's own page names a record", () => {
@@ -121,6 +121,9 @@ test("records removed from storage meanwhile drop out, and nothing else does", (
   expect(ids(dropLost(onScreen, before, stored))).toEqual(["d", "a", "c"]);
   expect(dropLost(onScreen, before, before)).toBe(onScreen);
   expect(dropLost(onScreen, [], [])).toBe(onScreen);
+  // After a save, what was sent and isn't stored (gone or in Trash) leaves the screen, and a newer change stays.
+  const sent = [visit("a"), visit("b")];
+  expect(ids(dropLost([visit("e"), ...sent], sent, [visit("a")]))).toEqual(["e", "a"]);
 });
 
 test("a search result is a record when its kind is one", () => {

@@ -1,6 +1,9 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
+  import { onMount } from "svelte";
+  import { toast } from "svelte-sonner";
+  import { call } from "$lib/app/call";
   import Field from "$lib/app/Field.svelte";
   import { Form } from "$lib/app/form.svelte";
   import FormStatus from "$lib/app/FormStatus.svelte";
@@ -8,6 +11,7 @@
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
+  import { fullDraft, handoffDraft, handoffOf, readHandoff } from "$lib/app/shortcuts";
   import { Button } from "$lib/components/ui/button";
   import { filled, tasks } from "$lib/tasks/api";
   import LinkFields from "$lib/tasks/LinkFields.svelte";
@@ -19,7 +23,8 @@
   // svelte-ignore state_referenced_locally
   const record = activity;
   const from = (name: string) => (record ? null : page.url.searchParams.get(name)) ?? "";
-  const form = new Form(record ? `activity:${record.id}` : `activity:new:${from("customer")}${from("event")}`, {
+  const to = { customer: from("customer"), event: from("event") };
+  const form = new Form(record ? `activity:${record.id}` : fullDraft(to), {
     type_id: record?.type_id ?? "", date: record?.date ?? todayText(), time: record?.time ?? "", notes: record?.notes ?? "",
     customer_id: record?.customer_id ?? from("customer"), policy_id: record?.policy_id ?? "", event_id: record?.event_id ?? from("event"),
     follow: false, follow_title: "", follow_date: addDays(todayText(), 7), follow_time: "",
@@ -27,6 +32,27 @@
   const links = new Loaded(tasks.links);
   const kinds = new Loaded(types.list);
   const back = record ? `/activities/${record.id}` : from("customer") ? `/customers/${from("customer")}` : "/activities";
+  const at = handoffOf(page.state);
+
+  // What the quick log handed over. It fills a form without changes of its own, and the quick log's draft goes only once it is taken.
+  async function receive() {
+    const key = handoffDraft(to);
+    const body = await call<string | null>("draft_load", { key }).catch(() => null);
+    if (!body) return;
+    const given = readHandoff(body, at);
+    let taken = false;
+    if (given) {
+      await form.loaded;
+      if (form.dirty) toast.info("This form already had changes, so it kept them. What you typed in the quick log is saved for ⌘L.");
+      else taken = await form.adopt(given.values);
+    }
+    // An older hand-off goes too. The quick log kept its own draft of it.
+    const cleared = await call("draft_save", { key, body: null }).then(() => true, () => false);
+    if (given && taken && cleared) await call("draft_save", { key: given.from, body: null }).catch(() => {});
+  }
+  onMount(() => {
+    if (!record) void receive();
+  });
 
   function only(row: ReturnType<typeof filled>) {
     return Object.fromEntries(Object.entries(row).filter(([k]) => !k.startsWith("follow")));

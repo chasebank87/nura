@@ -24,6 +24,7 @@ pub mod tasks;
 pub mod timeline;
 pub mod today;
 pub mod trash;
+pub mod visits;
 
 use chrono::NaiveDate;
 use rusqlite::{Connection, Transaction, types::Value as Sql};

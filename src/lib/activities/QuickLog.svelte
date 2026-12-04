@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
   import { tick } from "svelte";
   import { ExternalLink } from "@lucide/svelte";
   import { toast } from "svelte-sonner";
   import Field from "$lib/app/Field.svelte";
-  import { Form } from "$lib/app/form.svelte";
+  import { Form, goWith } from "$lib/app/form.svelte";
   import { call } from "$lib/app/call";
   import { addDays, day, todayText } from "$lib/app/format";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
-  import { followTitle, fullDraft, fullForm, handoff, nowTime, quickDraft, type LogFor } from "$lib/app/shortcuts";
+  import { followTitle, fullForm, fullValues, handoff, handoffDraft, handoffOf, nowTime, quickDraft, type Handoff, type LogFor } from "$lib/app/shortcuts";
   import { Button } from "$lib/components/ui/button";
   import * as Dialog from "$lib/components/ui/dialog";
   import { consent } from "$lib/customers/api";
@@ -72,32 +71,21 @@
     onclose();
   }
 
-  /** Opens the full form with what was typed here. An older draft of the full form is never replaced. */
+  /** Opens the full form with what was typed here. This draft stays until the full form takes it; a full form with its own changes keeps them. */
   async function openFull(event: MouseEvent) {
     event.preventDefault();
     if (form.busy || moving) return;
     moving = true;
-    const href = fullForm(linked);
+    const state = handoff();
     if (form.dirty) {
-      const key = fullDraft(linked);
-      const older = await call<string | null>("draft_load", { key }).then((body) => (body ? "draft" : null), () => "unknown");
-      if (older) {
-        await form.keepDraft();
-        toast.info(older === "draft"
-          ? "The full form already had a draft, so it opened that one. What you typed here is saved for ⌘L."
-          : "Nura couldn't move what you typed to the full form. It's saved for ⌘L.");
-      } else {
-        const { follow_date, ...v } = form.values;
-        const body = { ...v, follow: !!follow_date, follow_title: followTitle(typeName), follow_date: follow_date || addDays(todayText(), 7), follow_time: "" };
-        // The sheet's draft goes only once the full form's draft is written.
-        const moved = await call("draft_save", { key, body: JSON.stringify(body) }).then(() => true, () => false);
-        await (moved ? form.discard() : form.keepDraft());
-        if (!moved) toast.info("Nura couldn't move what you typed to the full form. It's saved for ⌘L.");
-      }
+      await form.keepDraft();
+      const given: Handoff = { at: handoffOf(state)!, from: quickDraft(start), values: fullValues(form.values, typeName, addDays(todayText(), 7)) };
+      const written = await call("draft_save", { key: handoffDraft(linked), body: JSON.stringify(given) }).then(() => true, () => false);
+      if (!written) toast.info("Nura couldn't move what you typed to the full form. It's saved for ⌘L.");
     }
     onclose();
-    // A full form that is already open starts again and reads the new draft.
-    await goto(href, { state: handoff() });
+    // A full form that is already open starts again and reads the hand-off.
+    await goWith(fullForm(linked), state);
   }
 </script>
 

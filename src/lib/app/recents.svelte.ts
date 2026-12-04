@@ -1,8 +1,8 @@
 import { call, changed } from "./call";
-import { addVisit, cap, dropLost, isPinned, parseVisits, pin, recordAt, removeRecord, rename, type Here, type RecordRef, type Visit } from "./recents";
+import { addVisit, cap, dropLost, isPinned, pin, recordAt, removeRecord, rename, toVisits, type Here, type RecordRef, type Visit } from "./recents";
 
-const keys = { recent: "recent:v1", pins: "pins:v1" } as const;
-type Which = keyof typeof keys;
+const lists = ["recent", "pins"] as const;
+type Which = (typeof lists)[number];
 
 /** Recent and pinned records, kept encrypted in the vault, and the record on screen now. */
 class Memory {
@@ -18,10 +18,10 @@ class Memory {
   #stored: Record<Which, Visit[]> = { recent: [], pins: [] };
 
   constructor() {
-    // Removing records for good takes them out of the stored lists, so the lists on screen catch up.
+    // Moving records to Trash or removing them for good takes them out of the stored lists, so the lists on screen catch up.
     changed.addEventListener("change", () => {
       if (!this.#loaded) return;
-      for (const which of Object.keys(keys) as Which[]) if (!this.#unread.has(which)) this.#queue(which, false);
+      for (const which of lists) if (!this.#unread.has(which)) this.#queue(which, false);
     });
   }
 
@@ -30,15 +30,15 @@ class Memory {
     return (this.#loaded ??= (async () => {
       const read = async (which: Which) => {
         try {
-          return await call<string | null>("draft_load", { key: keys[which] });
+          return toVisits(await call<unknown>("visits_load", { which }));
         } catch {
           this.#unread.add(which);
-          return null;
+          return [];
         }
       };
       const [recent, pins] = await Promise.all([read("recent"), read("pins")]);
-      this.recent = this.#stored.recent = parseVisits(recent);
-      this.pins = this.#stored.pins = parseVisits(pins);
+      this.recent = this.#stored.recent = recent;
+      this.pins = this.#stored.pins = pins;
     })());
   }
 
@@ -95,16 +95,19 @@ class Memory {
     this.#queue(which, true);
   }
 
-  /** Reads the stored list first and drops records removed for good meanwhile, then writes the list if asked. */
+  /**
+   * Writes the list if asked, or else reads it. Either way the vault leaves out records that are gone, in Trash,
+   * or taken out of the stored list since this window last saw it, in the same step, and the list on screen follows.
+   */
   #queue(which: Which, write: boolean) {
     this.#writes = this.#writes.then(async () => {
-      const stored = parseVisits(await call<string | null>("draft_load", { key: keys[which] }));
-      this[which] = dropLost(this[which], this.#stored[which], stored);
+      const sent = write ? this[which] : this.#stored[which];
+      const stored = toVisits(write
+        ? await call<unknown>("visits_save", { which, list: sent, before: this.#stored[which] })
+        : await call<unknown>("visits_load", { which }));
+      // Changes made while this ran stay on screen. The next write sends them.
+      this[which] = dropLost(this[which], sent, stored);
       this.#stored[which] = stored;
-      if (!write) return;
-      const next = this[which];
-      await call<void>("draft_save", { key: keys[which], body: next.length ? JSON.stringify(next) : null });
-      this.#stored[which] = next;
     }).catch(() => {});
   }
 }

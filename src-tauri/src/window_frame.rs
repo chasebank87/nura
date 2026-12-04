@@ -270,13 +270,18 @@ fn logical_area(monitor: &Monitor) -> Rect {
     }
 }
 
+/// The smallest the window may be made. A display smaller than `MIN_SIZE` lowers it to what was
+/// placed, which already fits the work area, so the window never needs more room than there is.
+fn min_size(placed: Option<&Frame>) -> (f64, f64) {
+    placed.map_or(MIN_SIZE, |f| (MIN_SIZE.0.min(f.width), MIN_SIZE.1.min(f.height)))
+}
+
 /// Sets where the new window opens, from the saved frame and the displays connected now.
 pub fn restore<'a>(
     app: &AppHandle,
     dir: &Path,
     builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
 ) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
-    let builder = builder.min_inner_size(MIN_SIZE.0, MIN_SIZE.1);
     let saved = load(dir);
     let primary = app.primary_monitor().ok().flatten();
     let mut monitors = app.available_monitors().unwrap_or_default();
@@ -291,7 +296,10 @@ pub fn restore<'a>(
         }
     }
     let areas: Vec<Rect> = monitors.iter().map(logical_area).collect();
-    let Some(frame) = place(saved, &areas) else {
+    let placed = place(saved, &areas);
+    let (min_width, min_height) = min_size(placed.as_ref());
+    let builder = builder.min_inner_size(min_width, min_height);
+    let Some(frame) = placed else {
         return builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center();
     };
     *last() = Some(Frame { maximized: false, fullscreen: false, ..frame });
@@ -399,6 +407,19 @@ mod tests {
             Some(frame(0.0, 0.0, 800.0, 600.0))
         );
         assert_eq!(place(None, &[small]), Some(frame(0.0, 0.0, 800.0, 600.0)));
+    }
+
+    #[test]
+    fn the_minimum_size_never_exceeds_a_small_display() {
+        assert_eq!(min_size(None), MIN_SIZE, "no display known keeps the usual minimum");
+        assert_eq!(min_size(place(None, &[LAPTOP]).as_ref()), MIN_SIZE);
+        let small = Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 };
+        assert_eq!(min_size(place(None, &[small]).as_ref()), (800.0, 600.0));
+        // A title bar leaves less height for the content.
+        let saved = Frame { inset: 28.0, ..frame(0.0, 0.0, 1280.0, 820.0) };
+        assert_eq!(min_size(place(Some(saved), &[small]).as_ref()), (800.0, 572.0));
+        let wide = Rect { x: 0.0, y: 0.0, width: 1280.0, height: 600.0 };
+        assert_eq!(min_size(place(None, &[wide]).as_ref()), (960.0, 600.0));
     }
 
     #[test]
