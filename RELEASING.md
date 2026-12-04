@@ -7,7 +7,9 @@ draft GitHub release. `.github/workflows/release.yml` does the work, using
 
 ## Secrets
 
-Store these in the `release` environment, not as repository secrets:
+Store these in the `release` environment with `gh secret set NAME --env release`,
+not as repository secrets. If a name exists in both places, the environment's
+copy wins, so a fix saved as a repository secret has no effect.
 
 | Secret | Value |
 |---|---|
@@ -15,7 +17,7 @@ Store these in the `release` environment, not as repository secrets:
 | `APPLE_P12_PASSWORD` | The password of that `.p12` |
 | `APPLE_API_KEY_P8` | An App Store Connect API key for notarization, as base64 or as the PEM text |
 | `APPLE_API_KEY_ID` | That key's ID |
-| `APPLE_API_ISSUER` | The issuer ID shown with the key |
+| `APPLE_API_ISSUER` | The Issuer ID above the key list, a UUID (not the key ID) |
 
 Make the `.p12` with `base64 -i identity.p12 | pbcopy`. The API key needs the
 Developer role at least.

@@ -7,7 +7,7 @@ cask "nura" do
   desc "Private, encrypted customer book for insurance agents"
   homepage "https://github.com/chasebank87/nura"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Nura.app"
 
