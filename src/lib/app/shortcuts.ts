@@ -95,8 +95,11 @@ export const handoffDraft = (to: Pick<LogFor, "customer" | "event">) => `activit
 
 type Values = Record<string, string | boolean>;
 
-/** A hand-off: the full form's values, the hand-off it belongs to, and the quick log draft to clear once the full form takes them. */
-export type Handoff = { at: number; from: string; values: Values };
+/** A hand-off: the full form's values, the hand-off it belongs to, the quick log draft to clear once the full form takes them, and that draft as it was handed over. */
+export type Handoff = { at: number; from: string; draft: string; values: Values };
+
+/** Whether the quick log draft `left` is still the one that was handed over, so clearing it loses nothing typed since. */
+export const handedOver = (left: string | null | undefined, given: Handoff) => left === given.draft;
 
 /** The quick log's values as the full form names them. A follow-up date turns on the full form's follow-up; without one, it suggests `later`. */
 export function fullValues(quick: Values, type: string | undefined, later: string): Values {
@@ -114,7 +117,7 @@ export function readHandoff(body: string, at: number | undefined): Handoff | nul
     return null;
   }
   const h = given as Partial<Handoff> | null;
-  if (h?.at !== at || typeof h.from !== "string" || !h.from.startsWith("activity:quick:") || typeof h.values !== "object" || !h.values) return null;
+  if (h?.at !== at || typeof h.from !== "string" || !h.from.startsWith("activity:quick:") || typeof h.draft !== "string" || typeof h.values !== "object" || !h.values) return null;
   const values = Object.fromEntries(Object.entries(h.values).filter(([, v]) => typeof v === "string" || typeof v === "boolean"));
-  return { at, from: h.from, values };
+  return { at, from: h.from, draft: h.draft, values };
 }

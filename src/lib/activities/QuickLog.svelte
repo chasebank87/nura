@@ -78,9 +78,17 @@
     moving = true;
     const state = handoff();
     if (form.dirty) {
-      await form.keepDraft();
-      const given: Handoff = { at: handoffOf(state)!, from: quickDraft(start), values: fullValues(form.values, typeName, addDays(todayText(), 7)) };
+      // The draft as the form saves it, so the full form clears it only if nothing was typed into ⌘L since.
+      const draft = JSON.stringify(form.values);
+      const kept = await form.keepDraft();
+      const given: Handoff = { at: handoffOf(state)!, from: quickDraft(start), draft, values: fullValues(form.values, typeName, addDays(todayText(), 7)) };
       const written = await call("draft_save", { key: handoffDraft(linked), body: JSON.stringify(given) }).then(() => true, () => false);
+      if (!kept && !written) {
+        form.resume();
+        moving = false;
+        toast.error("Couldn't open the full form. Your text is still here.");
+        return;
+      }
       if (!written) toast.info("Nura couldn't move what you typed to the full form. It's saved for ⌘L.");
     }
     onclose();

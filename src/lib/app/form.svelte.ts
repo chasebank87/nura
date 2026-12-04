@@ -50,6 +50,11 @@ export function closeKept() {
   for (const reopen of all) reopen();
 }
 
+/** The page state a blocked navigation to `to` carries, for a guard that stops it to pass on once the user decides. */
+export function carried(to: URL): App.PageState | undefined {
+  return carrying?.url === to.href ? carrying.state : undefined;
+}
+
 /** Goes to `href` with page state. A form that asks first keeps the state for when the user leaves. */
 export async function goWith(href: string, state: App.PageState) {
   carrying = { url: new URL(href, location.href).href, state };
@@ -95,7 +100,7 @@ export class Form {
       if (this.#done || !this.dirty || !navigation.to) return;
       navigation.cancel();
       this.leaving = navigation.to.url;
-      this.#state = carrying?.url === navigation.to.url.href ? carrying.state : undefined;
+      this.#state = carried(navigation.to.url);
     });
     // The window is about to close. Shell closes it unless a guard has a question first. One asks at a time.
     onMount(() => askBeforeClose({ asks: () => this.#asks(), ask: () => (this.leaving = "close"), reopen: this.#reopen }));
@@ -164,11 +169,16 @@ export class Form {
     return this.#save();
   }
 
+  /** Saves the draft and leaves. False if the draft couldn't be saved. */
   keepDraft = async () => {
     this.#pace.stop();
-    await this.#save();
+    const saved = await this.#save();
     this.#leave();
+    return saved;
   };
+
+  /** Asks again before leaving and keeps saving the draft, after a leave that didn't happen. */
+  resume = () => this.#reopen();
 
   discard = async () => {
     await this.#finish();

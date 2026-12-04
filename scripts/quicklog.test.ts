@@ -1,6 +1,6 @@
 // The quick log sheet's rules: what it takes from the page, where its draft lives, and the full form it hands off to.
 import { expect, test } from "bun:test";
-import { firstToAsk, followTitle, fullDraft, fullForm, fullValues, handoff, handoffDraft, handoffOf, logFor, nowTime, quickDraft, readHandoff, shortcut } from "../src/lib/app/shortcuts";
+import { firstToAsk, followTitle, fullDraft, fullForm, fullValues, handedOver, handoff, handoffDraft, handoffOf, logFor, nowTime, quickDraft, readHandoff, shortcut } from "../src/lib/app/shortcuts";
 
 test("Command-L logs an activity, and Control-Command-L stays with Lock", () => {
   const press = (more = {}) => shortcut({ key: "l", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...more }, true);
@@ -68,12 +68,22 @@ test("the quick log's values become the full form's", () => {
 });
 
 test("the full form takes only the hand-off it was opened with", () => {
-  const body = (more = {}) => JSON.stringify({ at: 7, from: "activity:quick:c1::", values: { notes: "Called", follow: true, bad: 3 }, ...more });
-  expect(readHandoff(body(), 7)).toEqual({ at: 7, from: "activity:quick:c1::", values: { notes: "Called", follow: true } });
+  const body = (more = {}) => JSON.stringify({ at: 7, from: "activity:quick:c1::", draft: "{}", values: { notes: "Called", follow: true, bad: 3 }, ...more });
+  expect(readHandoff(body(), 7)).toEqual({ at: 7, from: "activity:quick:c1::", draft: "{}", values: { notes: "Called", follow: true } });
   // An older hand-off, or a page opened without one, takes nothing.
   expect(readHandoff(body(), 8)).toBeNull();
   expect(readHandoff(body(), undefined)).toBeNull();
   // It clears only a quick log draft, and skips anything it can't read.
   expect(readHandoff(body({ from: "customer:new" }), 7)).toBeNull();
-  for (const bad of ["", "{", "null", "5", body({ values: null }), body({ from: 1 })]) expect(readHandoff(bad, 7)).toBeNull();
+  for (const bad of ["", "{", "null", "5", body({ values: null }), body({ from: 1 }), body({ draft: undefined }), body({ draft: 1 })]) expect(readHandoff(bad, 7)).toBeNull();
+});
+
+test("the full form clears the quick log draft only as it was handed over", () => {
+  const draft = JSON.stringify({ notes: "Called" });
+  const given = { at: 7, from: "activity:quick:c1::", draft, values: {} };
+  expect(handedOver(draft, given)).toBe(true);
+  // Text typed into the quick log after the hand-off, or a draft already gone, stays as it is.
+  expect(handedOver(JSON.stringify({ notes: "Called back" }), given)).toBe(false);
+  expect(handedOver(null, given)).toBe(false);
+  expect(handedOver(undefined, given)).toBe(false);
 });

@@ -212,6 +212,7 @@
     "allow-visits-load",
     "allow-visits-save",
     "allow-window-close",
+    "allow-window-close-heard",
     "allow-zip-counties"
   ]
 }

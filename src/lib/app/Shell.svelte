@@ -125,7 +125,12 @@
   }
 
   onMount(() => {
-    const menu = (event: Event) => run((event as CustomEvent<Command>).detail);
+    const menu = (event: Event) => {
+      const command = (event as CustomEvent<Command>).detail;
+      // Rust asks the page before the window closes. Saying it arrived lets a second close ask again instead of closing at once.
+      if (command === "close") void call("window_close_heard").catch(() => {});
+      run(command);
+    };
     document.addEventListener("app-command", menu);
     return () => document.removeEventListener("app-command", menu);
   });

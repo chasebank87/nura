@@ -4,8 +4,9 @@
 //! All numbers are logical points, which is how macOS places windows across displays.
 //!
 //! `x` and `y` are the outer frame's top left, title bar included, and `width` and `height` the
-//! content size. `inset` is how far the content starts below the outer top. The window builder
-//! places the content, not the outer frame, so restoring adds the inset back.
+//! content size. `inset` is how far the content starts below the outer top. On macOS the runtime
+//! moves a new window's outer frame to the builder's position, so restoring passes `x` and `y` as
+//! they are. The inset only matters for fitting the whole outer frame inside a work area.
 
 use std::{
     fs,
@@ -28,6 +29,8 @@ const FILE: &str = "window.json";
 const SETTLE: Duration = Duration::from_millis(500);
 /// How much of a saved frame must still be on a display for it to be used as it is.
 const MIN_VISIBLE: (f64, f64) = (120.0, 60.0);
+/// The macOS title bar height, for frames that don't know their own.
+const TITLE_BAR: f64 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
@@ -73,9 +76,9 @@ impl Frame {
             && self.inset < self.height
     }
 
-    /// Where the builder must put the content so the outer frame lands at `x` and `y`.
-    pub fn content_origin(&self) -> (f64, f64) {
-        (self.x, self.y + self.inset)
+    /// The height to reserve above the content. A frame saved before insets were noted has none.
+    fn title_bar(&self) -> f64 {
+        if self.inset > 0.0 { self.inset } else { TITLE_BAR }
     }
 }
 
@@ -91,16 +94,22 @@ fn clamp_size(width: f64, height: f64, area: &Rect) -> (f64, f64) {
     (width.max(MIN_SIZE.0).min(area.width), height.max(MIN_SIZE.1).min(area.height))
 }
 
-fn centered(area: &Rect) -> Frame {
-    let (width, height) = clamp_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1, area);
+/// The work area left for the content once the title bar has its room.
+fn below_title_bar(area: &Rect, title_bar: f64) -> Rect {
+    Rect { height: (area.height - title_bar).max(0.0), ..*area }
+}
+
+/// The default size with its outer frame centred in the work area.
+fn centered(area: &Rect, inset: f64) -> Frame {
+    let (width, height) = clamp_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1, &below_title_bar(area, inset));
     Frame {
         x: (area.x + (area.width - width) / 2.0).round(),
-        y: (area.y + (area.height - height) / 2.0).round(),
+        y: (area.y + (area.height - height - inset) / 2.0).round(),
         width,
         height,
         maximized: false,
         fullscreen: false,
-        inset: 0.0,
+        inset,
     }
 }
 
@@ -108,7 +117,7 @@ fn centered(area: &Rect) -> Frame {
 /// first. Returns None when no display is known, so the caller centres the default size itself.
 pub fn place(saved: Option<Frame>, areas: &[Rect]) -> Option<Frame> {
     let main = areas.first()?;
-    let Some(saved) = saved else { return Some(centered(main)) };
+    let Some(saved) = saved else { return Some(centered(main, TITLE_BAR)) };
     let best = areas
         .iter()
         .map(|area| (area, saved.rect().overlap(area)))
@@ -116,14 +125,14 @@ pub fn place(saved: Option<Frame>, areas: &[Rect]) -> Option<Frame> {
         .max_by(|a, b| (a.1.0 * a.1.1).total_cmp(&(b.1.0 * b.1.1)));
     let Some((area, _)) = best else {
         // Its display is gone. Start fresh on the main one, and drop the old zoom too.
-        return Some(centered(main));
+        return Some(centered(main, saved.title_bar()));
     };
-    // The title bar takes part of the work area's height too.
-    let room = Rect { height: (area.height - saved.inset).max(0.0), ..*area };
-    let (width, height) = clamp_size(saved.width, saved.height, &room);
+    // The title bar takes part of the work area's height too, so the whole outer frame fits.
+    let title_bar = saved.title_bar();
+    let (width, height) = clamp_size(saved.width, saved.height, &below_title_bar(area, title_bar));
     // Pull it fully inside the work area it is mostly on.
     let x = saved.x.min(area.x + area.width - width).max(area.x);
-    let y = saved.y.min(area.y + area.height - height - saved.inset).max(area.y);
+    let y = saved.y.min(area.y + area.height - height - title_bar).max(area.y);
     Some(Frame { x, y, width, height, ..saved })
 }
 
@@ -303,11 +312,10 @@ pub fn restore<'a>(
         return builder.inner_size(DEFAULT_SIZE.0, DEFAULT_SIZE.1).center();
     };
     *last() = Some(Frame { maximized: false, fullscreen: false, ..frame });
-    // On macOS the builder's position is the content's top left, not the outer frame's.
-    let (x, y) = frame.content_origin();
+    // The runtime moves the outer frame to this point once the window is built.
     builder
         .inner_size(frame.width, frame.height)
-        .position(x, y)
+        .position(frame.x, frame.y)
         .maximized(frame.maximized)
         .fullscreen(frame.fullscreen)
 }
@@ -355,7 +363,8 @@ mod tests {
     #[test]
     fn no_saved_frame_centres_the_default_on_the_main_display() {
         let placed = place(None, &[LAPTOP, SIDE]).unwrap();
-        assert_eq!(placed, frame(116.0, 75.0, 1280.0, 820.0));
+        // The outer frame, title bar included, is what is centred.
+        assert_eq!(placed, Frame { inset: 28.0, ..frame(116.0, 61.0, 1280.0, 820.0) });
         assert_eq!(place(None, &[]), None);
     }
 
@@ -381,10 +390,10 @@ mod tests {
             place(Some(frame(50.0, 60.0, 400.0, 300.0)), &[LAPTOP]),
             Some(frame(50.0, 60.0, 960.0, 640.0))
         );
-        // Too big shrinks to the work area and moves into it.
+        // Too big shrinks to the work area, less a title bar, and moves into it.
         assert_eq!(
             place(Some(frame(-100.0, 0.0, 3000.0, 2000.0)), &[LAPTOP]),
-            Some(frame(0.0, 25.0, 1512.0, 920.0))
+            Some(frame(0.0, 25.0, 1512.0, 892.0))
         );
         // Hanging off the right edge moves back.
         assert_eq!(
@@ -404,9 +413,15 @@ mod tests {
         let small = Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 };
         assert_eq!(
             place(Some(frame(0.0, 0.0, 1280.0, 820.0)), &[small]),
-            Some(frame(0.0, 0.0, 800.0, 600.0))
+            Some(frame(0.0, 0.0, 800.0, 572.0)),
+            "a frame without an inset still leaves room for a title bar"
         );
-        assert_eq!(place(None, &[small]), Some(frame(0.0, 0.0, 800.0, 600.0)));
+        let saved = Frame { inset: 32.0, ..frame(0.0, 0.0, 1280.0, 820.0) };
+        assert_eq!(
+            place(Some(saved), &[small]),
+            Some(Frame { inset: 32.0, ..frame(0.0, 0.0, 800.0, 568.0) })
+        );
+        assert_eq!(place(None, &[small]), Some(Frame { inset: 28.0, ..frame(0.0, 0.0, 800.0, 572.0) }));
     }
 
     #[test]
@@ -414,12 +429,12 @@ mod tests {
         assert_eq!(min_size(None), MIN_SIZE, "no display known keeps the usual minimum");
         assert_eq!(min_size(place(None, &[LAPTOP]).as_ref()), MIN_SIZE);
         let small = Rect { x: 0.0, y: 0.0, width: 800.0, height: 600.0 };
-        assert_eq!(min_size(place(None, &[small]).as_ref()), (800.0, 600.0));
+        assert_eq!(min_size(place(None, &[small]).as_ref()), (800.0, 572.0));
         // A title bar leaves less height for the content.
         let saved = Frame { inset: 28.0, ..frame(0.0, 0.0, 1280.0, 820.0) };
         assert_eq!(min_size(place(Some(saved), &[small]).as_ref()), (800.0, 572.0));
         let wide = Rect { x: 0.0, y: 0.0, width: 1280.0, height: 600.0 };
-        assert_eq!(min_size(place(None, &[wide]).as_ref()), (960.0, 600.0));
+        assert_eq!(min_size(place(None, &[wide]).as_ref()), (960.0, 572.0));
     }
 
     #[test]
@@ -428,10 +443,10 @@ mod tests {
         let saved = Frame { inset: 28.0, ..frame(200.0, 100.0, 1000.0, 700.0) };
         let placed = place(Some(saved), &[LAPTOP]).unwrap();
         assert_eq!(placed, saved);
-        // The builder gets the content origin, which puts the outer top back at 100.
-        assert_eq!(placed.content_origin(), (200.0, 128.0));
-        let outer_after = placed.content_origin().1 - placed.inset;
-        assert_eq!(outer_after, saved.y, "no drift by the title bar height");
+        // The builder gets the outer origin as it is, and the runtime puts the outer top there.
+        assert_eq!((placed.x, placed.y), (200.0, 100.0), "no drift by the title bar height");
+        // Saving the restored window again gives the same frame, so repeated restores don't creep.
+        assert_eq!(place(Some(placed), &[LAPTOP]), Some(placed));
     }
 
     #[test]

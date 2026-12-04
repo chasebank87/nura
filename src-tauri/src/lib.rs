@@ -141,15 +141,27 @@ fn tell_page(window: &tauri::WebviewWindow, name: &'static str) {
         .eval(format!("document.dispatchEvent(new CustomEvent('app-command', {{ detail: '{name}' }}))"));
 }
 
-/// Closing asks the page first, so a changed form can ask about its changes. A second try within
-/// this time always closes, so a page that does not answer can't keep the window open.
+/// Closing asks the page first, so a changed form can ask about its changes. The page says it
+/// heard each request with `window_close_heard` before it asks anything. A second try within this
+/// time of a request the page never heard always closes, so a page that does not answer can't keep
+/// the window open. A page that heard it is asking the user, so a second try just asks again.
 const CLOSE_AGAIN: Duration = Duration::from_secs(5);
-static CLOSE_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+/// How many close requests the page was told about, and the newest one it heard.
+static CLOSE_ASKED: AtomicU64 = AtomicU64::new(0);
+static CLOSE_HEARD: AtomicU64 = AtomicU64::new(0);
+/// When the newest request was sent. Its lock also keeps close requests one at a time.
+static CLOSE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn ask_before_close(last: &mut Option<Instant>, open: bool, now: Instant) -> bool {
-    let ask = open && last.is_none_or(|at| now.duration_since(at) > CLOSE_AGAIN);
-    *last = ask.then_some(now);
-    ask
+/// True when the page should be asked, false when the window should close now.
+fn ask_before_close(open: bool, asked: u64, heard: u64, at: Option<Instant>, now: Instant) -> bool {
+    let unanswered = heard < asked && at.is_some_and(|at| now.duration_since(at) <= CLOSE_AGAIN);
+    open && !unanswered
+}
+
+/// The page got the newest close request and is handling it.
+#[tauri::command]
+fn window_close_heard() {
+    CLOSE_HEARD.store(CLOSE_ASKED.load(Ordering::SeqCst), Ordering::SeqCst);
 }
 
 /// The page has no unsaved changes left, or the user decided about them.
@@ -177,10 +189,15 @@ pub fn run() {
                     let shared = window.state::<Arc<Shared>>();
                     // A busy vault counts as open.
                     let open = shared.vault.try_lock().map_or(true, |v| v.require_open().is_ok());
-                    let mut last = CLOSE_ASKED.lock().unwrap_or_else(|e| e.into_inner());
-                    if ask_before_close(&mut last, open, Instant::now())
+                    let mut at = CLOSE_AT.lock().unwrap_or_else(|e| e.into_inner());
+                    let (asked, heard) =
+                        (CLOSE_ASKED.load(Ordering::SeqCst), CLOSE_HEARD.load(Ordering::SeqCst));
+                    let now = Instant::now();
+                    if ask_before_close(open, asked, heard, *at, now)
                         && let Some(page) = window.get_webview_window(window.label())
                     {
+                        CLOSE_ASKED.store(asked + 1, Ordering::SeqCst);
+                        *at = Some(now);
                         api.prevent_close();
                         tell_page(&page, "close");
                     }
@@ -270,13 +287,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closing_asks_once_and_never_traps() {
-        let (mut last, start) = (None, Instant::now());
-        assert!(!ask_before_close(&mut last, false, start), "a locked window closes");
-        assert!(ask_before_close(&mut last, true, start));
-        assert!(!ask_before_close(&mut last, true, start + Duration::from_secs(2)));
-        assert!(ask_before_close(&mut last, true, start + Duration::from_secs(3)), "asks again after that");
-        assert!(ask_before_close(&mut last, true, start + Duration::from_secs(60)));
+    fn closing_asks_and_only_forces_past_a_page_that_never_heard() {
+        let start = Instant::now();
+        let later = |s| start + Duration::from_secs(s);
+        assert!(!ask_before_close(false, 0, 0, None, start), "a locked window closes");
+        assert!(ask_before_close(true, 0, 0, None, start), "the first try asks");
+        // Request 1 went out at `start` and the page never said it heard it.
+        assert!(!ask_before_close(true, 1, 0, Some(start), later(2)), "a page that does not answer");
+        assert!(ask_before_close(true, 1, 0, Some(start), later(6)), "asks again after a while");
+        // The page heard it and is asking the user, such as after Keep editing.
+        assert!(ask_before_close(true, 1, 1, Some(start), later(1)), "never forced past the page");
+        assert!(ask_before_close(true, 3, 3, Some(start), later(60)));
+        assert!(!ask_before_close(false, 1, 1, Some(start), later(1)));
     }
 
     #[test]

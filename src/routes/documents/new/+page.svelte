@@ -6,7 +6,7 @@
   import { act, asError } from "$lib/app/call";
   import Ask from "$lib/app/Ask.svelte";
   import Chip from "$lib/app/Chip.svelte";
-  import { askBeforeClose, closeAnswered, closeKept } from "$lib/app/form.svelte";
+  import { askBeforeClose, carried, closeAnswered, closeKept } from "$lib/app/form.svelte";
   import { plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
@@ -33,6 +33,8 @@
   let saving = $state(false);
   let done = false;
   let leaving = $state<URL | "close" | null>(null);
+  // The page state of the navigation that was stopped, such as a quick log's hand-off.
+  let carry: App.PageState | undefined;
 
   const kind = page.url.searchParams.get("kind");
   const linked = page.url.searchParams.get("id");
@@ -120,13 +122,14 @@
     leaving = null;
     // A form under a quick log or another guard may still ask before the window shuts.
     if (to === "close") closeAnswered(reopen);
-    else if (to) void goto(to);
+    else if (to) void goto(to, { state: carry });
   }
 
   beforeNavigate((navigation) => {
     if (done || !items.length || !navigation.to) return;
     navigation.cancel();
     leaving = navigation.to.url;
+    carry = carried(navigation.to.url);
   });
   // In the same line as the forms, so a quick log over this page asks first.
   onMount(() => askBeforeClose({ asks: () => !done && items.length > 0, ask: () => (leaving = "close"), reopen }));

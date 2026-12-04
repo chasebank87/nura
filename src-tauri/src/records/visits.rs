@@ -2,6 +2,9 @@
 //!
 //! Reading and writing happen here in one transaction each, so a record removed for good or moved
 //! to Trash meanwhile can't come back with a list the page held from before.
+//!
+//! A record in Trash is hidden, not removed: its entry stays stored and shows again when the record
+//! is restored. Only a record that is gone, such as one purged from Trash, leaves the stored list.
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
@@ -15,8 +18,10 @@ use crate::{
 pub const KEYS: [&str; 2] = ["pins:v1", "recent:v1"];
 /// Kinds a list may hold. Each is also the record's table.
 const KINDS: [&str; 6] = ["customer", "policy", "plan", "event", "task", "document"];
-/// Both lists keep at most this many records, as the page does.
+/// Both lists show at most this many records, as the page does.
 const CAP: usize = 20;
+/// Both lists keep at most this many entries for records in Trash.
+const HIDDEN_CAP: usize = 40;
 
 fn key(which: &str) -> Result<&'static str> {
     match which {
@@ -30,15 +35,26 @@ fn same(a: &Value, b: &Value) -> bool {
     a["kind"] == b["kind"] && a["id"] == b["id"]
 }
 
-/// True when the entry names a record that exists and isn't in Trash.
-fn alive(db: &Connection, entry: &Value) -> Result<bool> {
-    let (Some(kind), Some(id)) = (entry["kind"].as_str(), entry["id"].as_str()) else { return Ok(false) };
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Live,
+    /// In Trash, so the entry is kept but not shown.
+    Hidden,
+    /// Gone for good, or not a record a list may hold.
+    Gone,
+}
+
+fn state(db: &Connection, entry: &Value) -> Result<State> {
+    let (Some(kind), Some(id)) = (entry["kind"].as_str(), entry["id"].as_str()) else {
+        return Ok(State::Gone);
+    };
     if !KINDS.contains(&kind) {
-        return Ok(false);
+        return Ok(State::Gone);
     }
-    match super::live(db, kind, id) {
-        Ok(_) => Ok(true),
-        Err(AppError::NotFound) => Ok(false),
+    match super::image(db, kind, id) {
+        Ok(row) if row["deleted_at"].is_null() => Ok(State::Live),
+        Ok(_) => Ok(State::Hidden),
+        Err(AppError::NotFound) => Ok(State::Gone),
         Err(error) => Err(error),
     }
 }
@@ -67,40 +83,52 @@ fn store(db: &Connection, key: &str, list: &[Value]) -> Result<()> {
     Ok(())
 }
 
-fn live_only(db: &Connection, list: Vec<Value>) -> Result<Vec<Value>> {
-    let mut out = Vec::with_capacity(list.len());
+/// Splits a list into what the page sees and what stays stored. Both keep the list's order. Gone
+/// records drop out of both, and records in Trash stay stored without showing.
+fn sort_out(db: &Connection, list: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>)> {
+    let (mut shown, mut kept, mut hidden) = (Vec::with_capacity(list.len()), vec![], 0);
     for entry in list {
-        if out.len() < CAP && alive(db, &entry)? {
-            out.push(entry);
+        match state(db, &entry)? {
+            State::Live if shown.len() < CAP => shown.push(entry.clone()),
+            State::Hidden if hidden < HIDDEN_CAP => hidden += 1,
+            _ => continue,
         }
+        kept.push(entry);
     }
-    Ok(out)
+    Ok((shown, kept))
 }
 
-/// The stored list without records that are gone or in Trash. Stores what is left if that differs.
+/// The stored list without records that are gone or in Trash. Drops the gone ones from storage.
 pub fn load(db: &mut Connection, which: &str) -> Result<Vec<Value>> {
     let key = key(which)?;
     let tx = db.transaction()?;
     let before = stored(&tx, key)?;
-    let list = live_only(&tx, before.clone())?;
-    if list != before {
-        store(&tx, key, &list)?;
+    let (list, kept) = sort_out(&tx, before.clone())?;
+    if kept != before {
+        store(&tx, key, &kept)?;
     }
     tx.commit()?;
     Ok(list)
 }
 
-/// Stores `list` and returns what was stored. `before` is the list as the page last read or wrote
-/// it. Records in `before` that are no longer stored were removed meanwhile, so they stay out, as do
-/// records that are gone or in Trash.
+/// Stores `list` and returns what the page should show. `before` is the list as the page last read
+/// or wrote it. Records in `before` that are no longer stored were removed meanwhile, so they stay
+/// out, as do records that are gone. Stored records the page never saw, such as ones in Trash or
+/// ones an Undo brought back since, stay stored near where they were.
 pub fn save(db: &mut Connection, which: &str, list: Vec<Value>, before: &[Value]) -> Result<Vec<Value>> {
     let key = key(which)?;
     let tx = db.transaction()?;
     let now = stored(&tx, key)?;
     let lost: Vec<&Value> = before.iter().filter(|v| !now.iter().any(|s| same(s, v))).collect();
-    let list: Vec<Value> = list.into_iter().filter(|v| !lost.iter().any(|l| same(l, v))).collect();
-    let list = live_only(&tx, list)?;
-    store(&tx, key, &list)?;
+    let mut list: Vec<Value> = list.into_iter().filter(|v| !lost.iter().any(|l| same(l, v))).collect();
+    for (at, entry) in now.into_iter().enumerate() {
+        let unseen = !list.iter().any(|v| same(v, &entry)) && !before.iter().any(|v| same(v, &entry));
+        if unseen && state(&tx, &entry)? != State::Gone {
+            list.insert(at.min(list.len()), entry);
+        }
+    }
+    let (list, kept) = sort_out(&tx, list)?;
+    store(&tx, key, &kept)?;
     tx.commit()?;
     Ok(list)
 }
@@ -142,8 +170,12 @@ mod tests {
         list.iter().map(|v| v["id"].as_str().unwrap()).collect()
     }
 
+    fn restore(db: &Connection, id: &str) {
+        db.execute("UPDATE customer SET deleted_at = NULL WHERE id = ?1", [id]).unwrap();
+    }
+
     #[test]
-    fn records_in_trash_or_gone_drop_out_and_live_ones_stay() {
+    fn records_in_trash_hide_and_come_back_and_gone_ones_drop_out() {
         let mut db = memory();
         let (kept, trashed) = (customer(&mut db, "Ann"), customer(&mut db, "Bea"));
         let batch = Batch::begin(&mut db, "Delete customer").unwrap();
@@ -152,9 +184,53 @@ mod tests {
         let list = vec![visit(&trashed), visit(&kept), visit("missing")];
         store(&db, KEYS[1], &list).unwrap();
         assert_eq!(ids(&load(&mut db, "recent").unwrap()), [kept.as_str()]);
-        assert_eq!(ids(&stored(&db, KEYS[1]).unwrap()), [kept.as_str()], "the stored list is cleaned too");
+        let stored_ids = |db: &Connection, key| ids(&stored(db, key).unwrap()).join(" ");
+        assert_eq!(stored_ids(&db, KEYS[1]), format!("{trashed} {kept}"), "the trashed entry stays stored");
         assert_eq!(ids(&save(&mut db, "pins", list, &[]).unwrap()), [kept.as_str()]);
-        assert_eq!(ids(&stored(&db, KEYS[0]).unwrap()), [kept.as_str()]);
+        assert_eq!(stored_ids(&db, KEYS[0]), format!("{trashed} {kept}"));
+        // The page saves what it sees, which never held the trashed entry.
+        let shown = vec![visit(&kept)];
+        assert_eq!(ids(&save(&mut db, "recent", shown.clone(), &shown).unwrap()), [kept.as_str()]);
+        assert_eq!(stored_ids(&db, KEYS[1]), format!("{trashed} {kept}"), "it keeps its place");
+        restore(&db, &trashed);
+        assert_eq!(ids(&load(&mut db, "recent").unwrap()), [trashed.as_str(), kept.as_str()]);
+        assert_eq!(ids(&load(&mut db, "pins").unwrap()), [trashed.as_str(), kept.as_str()]);
+    }
+
+    #[test]
+    fn a_save_from_before_an_undo_keeps_the_record_it_brought_back() {
+        let mut db = memory();
+        let (kept, trashed) = (customer(&mut db, "Ann"), customer(&mut db, "Bea"));
+        store(&db, KEYS[0], &[visit(&trashed), visit(&kept)]).unwrap();
+        let batch = Batch::begin(&mut db, "Delete customer").unwrap();
+        batch.trash("customer", &trashed).unwrap();
+        batch.commit(None).unwrap();
+        let shown = load(&mut db, "pins").unwrap();
+        assert_eq!(ids(&shown), [kept.as_str()]);
+        // Undo restores it before the page has read the list again.
+        restore(&db, &trashed);
+        assert_eq!(
+            ids(&save(&mut db, "pins", shown.clone(), &shown).unwrap()),
+            [trashed.as_str(), kept.as_str()]
+        );
+        // A record the page saw and took out stays out.
+        let both = load(&mut db, "pins").unwrap();
+        assert_eq!(ids(&save(&mut db, "pins", vec![visit(&kept)], &both).unwrap()), [kept.as_str()]);
+    }
+
+    #[test]
+    fn hidden_entries_do_not_count_toward_the_shown_cap() {
+        let mut db = memory();
+        let trashed = customer(&mut db, "Bea");
+        let batch = Batch::begin(&mut db, "Delete customer").unwrap();
+        batch.trash("customer", &trashed).unwrap();
+        batch.commit(None).unwrap();
+        let live: Vec<String> = (0..CAP + 1).map(|n| customer(&mut db, &format!("C{n}"))).collect();
+        let mut list = vec![visit(&trashed)];
+        list.extend(live.iter().map(|id| visit(id)));
+        let shown = save(&mut db, "recent", list, &[]).unwrap();
+        assert_eq!(ids(&shown), live[..CAP].iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(stored(&db, KEYS[1]).unwrap().len(), CAP + 1);
     }
 
     #[test]
