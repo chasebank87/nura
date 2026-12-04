@@ -8,7 +8,7 @@
   import { customers, fieldNames, matchText, type CsvPreview } from "$lib/customers/api";
 
   const uid = $props.id();
-  const fields = ["name", "email", "phone", "address", "zip", "birth_date", "join_date", "status", "current_coverage", "notes"];
+  const fields = ["first_name", "last_name", "name", "email", "phone", "address", "zip", "birth_date", "join_date", "status", "current_coverage", "notes"];
   let name = $state("");
   let text = $state("");
   let preview = $state<CsvPreview>();
@@ -61,6 +61,8 @@
     const next = { ...preview.mapping };
     if (column === "") delete next[field];
     else next[field] = Number(column);
+    // A whole name and its parts can't both come from the file.
+    if (column !== "") for (const other of field === "name" ? ["first_name", "last_name"] : field.endsWith("_name") ? ["name"] : []) delete next[other];
     void look(next);
   }
 
@@ -93,12 +95,13 @@
     <section class="card grid gap-3">
       <h2>Match columns</h2>
       {#each fields as field (field)}
-        <div class="two items-center"><label for="{uid}-{field}">{fieldNames[field]}{field === "name" ? " (required)" : ""}</label>
+        <div class="two items-center"><label for="{uid}-{field}">{field === "name" ? "Whole name" : fieldNames[field]}</label>
           <select id="{uid}-{field}" class="select" value={preview.mapping[field] === undefined ? "" : String(preview.mapping[field])} disabled={busy} onchange={(e) => map(field, e.currentTarget.value)}>
             <option value="">Not in this file</option>
             {#each preview.headers as header, i (i)}<option value={String(i)}>{header || `Column ${i + 1}`}{preview.sample[i] ? `, such as ${preview.sample[i].slice(0, 30)}` : ""}</option>{/each}
           </select></div>
       {/each}
+      <p class="text-muted-foreground text-sm">Each row needs a first or last name, or a whole name. A whole name such as "Abbott, Winifred" or "Winifred Abbott" is split into first and last.</p>
       <p class="text-muted-foreground text-sm">Dates can be 1958-04-12 or 4/12/1958. Status can be lead, prospect, client or inactive.</p>
     </section>
     <section class="card grid gap-4" aria-live="polite">

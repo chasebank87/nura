@@ -20,7 +20,8 @@
   const places = new Loaded(counties);
   const county = (c: Listed) => countyName(places.data, c.county_fips);
   const columns: Column<Listed>[] = [
-    { key: "name", label: "Name", value: (c) => c.name },
+    // In order of last name, as a book of customers is kept.
+    { key: "name", label: "Name", value: (c) => c.name, sortBy: (c) => `${c.last_name ?? c.first_name ?? ""}\u0000${c.first_name ?? ""}` },
     { key: "status", label: "Status", value: (c) => statusName(c.status) },
     { key: "consent", label: "Consent", value: (c) => consent(c).text },
     { key: "county", label: "County", value: county },

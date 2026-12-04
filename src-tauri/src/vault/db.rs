@@ -38,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     crate::scan::MIGRATION,
     crate::records::allowance::MIGRATION,
     crate::scan::LINES,
+    crate::records::customers::NAME_PARTS,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
@@ -409,6 +410,30 @@ mod tests {
         let recovered = open(&copy, &key).unwrap();
         let value: String = recovered.query_row("SELECT value FROM setting", [], |r| r.get(0)).unwrap();
         assert_eq!(value, "new");
+    }
+
+    #[test]
+    fn names_saved_before_there_were_parts_are_split() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let at = MIGRATIONS.iter().position(|m| *m == crate::records::customers::NAME_PARTS).unwrap();
+        migrate(&mut db, &MIGRATIONS[..at]).unwrap();
+        for (id, name) in [("a", "Winifred Abbott"), ("b", " Mary Ann  Abbott "), ("c", "Cher")] {
+            db.execute(
+                "INSERT INTO customer (id, name, version, created_at, updated_at) VALUES (?1, ?2, 1, 0, 0)",
+                [id, name],
+            )
+            .unwrap();
+        }
+        migrate(&mut db, MIGRATIONS).unwrap();
+        let parts = |id: &str| -> (Option<String>, Option<String>) {
+            db.query_row("SELECT first_name, last_name FROM customer WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+        };
+        assert_eq!(parts("a"), (Some("Winifred".into()), Some("Abbott".into())));
+        assert_eq!(parts("b"), (Some("Mary Ann".into()), Some("Abbott".into())));
+        assert_eq!(parts("c"), (Some("Cher".into()), None));
     }
 
     #[test]

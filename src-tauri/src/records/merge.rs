@@ -289,6 +289,12 @@ pub fn merge(
             _ => return invalid("permission", Reason::Required),
         }
     }
+    // The other's name comes with how it splits.
+    if patch.contains_key("name") {
+        for part in ["first_name", "last_name"] {
+            patch.insert(part.into(), b[part].clone());
+        }
+    }
     // A merge never removes Do Not Contact.
     if b["do_not_contact"] != 0 {
         patch.insert("do_not_contact".into(), 1.into());
@@ -445,6 +451,18 @@ mod tests {
 
     fn picks(list: &[(&str, &str)]) -> HashMap<String, String> {
         list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn the_other_name_comes_with_its_parts() {
+        let mut db = memory();
+        let a = add(&mut db, row! { "first_name" => "Mary", "last_name" => "Van Der Berg" });
+        let b = add(&mut db, row! { "first_name" => "Mary Ann", "last_name" => "Van Der Berg" });
+        let v = versions(&db, &a, &b);
+        merge(&mut db, &a, &b, &picks(&[("name", "other")]), &v, None).unwrap();
+        let kept = live(&db, "customer", &a).unwrap();
+        let got = ["first_name", "last_name", "name"].map(|f| kept[f].clone());
+        assert_eq!(got, ["Mary Ann", "Van Der Berg", "Mary Ann Van Der Berg"].map(Value::from));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Column<T> = { key: string; label: string; value: (row: T) => string | number | null; numeric?: boolean; /** False for a column of buttons. */ sortable?: boolean };
+  export type Column<T> = { key: string; label: string; value: (row: T) => string | number | null; numeric?: boolean; /** False for a column of buttons. */ sortable?: boolean; /** What sorts the column, when it isn't what it shows. */ sortBy?: (row: T) => string | number | null };
   /** `key` tells apart filters that the user named. Without one the label does. */
   export type Filter<T> = { label: string; match: (row: T) => boolean; key?: string };
 </script>
@@ -97,7 +97,8 @@
     const match = choice.match;
     const list = rows.filter((r) => match(r) && (!needle || find(r).toLowerCase().includes(needle)));
     return list.sort((a, b) => {
-      const [x, y] = [column.value(a), column.value(b)];
+      const key = column.sortBy ?? column.value;
+      const [x, y] = [key(a), key(b)];
       // Empty values go last either way.
       if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
       const n = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });

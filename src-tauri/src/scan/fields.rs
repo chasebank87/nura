@@ -103,6 +103,9 @@ pub struct Read {
     /// Other readings of the same place, to choose from.
     pub others: Vec<String>,
     pub spots: Vec<Spot>,
+    /// How many words of the name are the first name, when the page shows where it ends.
+    #[serde(skip)]
+    pub first_words: Option<usize>,
 }
 
 impl Read {
@@ -517,6 +520,7 @@ pub fn read(
             reordered: false,
             others: vec![],
             spots: from.iter().flat_map(|c| c.spots.clone()).collect(),
+            first_words: None,
         };
         let nothing = *field != "name" && *field != "notes" && sheet::placeholder(&text);
         if hidden {
@@ -526,6 +530,12 @@ pub fn read(
         } else if !text.is_empty() && !nothing {
             let order = (*field == "name").then(|| spoken(&text)).flatten();
             read.reordered = order.is_some();
+            let words = |s: &str| s.split_whitespace().count();
+            read.first_words = match (&order, from.as_slice()) {
+                (Some(_), _) => text.split_once(',').map(|(_, first)| words(first)),
+                (None, [first, _]) if parts == NAME_PARTS => Some(words(&first.text)),
+                _ => None,
+            };
             let (value, marks) = check(field, order.as_deref().unwrap_or(&text));
             read.value = value;
             read.marks = marks;
@@ -560,6 +570,7 @@ pub fn read(
         if let Some(edit) = edit {
             read.value = (!edit.is_empty()).then(|| edit.clone());
             read.reordered = false;
+            read.first_words = None;
         }
         if *field == "name" && read.value.is_none() {
             // Nothing but a name settles this.
@@ -763,6 +774,7 @@ pub fn policy(
             reordered: false,
             others,
             spots: from.iter().flat_map(|c| c.spots.clone()).collect(),
+            first_words: None,
         });
     }
     consistent(&mut out);
@@ -878,9 +890,19 @@ pub fn together(
 }
 
 /// The customer that a record would make.
+/// The name goes in two parts when the page shows where the first name ends. Otherwise saving splits it.
 pub fn row(reads: &[Read]) -> Row {
     let filled = |r: &Read| r.value.clone().map(|v| (r.field.to_owned(), Value::from(v)));
-    reads.iter().filter_map(filled).collect()
+    let mut row: Row = reads.iter().filter_map(filled).collect();
+    let name = reads.iter().find(|r| r.field == "name");
+    if let Some((value, n)) = name.and_then(|r| Some((r.value.as_deref()?, r.first_words?))) {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        if n > 0 && n < words.len() {
+            row.insert("first_name".into(), words[..n].join(" ").into());
+            row.insert("last_name".into(), words[n..].join(" ").into());
+        }
+    }
+    row
 }
 
 /// The name of the pretend field that settles doubts about the record itself.
@@ -916,6 +938,31 @@ mod tests {
         let cells = [cell("Ann Lee", 1.0), cell(text, 1.0)];
         let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
         all.into_iter().find(|r| r.field == field).unwrap()
+    }
+
+    /// Invented people. The page shows where the first name ends, and an edit leaves it to the saving rules.
+    #[test]
+    fn a_printed_order_or_separate_columns_keep_the_parts_of_a_name() {
+        let parts = |reads: &[Read]| {
+            let row = row(reads);
+            [row.get("first_name"), row.get("last_name")]
+                .map(|v| v.and_then(Value::as_str).map(str::to_owned))
+        };
+        let mapping = vec![Some("name".to_owned())];
+        let all = read(&mapping, &[cell("VAN DER BERG, MARY ANN", 1.0)], &Edits::new(), &BTreeSet::new());
+        assert_eq!(all[0].value.as_deref(), Some("MARY ANN VAN DER BERG"));
+        assert_eq!(parts(&all), [Some("MARY ANN".into()), Some("VAN DER BERG".into())]);
+
+        let mapping = vec![Some("first_name".to_owned()), Some("last_name".to_owned())];
+        let cells = [cell("Mary Ann", 1.0), cell("Van Der Berg", 1.0)];
+        let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
+        assert_eq!(parts(&all), [Some("Mary Ann".into()), Some("Van Der Berg".into())]);
+
+        let mut edits = Edits::new();
+        edits.insert("name".into(), "Mary Berg".into());
+        let all = read(&mapping, &cells, &edits, &BTreeSet::new());
+        assert_eq!(parts(&all), [None, None]);
+        assert_eq!(row(&all)["name"], "Mary Berg");
     }
 
     /// Invented people. Both looks can agree on an l where an i is printed, so the name and the email are compared.
@@ -1076,7 +1123,7 @@ mod tests {
         let row = row(&all);
         assert_eq!(
             serde_json::to_string(&row).unwrap(),
-            r#"{"address":"12 Elm St, Mason, OH","name":"Ann Lee","zip":"45040"}"#
+            r#"{"address":"12 Elm St, Mason, OH","first_name":"Ann","last_name":"Lee","name":"Ann Lee","zip":"45040"}"#
         );
         let mut half = cells.clone();
         half[1] = Cell::default();

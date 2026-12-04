@@ -16,6 +16,9 @@ use crate::{
 
 const STATUSES: &[&str] = &["lead", "prospect", "client", "inactive"];
 const EDITABLE: &[&str] = &[
+    "first_name",
+    "last_name",
+    // A whole name is split into the two. Imports and older callers send one.
     "name",
     "email",
     "phone",
@@ -31,7 +34,9 @@ const EDITABLE: &[&str] = &[
 
 fn validate(patch: &mut Row) -> Result<()> {
     only(patch, EDITABLE)?;
-    text(patch, "name", 200, true)?;
+    text(patch, "name", 200, false)?;
+    text(patch, "first_name", 100, false)?;
+    text(patch, "last_name", 100, false)?;
     text(patch, "email", 254, false)?;
     text(patch, "phone", 50, false)?;
     text(patch, "address", 500, false)?;
@@ -134,10 +139,92 @@ pub fn create(batch: &Batch, patch: Row) -> Result<String> {
 
 /// Fills the required values of a new customer and validates the rest.
 pub fn check_new(patch: &mut Row) -> Result<()> {
-    patch.entry("name").or_insert(Value::Null);
     patch.entry("status").or_insert("lead".into());
-    validate(patch)
+    validate(patch)?;
+    if NAMES.iter().all(|f| patch.get(*f).is_none_or(Value::is_null)) {
+        // The form sends the parts. An import or a scan has a whole name.
+        let parts = patch.contains_key("first_name") || patch.contains_key("last_name");
+        return invalid(if parts { "first_name" } else { "name" }, Reason::Required);
+    }
+    Ok(())
 }
+
+/// The columns that hold a customer's name. `name` is always the other two joined.
+pub const NAMES: [&str; 3] = ["first_name", "last_name", "name"];
+
+/// Endings that belong with the last name.
+const SUFFIXES: &[&str] = &["jr", "sr", "ii", "iii", "iv", "v", "md", "phd", "esq", "dds", "cpa"];
+
+/// The first and last name in a whole name. "Last, First" is read in that order. Otherwise the last word is
+/// the last name, with a suffix such as "Jr." kept on it. One word is a first name.
+pub fn split(whole: &str) -> (Option<String>, Option<String>) {
+    let some = |s: &str| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!s.is_empty()).then_some(s)
+    };
+    let suffix = |w: &str| SUFFIXES.contains(&w.trim_matches(['.', ',']).to_lowercase().as_str());
+    if let Some((last, first)) = whole.split_once(',')
+        && !first.contains(',')
+        && some(first).is_some_and(|f| !f.split_whitespace().all(suffix))
+        && some(last).is_some()
+    {
+        return (some(first), some(last));
+    }
+    let words: Vec<&str> = whole.split([' ', '\t', '\n', ',']).filter(|w| !w.is_empty()).collect();
+    let mut at = words.len().saturating_sub(1);
+    while at > 1 && suffix(words[at]) {
+        at -= 1;
+    }
+    match words.len() {
+        0 => (None, None),
+        1 => (some(words[0]), None),
+        _ => (some(&words[..at].join(" ")), some(&words[at..].join(" "))),
+    }
+}
+
+/// The whole name from its parts.
+pub fn join(first: Option<&str>, last: Option<&str>) -> String {
+    [first, last].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Keeps the three name columns of a customer row in step. The parts win when a change has them. A change with
+/// only a whole name is split. `before` is the row as it is now, for a change to one part.
+pub fn settle_names(patch: &mut Row, before: Option<&Row>) -> Result<()> {
+    let part = |patch: &Row, field: &str| match patch.get(field) {
+        Some(value) => value.as_str().map(str::to_owned),
+        None => before.and_then(|b| b[field].as_str().map(str::to_owned)),
+    };
+    if patch.contains_key("first_name") || patch.contains_key("last_name") {
+        let (first, last) = (part(patch, "first_name"), part(patch, "last_name"));
+        let whole = join(first.as_deref(), last.as_deref());
+        if whole.is_empty() {
+            return invalid("first_name", Reason::Required);
+        }
+        patch.insert("name".into(), whole.into());
+    } else if let Some(whole) = patch.get("name") {
+        let Some(whole) = whole.as_str().filter(|w| !w.trim().is_empty()) else {
+            return invalid("name", Reason::Required);
+        };
+        let (first, last) = split(whole);
+        patch.insert("name".into(), join(first.as_deref(), last.as_deref()).into());
+        patch.insert("first_name".into(), first.into());
+        patch.insert("last_name".into(), last.into());
+    }
+    Ok(())
+}
+
+/// Splits the names of customers saved before there were parts. Undo images go when the vault opens, so only
+/// the rows need it. The last word is the last name here; the user can fix a name with a suffix.
+pub const NAME_PARTS: &str = "
+ALTER TABLE customer ADD COLUMN first_name TEXT;
+ALTER TABLE customer ADD COLUMN last_name TEXT;
+UPDATE customer SET
+    first_name = CASE WHEN instr(trim(name), ' ') = 0 THEN trim(name)
+        ELSE rtrim(rtrim(trim(name), replace(trim(name), ' ', '')), ' ') END,
+    last_name = CASE WHEN instr(trim(name), ' ') = 0 THEN NULL
+        ELSE substr(trim(name), length(rtrim(trim(name), replace(trim(name), ' ', ''))) + 1) END;
+CREATE INDEX customer_last_name ON customer (last_name COLLATE NOCASE, first_name COLLATE NOCASE) WHERE deleted_at IS NULL;
+";
 
 pub fn save_all(
     db: &mut Connection,
@@ -170,6 +257,7 @@ pub fn save_in(
         validate(&mut patch)?;
         let mut review = before["review"].clone();
         for field in patch.keys() {
+            let field = if NAMES.contains(&field.as_str()) { "name" } else { field };
             review = unflag(&review, field).into();
         }
         if flags(&review) != flags(&before["review"]) {
@@ -364,7 +452,7 @@ pub fn get(db: &Connection, id: &str) -> Result<Customer> {
 const NEXT_FOLLOW_UP: &str = "SELECT min(due_date) AS due_date FROM task
     WHERE customer_id = ?1 AND is_follow_up = 1 AND state = 'open' AND deleted_at IS NULL";
 
-const LIST: &str = "SELECT c.id, c.name, c.email, c.phone, c.zip, c.county_fips, c.birth_date, c.status,
+const LIST: &str = "SELECT c.id, c.name, c.first_name, c.last_name, c.email, c.phone, c.zip, c.county_fips, c.birth_date, c.status,
         c.status_pinned, c.do_not_contact, c.permission, c.permission_refused, c.permission_channels, c.review, c.join_date, c.version,
         (SELECT min(t.due_date) FROM task t WHERE t.customer_id = c.id AND t.is_follow_up = 1
             AND t.state = 'open' AND t.deleted_at IS NULL) AS next_follow_up,
@@ -372,7 +460,8 @@ const LIST: &str = "SELECT c.id, c.name, c.email, c.phone, c.zip, c.county_fips,
             AND p.effective_date <= ?1 AND (p.end_date >= ?1 OR (p.end_date IS NULL AND p.status = 'active'))) AS in_force,
         (SELECT json_group_array(i.plan_type_id) FROM customer_interest i
             WHERE i.customer_id = c.id AND i.deleted_at IS NULL) AS interests
-    FROM customer c WHERE c.deleted_at IS NULL ORDER BY c.name COLLATE NOCASE";
+    FROM customer c WHERE c.deleted_at IS NULL
+    ORDER BY coalesce(c.last_name, c.first_name) COLLATE NOCASE, c.first_name COLLATE NOCASE, c.id";
 
 /// What deleting a customer would do.
 pub fn preview(db: &Connection, id: &str) -> Result<Value> {
@@ -511,6 +600,98 @@ mod tests {
 
     fn add(db: &mut Connection, patch: Row) -> Result<String> {
         save(db, None, patch, None, None).map(|r| r.id.unwrap())
+    }
+
+    fn names(db: &Connection, id: &str) -> [Value; 3] {
+        let row = live(db, "customer", id).unwrap();
+        NAMES.map(|f| row[f].clone())
+    }
+
+    #[test]
+    fn a_whole_name_splits_into_first_and_last() {
+        let split = |s: &str| {
+            let (first, last) = split(s);
+            (first.unwrap_or_default(), last.unwrap_or_default())
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(split("Winifred Abbott"), pair("Winifred", "Abbott"));
+        assert_eq!(split("  Mary Ann   Abbott "), pair("Mary Ann", "Abbott"));
+        assert_eq!(split("Abbott, Mary Ann"), pair("Mary Ann", "Abbott"));
+        assert_eq!(split("VAN DER BERG, PHILIPPA"), pair("PHILIPPA", "VAN DER BERG"));
+        assert_eq!(split("Philippa Abbott Jr."), pair("Philippa", "Abbott Jr."));
+        assert_eq!(split("Philippa Abbott III"), pair("Philippa", "Abbott III"));
+        assert_eq!(split("Abbott, Jr."), pair("Abbott", "Jr."));
+        assert_eq!(split("Cher"), pair("Cher", ""));
+        assert_eq!(split("   "), pair("", ""));
+    }
+
+    #[test]
+    fn the_whole_name_follows_its_parts() {
+        let mut db = memory();
+        let id = add(&mut db, row! { "first_name" => " Mary Ann ", "last_name" => "Abbott" }).unwrap();
+        assert_eq!(names(&db, &id), ["Mary Ann", "Abbott", "Mary Ann Abbott"].map(Value::from));
+        save(&mut db, Some(id.clone()), row! { "last_name" => "Quill" }, None, None).unwrap();
+        assert_eq!(names(&db, &id), ["Mary Ann", "Quill", "Mary Ann Quill"].map(Value::from));
+        save(&mut db, Some(id.clone()), row! { "last_name" => "" }, None, None).unwrap();
+        assert_eq!(names(&db, &id), [Value::from("Mary Ann"), Value::Null, Value::from("Mary Ann")]);
+        // A whole name from an import or an older caller is split.
+        save(&mut db, Some(id.clone()), row! { "name" => "Abbott, Winifred" }, None, None).unwrap();
+        assert_eq!(names(&db, &id), ["Winifred", "Abbott", "Winifred Abbott"].map(Value::from));
+        // Undo puts all three back together.
+        let receipt = save(&mut db, Some(id.clone()), row! { "first_name" => "Wynn" }, None, None).unwrap();
+        undo(&mut db, &receipt.batch).unwrap();
+        assert_eq!(names(&db, &id), ["Winifred", "Abbott", "Winifred Abbott"].map(Value::from));
+    }
+
+    #[test]
+    fn a_customer_needs_a_first_or_last_name() {
+        let mut db = memory();
+        let none = row! { "first_name" => " ", "last_name" => Value::Null };
+        assert_eq!(add(&mut db, none).err(), invalid::<()>("first_name", Reason::Required).err());
+        assert_eq!(
+            add(&mut db, row! { "email" => "a@b.co" }).err(),
+            invalid::<()>("name", Reason::Required).err()
+        );
+        let id = add(&mut db, row! { "last_name" => "Abbott" }).unwrap();
+        assert_eq!(names(&db, &id), [Value::Null, Value::from("Abbott"), Value::from("Abbott")]);
+        let both = row! { "first_name" => "", "last_name" => "" };
+        assert_eq!(
+            save(&mut db, Some(id.clone()), both, None, None).err(),
+            invalid::<()>("first_name", Reason::Required).err()
+        );
+        let long = row! { "first_name" => "x".repeat(101) };
+        assert_eq!(
+            save(&mut db, Some(id), long, None, None).err(),
+            invalid::<()>("first_name", Reason::TooLong).err()
+        );
+    }
+
+    #[test]
+    fn editing_a_part_answers_a_marked_name() {
+        let mut db = memory();
+        let id = add(&mut db, row! { "name" => "Winifred Abot" }).unwrap();
+        db.execute("UPDATE customer SET review = '[\"name\",\"zip\"]' WHERE id = ?1", [&id]).unwrap();
+        save(&mut db, Some(id.clone()), row! { "last_name" => "Abbott" }, None, None).unwrap();
+        assert_eq!(flags(&live(&db, "customer", &id).unwrap()["review"]), ["zip"]);
+    }
+
+    #[test]
+    fn the_list_is_in_order_of_last_name() {
+        let mut db = memory();
+        for name in [
+            row! { "first_name" => "Zed", "last_name" => "Abbott" },
+            row! { "name" => "Cher" },
+            row! { "first_name" => "Ann", "last_name" => "quill" },
+            row! { "first_name" => "Bea", "last_name" => "Quill" },
+        ] {
+            add(&mut db, name).unwrap();
+        }
+        let order: Vec<String> = rows(&db, LIST, [today().to_string()])
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().into())
+            .collect();
+        assert_eq!(order, ["Zed Abbott", "Cher", "Ann quill", "Bea Quill"]);
     }
 
     fn policy(db: &mut Connection, customer: &str, start: i64, end: Option<i64>) -> String {

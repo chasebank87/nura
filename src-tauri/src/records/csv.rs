@@ -31,6 +31,9 @@ pub const FIELDS: &[&str] = &[
     "notes",
 ];
 
+/// Columns that hold part of the name, in place of a whole name.
+const NAME_PARTS: [&str; 2] = ["first_name", "last_name"];
+
 /// Reads quoted cells, doubled quotes and line breaks inside quotes. Returns each record with its row number.
 fn parse(text: &str) -> Result<Vec<(usize, Vec<String>)>> {
     if text.len() > MAX_BYTES {
@@ -102,6 +105,8 @@ pub fn guess(headers: &[String]) -> HashMap<String, usize> {
         ("status", &["status", "policystatus", "customerstatus"]),
         ("current_coverage", &["currentcoverage", "coverage", "currentplan"]),
         ("notes", &["notes", "note", "comments"]),
+        ("first_name", &["firstname", "first", "fname", "givenname"]),
+        ("last_name", &["lastname", "last", "surname", "lname", "familyname"]),
     ];
     let mut out = HashMap::new();
     let mut used = HashSet::new();
@@ -113,6 +118,10 @@ pub fn guess(headers: &[String]) -> HashMap<String, usize> {
         if let Some(at) = found.filter(|at| used.insert(*at)) {
             out.insert((*field).to_owned(), at);
         }
+    }
+    // Separate parts say more than a whole name.
+    if NAME_PARTS.iter().any(|p| out.contains_key(*p)) {
+        out.remove("name");
     }
     out
 }
@@ -167,7 +176,11 @@ fn plan(
     let records = parse(text)?;
     let headers = records[0].1.clone();
     let mapping = mapping.unwrap_or_else(|| guess(&headers));
-    if mapping.iter().any(|(field, at)| !FIELDS.contains(&field.as_str()) || *at >= headers.len()) {
+    let known = |f: &str| FIELDS.contains(&f) || NAME_PARTS.contains(&f);
+    if mapping.iter().any(|(field, at)| !known(field) || *at >= headers.len()) {
+        return invalid("mapping", Reason::NotAllowed);
+    }
+    if mapping.contains_key("name") && NAME_PARTS.iter().any(|p| mapping.contains_key(*p)) {
         return invalid("mapping", Reason::NotAllowed);
     }
     let mut preview = Preview {
@@ -194,7 +207,7 @@ fn plan(
                 row.insert(field.clone(), value.into());
             }
         }
-        match customers::check_new(&mut row) {
+        match customers::check_new(&mut row).and_then(|()| customers::settle_names(&mut row, None)) {
             Ok(()) => {}
             Err(AppError::Invalid { field, reason }) => {
                 preview.skipped.push(Skipped { row: *number, field, reason });
@@ -297,6 +310,32 @@ mod tests {
         );
         assert_eq!(rows[0].1["birth_date"], "1958-04-12");
         assert_eq!(count(&db), 1, "a preview writes nothing");
+    }
+
+    #[test]
+    fn first_and_last_name_columns_take_the_place_of_a_whole_name() {
+        let mut db = memory();
+        let text = "Name,First Name,Surname\nX,Mary Ann,Van Der Berg\nY,,Abbott";
+        let headers = parse(text).unwrap()[0].1.clone();
+        let mapping = guess(&headers);
+        assert_eq!(mapping.get("name"), None);
+        assert_eq!((mapping["first_name"], mapping["last_name"]), (1, 2));
+        let mut both = mapping.clone();
+        both.insert("name".into(), 0);
+        assert!(plan(&db, text, Some(both)).is_err(), "a whole name and its parts can't both be mapped");
+        import(&mut db, text, mapping, &[]).unwrap();
+        let people =
+            crate::records::rows(&db, "SELECT first_name, last_name, name FROM customer ORDER BY name", [])
+                .unwrap();
+        let got: Vec<[Value; 3]> =
+            people.iter().map(|r| ["first_name", "last_name", "name"].map(|f| r[f].clone())).collect();
+        assert_eq!(
+            got,
+            [
+                [Value::Null, Value::from("Abbott"), Value::from("Abbott")],
+                ["Mary Ann", "Van Der Berg", "Mary Ann Van Der Berg"].map(Value::from),
+            ]
+        );
     }
 
     #[test]

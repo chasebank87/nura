@@ -93,6 +93,9 @@ impl<'a> Batch<'a> {
             Some(id) => id.to_owned(),
             None => uuid::Uuid::new_v4().to_string(),
         };
+        if table == "customer" {
+            customers::settle_names(&mut row, None)?;
+        }
         row.insert("id".into(), id.clone().into());
         row.insert("version".into(), 1.into());
         row.insert("created_at".into(), self.now.into());
@@ -111,6 +114,10 @@ impl<'a> Batch<'a> {
         }
         if expected.is_some_and(|v| before["version"] != v) {
             return Err(AppError::Conflict);
+        }
+        let mut patch = std::borrow::Cow::Borrowed(patch);
+        if table == "customer" && customers::NAMES.iter().any(|f| patch.contains_key(*f)) {
+            customers::settle_names(patch.to_mut(), Some(&before))?;
         }
         let mut changed: Row = patch
             .iter()

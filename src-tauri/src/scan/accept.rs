@@ -186,7 +186,11 @@ pub fn accept(db: &mut Connection, store: &Store, choice: &Choice, kept: &[Kept]
         let mut row = record.row();
         let (customer, done) = if record.action.as_deref() == Some("update") {
             let target = record.target.clone().ok_or(crate::error::AppError::NotFound)?;
-            let patch: Row = row.into_iter().filter(|(field, _)| record.fields.contains(field)).collect();
+            // The parts of the name come with it.
+            let wanted = |field: &str| {
+                record.fields.iter().any(|f| f == field || (f == "name" && field.ends_with("_name")))
+            };
+            let patch: Row = row.into_iter().filter(|(field, _)| wanted(field)).collect();
             // A policy that was already added to them in this step changed their version.
             let expected = record.target_version.filter(|_| !patch.is_empty());
             (customers::save_in(&batch, Some(target), patch, expected, None)?, "updated")

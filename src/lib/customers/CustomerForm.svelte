@@ -6,14 +6,14 @@
   import Hero from "$lib/app/Hero.svelte";
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
-  import { customers, fieldNames, list, matchText, statuses, type Customer, type Likely, type PlanType } from "./api";
+  import { customers, fieldNames, fullName, list, matchText, statuses, type Customer, type Likely, type PlanType } from "./api";
   import Checks from "./Checks.svelte";
   import ConsentFields from "./ConsentFields.svelte";
   import CountyField from "./CountyField.svelte";
 
   let { customer, planTypes }: { customer?: Customer; planTypes: PlanType[] } = $props();
 
-  const fields = ["name", "email", "phone", "address", "zip", "county_fips", "birth_date", "current_coverage", "join_date", "notes"];
+  const fields = ["first_name", "last_name", "email", "phone", "address", "zip", "county_fips", "birth_date", "current_coverage", "join_date", "notes"];
   const consentFields = ["permission", "permission_date", "permission_source", "permission_channels", "do_not_contact"];
   // svelte-ignore state_referenced_locally
   const record = customer?.record;
@@ -26,13 +26,14 @@
     ...(record ? {} : { permission: "unknown", permission_date: "", permission_source: "", permission_channels: "[]", do_not_contact: false }),
   });
   const back = record ? `/customers/${record.id}` : "/customers";
-  const flagged = list(record?.review).filter((f) => fields.includes(f)).map((f) => fieldNames[f]);
+  const flagged = list(record?.review).filter((f) => f === "name" || fields.includes(f)).map((f) => fieldNames[f]);
   const types = $derived(planTypes.filter((t) => t.active || list(form.values.interests).includes(t.id)).map((t) => [t.id, t.name] as const));
 
   let likely = $state<Likely[]>([]);
   let dismissed = $state(false);
   $effect(() => {
-    const { name, email, phone, birth_date } = form.values;
+    const { first_name, last_name, email, phone, birth_date } = form.values;
+    const name = fullName(String(first_name), String(last_name));
     const draft = Object.fromEntries(Object.entries({ name, email, phone, birth_date }).map(([k, v]) => [k, String(v) || null]));
     const timer = setTimeout(async () => (likely = await customers.duplicates(record?.id ?? null, draft).catch(() => [])), 400);
     return () => clearTimeout(timer);
@@ -55,7 +56,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={record ? `Edit ${record.name}` : "New customer"} detail={record ? "" : "Only a name is required."}>
+  <Hero title={record ? `Edit ${record.name}` : "New customer"} detail={record ? "" : "Only a first or last name is required."}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save customer"}</Button>
@@ -65,7 +66,7 @@
   {#if flagged.length}<p class="note" role="status">Please check: {flagged.join(", ")}. A value you don't change stays as it is and stays on your review list.</p>{/if}
   <div class="split">
     <section class="card grid gap-4">
-      <Field {form} name="name" label="Name" required />
+      <div class="two"><Field {form} name="first_name" label="First name" /><Field {form} name="last_name" label="Last name" /></div>
       <div class="two"><Field {form} name="email" label="Email" type="email" /><Field {form} name="phone" label="Phone" type="tel" /></div>
       <div class="two"><Field {form} name="birth_date" label="Birth date" type="date" /><Field {form} name="join_date" label="Join date" type="date" /></div>
       <div class="two"><Field {form} name="address" label="Address" /><Field {form} name="zip" label="ZIP" hint="Five digits, or nine with a dash." /></div>

@@ -88,6 +88,8 @@ impl List {
         match self {
             Self::Customers => &[
                 ("name", "Name", "t.name", As::Text),
+                ("first_name", "First name", "t.first_name", As::Text),
+                ("last_name", "Last name", "t.last_name", As::Text),
                 ("status", "Status", "t.status", As::Word),
                 ("email", "Email", "t.email", As::Text),
                 ("phone", "Phone", "t.phone", As::Text),
@@ -530,7 +532,7 @@ mod tests {
     fn formulas_are_stored_as_text() {
         let mut db = memory();
         for start in ["=", "+", "-", "@", "\t", "\r"] {
-            let id = put(&mut db, "customer", row! { "name" => format!("{start}1\"2,3\nx") });
+            let id = put(&mut db, "customer", row! { "first_name" => format!("{start}1\"2,3\nx") });
             let file = text(&db, &wanted(List::Customers, &[&id], &["name"]));
             assert_eq!(file, format!("\u{feff}\"Name\"\r\n\"'{start}1\"\"2,3\nx\"\r\n"));
         }
@@ -559,7 +561,7 @@ mod tests {
         );
         let document = put(&mut db, "document", row! { "name" => "D" });
         for (list, id, expected) in [
-            (List::Customers, &ann, "\"Ann\",\"Lead\""),
+            (List::Customers, &ann, "\"Ann\",\"Ann\",\"\",\"Lead\""),
             (List::Policies, &sold, "\"Active\",\"Yes\",\"\",\"2020-01-01\",\"\",\"$10.00\",\"$1.00\""),
             (List::Plans, &plan, "\"H1234-001\",\"$0.00\",\"\""),
             (List::Activities, &activity, "\"2026-01-01\",\"\",\"Call\",\"Ann\""),
