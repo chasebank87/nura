@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Apple wants numbers here. Keep it equal to the version without its pre-release part. -->
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
   <key>NSCameraUsageDescription</key>
   <string>Nura uses the camera only while you scan printouts. Pictures of the pages stay encrypted on this Mac.</string>
 </dict>

@@ -71,3 +71,5 @@ git commit -am "nura $version" && git push
 ```
 
 Users install with `brew install --cask chasebank87/nura/nura`.
+
+When you change the version, also set `CFBundleShortVersionString` in `src-tauri/Info.plist` to the same version without its pre-release part, such as `0.1.0` for `0.1.0-beta.1`, and raise `bundle.macOS.bundleVersion` in `tauri.conf.json` by one. A test checks the first.

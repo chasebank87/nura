@@ -259,3 +259,10 @@ test("a person's open questions come in order and lead to the next one", () => {
   expect(firm(value("end_date", ["missing"]))).toBe(true);
   expect(firm(value("email", ["cut_off"]))).toBe(false);
 });
+
+test("the version macOS shows is the release version without its pre-release part", () => {
+  const version: string = JSON.parse(read("src-tauri/tauri.conf.json")).version;
+  const shown = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(read("src-tauri/Info.plist"))?.[1];
+  expect(shown).toBe(version.split("-")[0]);
+  expect(shown).toMatch(/^\d+\.\d+\.\d+$/);
+});
