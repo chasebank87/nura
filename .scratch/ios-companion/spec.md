@@ -294,21 +294,25 @@ Phone layouts for specific pages: plan compare (one plan per screen with scroll-
 - Hardware scanner support on iOS.
 - macOS 13 support once sync ships (pending open question 2).
 
-## Open questions for the owner
+## Owner decisions on the open questions
 
-1. Turn on the opt-in recovery record (Apple could guess the passphrase offline), or require a backup file when every device is lost?
-2. Is dropping macOS 13 acceptable?
-3. A child added on another device to a trashed parent goes to Trash with a notice. Accept that, or restore the parent?
-4. JSON list fields as whole-value last-writer-wins in v1: accept that two offline additions can keep only one?
-5. Should pins and saved views sync? Should `idle_minutes` and the CMS download on/off setting sync?
-6. Lock on iOS as soon as the app goes to the background, or allow a 1 or 5 minute grace period?
-7. Reminders: does every device show every reminder, or does each reminder choose its devices? Is it acceptable that the iPhone only updates its notices after its next unlock?
-8. CMS data on the phone: full, some states, or on demand? Should hand-imported datasets sync as a blob?
-9. Documents on the iPhone: on demand only, or a "Keep offline" setting per folder?
-10. Scan review on the iPhone: phone layouts for Mark, Match and People, or "Finish on iPad or Mac"?
-11. Backups on iOS: keep them, or make the Mac the only backup device once sync is on?
-12. What is the oldest iPhone to support? That sets the memory budget for Argon2, OCR and CMS.
-13. Should "Reset encryption keys" be a button users can press, or only available through support?
+The owner accepted these on 2026-12-04.
+
+1. **Recovery.** The iCloud recovery record stays off. If every device is lost, a backup file is required.
+2. **macOS 13.** Support for macOS 13 is dropped. The minimum is macOS 14, which CKSyncEngine needs.
+3. **Child added to a trashed parent.** The child goes to Trash with a notice. The parent isn't restored.
+4. **JSON list fields.** v1 uses whole-value last-writer-wins. Two offline additions can keep only one.
+5. **What syncs.** Pins and saved views sync. `idle_minutes` and the CMS download setting stay per device.
+6. **iOS lock.** A 1-minute grace period after the app goes to the background, adjustable in settings.
+7. **Reminders.** Every device shows every reminder. The iPhone updates its notices after its next unlock.
+8. **CMS data on the phone.** Downloaded on demand for the states where the agent's customers live.
+9. **Documents on the iPhone.** Downloaded on demand. A per-folder "Keep offline" option comes later.
+10. **Scan review on the iPhone.** v1 shows "Finish on iPad or Mac". The iPad gets the full review.
+11. **Backups.** Once sync is on, the Mac is the backup device.
+12. **Oldest iPhone.** iPhone 12 (4 GB of RAM), on iOS 17 or later.
+13. **Reset encryption keys.** A button the user can press, behind the passphrase and a clear warning.
+
+Items 10 and 11 are the only places v1 falls short of full parity.
 
 ## Uncertain until a spike
 
