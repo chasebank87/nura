@@ -63,7 +63,7 @@ const kinds: Record<string, [string, string]> = {
   customer: ["customer", "customers"], policy: ["policy", "policies"], plan: ["plan", "plans"], event: ["event", "events"],
   document: ["document", "documents"], folder: ["folder", "folders"], task: ["task", "tasks"], activity: ["activity", "activities"],
   plan_type: ["plan type", "plan types"], activity_type: ["activity type", "activity types"],
-  event_attendee: ["event attendee", "event attendees"], appointment_proof: ["proof of appointment", "proofs of appointment"],
+  event_attendee: ["event attendee", "event attendees"], appointment_proof: ["scope of appointment (SOA)", "scopes of appointment (SOAs)"],
 };
 export const kindName = (kind: string, n = 1) => (kinds[kind] ?? [kind.replaceAll("_", " "), kind.replaceAll("_", " ")])[n === 1 ? 0 : 1];
 

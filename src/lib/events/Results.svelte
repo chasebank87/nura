@@ -7,8 +7,8 @@
   const came = $derived(r.outcome?.attended ?? r.counts.attended);
   const maybe = (cents: number | null) => (cents === null ? "Not available" : money(cents));
   const left = (...parts: [number, string][]) => parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`).join(", ");
-  const commissionLeft = $derived(left([r.money.commission_undated, "undated"], [r.money.commission_missing, "without an amount"]));
-  const residualLeft = $derived(left([r.money.residual_undated, "undated"], [r.money.residual_missing, "without an amount"]));
+  const commissionLeft = $derived(left([r.money.commission_undated, "undated"], [r.money.commission_missing, "without an amount"], [r.money.commission_estimated, "estimated from stand-ins"]));
+  const residualLeft = $derived(left([r.money.residual_undated, "undated"], [r.money.residual_missing, "without an amount"], [r.money.residual_estimated, "estimated from stand-ins"]));
 </script>
 
 <div class="two items-start">

@@ -28,7 +28,7 @@ export type Outcome = Row & {
 };
 export type Counts = { registered: number; attended: number; prospects: number; leads: number; clients: number };
 export type Money = {
-  primary: number; commission: number; started: number; commission_missing: number; commission_undated: number; residual: number; in_force: number; residual_missing: number; residual_undated: number;
+  primary: number; commission: number; started: number; commission_missing: number; commission_undated: number; commission_estimated: number; residual: number; in_force: number; residual_missing: number; residual_undated: number; residual_estimated: number;
 };
 export type Results = {
   counts: Counts; outcome: Outcome | null; follow_up: (Row & { id: string; due_date: string; state: string }) | null; total_cost: number; money: Money;

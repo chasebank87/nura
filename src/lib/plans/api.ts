@@ -4,7 +4,10 @@ import type { ListedPolicy } from "$lib/policies/api";
 import type { Chosen, Filters, ForSale, Grid, Key, Listing, Offered } from "./compare";
 import type { DownloadStatus, Outcome } from "./download";
 
-export type PlanType = { id: string; name: string; description: string | null; active: number; version: number; plans: number; interests: number };
+export type PlanType = {
+  id: string; name: string; description: string | null; active: number; version: number; plans: number; interests: number;
+  stand_in_commission: number | null; stand_in_residual: number | null;
+};
 export type Dataset = {
   plan_year: number; source: string; release: string | null; imported_on: string; months: number; old: boolean;
   /** "csv" for Nura's own layout, "file" for CMS files the user picked, "download" for a download. */
@@ -150,3 +153,19 @@ export const matchReason = (reason: string) => reasons[reason] ?? "The match is 
 export const matchName = (state: Match["state"]) => ({ available: "Available", not_available: "Not available", unknown: "Unknown" })[state];
 export const matchTone = (state: Match["state"]) => (({ available: "good", not_available: "bad", unknown: "warn" }) as const)[state];
 export const dataAge = (d: Dataset) => `CMS data from ${day(d.imported_on)}${d.old ? `, ${plural(d.months, "month")} old` : ""}`;
+
+/** Policies without a catalog plan, such as those a printout added, linked to plans in bulk. */
+export type LinkItem = { id: string; customer_id: string; customer: string; county_fips: string | null; status: string; effective_date: string | null };
+export type LinkCandidate = {
+  plan_id: string | null; cms: CmsId | null; year: number | null; name: string; carrier: string; plan_type: string;
+  score: number; sold_in: number; commission: number | null; residual: number | null;
+};
+export type LinkGroup = {
+  key: string; carrier: string; product: string; plan_type: string; year: number | null; policies: LinkItem[]; with_county: number; candidates: LinkCandidate[];
+};
+export type LinkChoice = { policies: string[]; plan_id: string | null; cms: [number, string, string, string] | null };
+export const linking = {
+  groups: () => call<LinkGroup[]>("link_groups"),
+  search: (year: number | null, text: string, policies: string[]) => call<LinkCandidate[]>("link_search", { year, text, policies }),
+  link: (choices: LinkChoice[]) => call<Receipt>("link_plans", { choices }),
+};

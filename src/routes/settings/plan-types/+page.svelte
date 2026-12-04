@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Ask from "$lib/app/Ask.svelte";
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
-  import { plural } from "$lib/app/format";
+  import { moneyInput, parseMoney, plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
@@ -29,6 +30,33 @@
 
   const save = async () => (await act(() => planTypes.save(target?.id ?? null, { name, description }, target?.version ?? null), "Plan type saved")) !== null;
   const setActive = (t: PlanType, active: number) => act(() => planTypes.save(t.id, { active }, t.version), active ? "Type is active" : "Type is inactive");
+
+  // Typed stand-in amounts by type, as text until they are saved.
+  let typed = $state<Record<string, { commission: string; residual: string }>>({});
+  let wrong = $state("");
+  $effect(() => {
+    for (const t of types.data ?? []) {
+      if (!untrack(() => typed[t.id])) typed[t.id] = { commission: moneyInput(t.stand_in_commission), residual: moneyInput(t.stand_in_residual) };
+    }
+  });
+  async function saveAmounts(rows: PlanType[]) {
+    wrong = "";
+    for (const t of rows) {
+      const own = typed[t.id];
+      if (!own) continue;
+      const [commission, residual] = [parseMoney(own.commission), parseMoney(own.residual)];
+      if (Number.isNaN(commission) || Number.isNaN(residual)) {
+        wrong = `${t.name} has an amount that isn't a number of dollars, like 600 or 24.50.`;
+        return;
+      }
+      const patch: Record<string, number | null> = {};
+      if (commission !== t.stand_in_commission) patch.stand_in_commission = commission;
+      if (residual !== t.stand_in_residual) patch.stand_in_residual = residual;
+      if (Object.keys(patch).length && (await act(() => planTypes.save(t.id, patch, t.version), `${t.name} amounts saved`)) === null) return;
+    }
+    typed = {};
+    await types.reload();
+  }
 
   async function remove() {
     const t = target;
@@ -59,6 +87,24 @@
       </ul>
       <p class="text-muted-foreground mt-4 text-sm">An inactive type is hidden from new choices and stays on records that have it.</p>
     </section>
+    <section class="card grid gap-3" aria-labelledby="{uid}-stand-ins">
+      <div>
+        <h2 id="{uid}-stand-ins">Stand-in amounts for reports</h2>
+        <p class="text-muted-foreground text-sm">When a policy has no commission or residual of its own, and its plan has none either, reports use these and say how many were estimated. They are never saved on a policy. Leave one empty to keep those amounts unknown.</p>
+      </div>
+      <div class="stand-ins">
+        <span></span><span class="text-muted-foreground text-sm font-semibold">Commission</span><span class="text-muted-foreground text-sm font-semibold">Monthly residual</span>
+        {#each rows.filter((t) => t.active || t.stand_in_commission !== null || t.stand_in_residual !== null) as t (t.id)}
+          {#if typed[t.id]}
+            <b class="break-words">{t.name}</b>
+            <Input aria-label="Stand-in commission for {t.name}" inputmode="decimal" placeholder="Unknown" bind:value={typed[t.id].commission} />
+            <Input aria-label="Stand-in monthly residual for {t.name}" inputmode="decimal" placeholder="Unknown" bind:value={typed[t.id].residual} />
+          {/if}
+        {/each}
+      </div>
+      {#if wrong}<p class="note bad" role="alert">{wrong}</p>{/if}
+      <div><Button onclick={() => saveAmounts(rows)}>Save amounts</Button></div>
+    </section>
   {/snippet}
 </Section>
 <Ask bind:open={editing} title={target ? "Edit plan type" : "New plan type"} action="Save type" disabled={!name.trim()} onconfirm={save}>
@@ -71,3 +117,7 @@
     detail={used ? `${plural(target.plans, "plan")} and ${plural(target.interests, "interested customer")} use it, so it can't be deleted. You can make it inactive.` : "You can restore it for 30 days."}
     action={used ? "Make inactive" : "Move to Trash"} danger={!used} onconfirm={remove} />
 {/if}
+
+<style>
+  .stand-ins { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(6rem, 10rem) minmax(6rem, 10rem); gap: 0.5rem 0.75rem; align-items: center; }
+</style>

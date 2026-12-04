@@ -13,14 +13,14 @@
   type Kind = "call" | "email" | "map";
   const app: Record<Kind, string> = { call: "phone app", email: "email app", map: "Maps app" };
   const asks: Record<string, string> = {
-    unknown: "Permission is unknown. Go ahead only if you know they are fine with it.",
-    unverified: "This permission was never checked. Go ahead only if you know they are fine with it.",
+    unknown: "PTC is unknown. Go ahead only if you know they are fine with it.",
+    unverified: "This PTC was never checked. Go ahead only if you know they are fine with it.",
   };
   const rules: Record<string, string> = {
-    do_not_contact: "is marked Do Not Contact, which overrides every permission.",
-    denied: "denied permission.",
+    do_not_contact: "is marked Do Not Contact, which overrides every PTC.",
+    denied: "denied PTC.",
     refusal_unverified: "has a refusal that you haven't reviewed.",
-    channel_not_allowed: "gave permission for other channels only.",
+    channel_not_allowed: "gave PTC for other channels only.",
   };
   let kind = $state<Kind>("call");
   let warning = $state(false);
@@ -59,7 +59,7 @@
       <Dialog.Description>{customer.name} {rules[why] ?? "can't be contacted this way."} The {app[kind]} was not opened.</Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
-      <Button variant="secondary" href="/customers/{customer.id}/consent">Review permission</Button>
+      <Button variant="secondary" href="/customers/{customer.id}/consent">Review PTC</Button>
       <Button onclick={() => (blocked = false)}>Got it</Button>
     </Dialog.Footer>
   </Dialog.Content>

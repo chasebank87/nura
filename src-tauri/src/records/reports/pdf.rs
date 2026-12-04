@@ -87,6 +87,12 @@ fn left_out(figures: &[&Figure]) -> String {
                 parts.push(part);
             }
         }
+        if !figure.estimated.is_empty() {
+            let part = format!("{} estimated from stand-ins", figure.estimated.len());
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
     }
     if parts.is_empty() { "None".into() } else { parts.join(", ") }
 }

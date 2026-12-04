@@ -31,6 +31,13 @@ DROP TABLE activity_type;
 ALTER TABLE activity_type_next RENAME TO activity_type;
 CREATE UNIQUE INDEX activity_type_name ON activity_type (name) WHERE deleted_at IS NULL;";
 
+/// Amounts that reports use for a policy of this type when the policy and its plan have none. They are
+/// estimates and are never written onto a policy.
+pub const STAND_INS: &str = "
+ALTER TABLE plan_type ADD COLUMN stand_in_commission INTEGER;
+ALTER TABLE plan_type ADD COLUMN stand_in_residual INTEGER;
+";
+
 const LIST: &str = "SELECT t.*,
         (SELECT count(*) FROM plan p WHERE p.plan_type_id = t.id AND p.deleted_at IS NULL) AS plans,
         (SELECT count(*) FROM customer_interest i WHERE i.plan_type_id = t.id AND i.deleted_at IS NULL) AS interests
@@ -46,7 +53,10 @@ pub fn save(
     mut patch: Row,
     expected: Option<i64>,
 ) -> Result<Receipt> {
-    only(&patch, &["name", "description", "active"])?;
+    only(&patch, &["name", "description", "active", "stand_in_commission", "stand_in_residual"])?;
+    for field in ["stand_in_commission", "stand_in_residual"] {
+        super::plans::amount(&patch, field)?;
+    }
     if id.is_none() {
         patch.entry("name").or_insert(Value::Null);
     }
@@ -160,6 +170,24 @@ mod tests {
         undo(&mut db, &new.batch).unwrap();
         crate::records::restore(&mut db, &gone).unwrap();
         assert_eq!(list(&db).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn stand_in_amounts_are_whole_cents_or_unknown() {
+        let mut db = memory();
+        let set = row! { "stand_in_commission" => 60000, "stand_in_residual" => 2500 };
+        save(&mut db, Some("pt-advantage".into()), set, None).unwrap();
+        let found = list(&db).unwrap().into_iter().find(|t| t["id"] == "pt-advantage").unwrap();
+        assert_eq!(
+            (&found["stand_in_commission"], &found["stand_in_residual"]),
+            (&60000.into(), &2500.into())
+        );
+        for bad in [Value::from(-1), Value::from(1.5), Value::from("600")] {
+            let patch = row! { "stand_in_commission" => bad };
+            assert!(save(&mut db, Some("pt-advantage".into()), patch, None).is_err());
+        }
+        let clear = row! { "stand_in_residual" => Value::Null };
+        save(&mut db, Some("pt-advantage".into()), clear, None).unwrap();
     }
 
     #[test]

@@ -90,13 +90,13 @@ export const fullName = (first: string | null | undefined, last: string | null |
 export const secretName = (field: string) => (field === "ssn" ? "Social Security number" : "Medicare ID");
 export const fieldNames: Record<string, string> = {
   name: "Name", first_name: "First name", last_name: "Last name", email: "Email", phone: "Phone", address: "Address", zip: "ZIP", county_fips: "County", birth_date: "Birth date", member_id: "Member ID",
-  current_coverage: "Current coverage", join_date: "Join date", status: "Status", notes: "Notes", permission: "Contact permission",
+  current_coverage: "Current coverage", join_date: "Join date", status: "Status", notes: "Notes", permission: "Permission to Contact (PTC)",
   ssn: "Social Security number", medicare_id: "Medicare ID",
 };
 /** Why a customer may or may not be contacted, in words. */
 export const whyName: Record<string, string> = {
-  granted: "Permission granted", do_not_contact: "Do not contact", denied: "Permission denied", refusal_unverified: "Refusal not reviewed",
-  channel_not_allowed: "Not allowed on this channel", unknown: "Permission unknown", unverified: "Permission unverified", no_address: "No address",
+  granted: "PTC granted", do_not_contact: "Do not contact", denied: "PTC denied", refusal_unverified: "Refusal not reviewed",
+  channel_not_allowed: "Not allowed on this channel", unknown: "PTC unknown", unverified: "PTC unverified", no_address: "No address",
 };
 export const matchName: Record<string, string> = {
   email: "the same email", phone: "the same phone", name_and_birth: "the same name and birth date", member_id: "the same member ID", ssn: "the same Social Security number", medicare_id: "the same Medicare ID",
@@ -118,5 +118,5 @@ export function consent(c: { do_not_contact: unknown; permission: unknown; permi
     if (allowed.length === 0) return { text: "No channel allowed", tone: "bad" };
     return { text: `${allowed.join(", ").replace(/^./, (l) => l.toUpperCase())} allowed`, tone: "good" };
   }
-  return { text: c.permission === "unverified" ? "Permission unverified" : "Permission unknown", tone: "warn" };
+  return { text: c.permission === "unverified" ? "PTC unverified" : "PTC unknown", tone: "warn" };
 }

@@ -60,7 +60,7 @@
     {@const may = consent(r as never)}
     <Hero title={r.name}>
       {#snippet start()}<Avatar name={r.name} size={76} />{/snippet}
-      {#snippet below()}<div class="mt-2 flex flex-wrap gap-1.5"><Chip tone={statusTone(r.status)}>{statusName(r.status)}{r.status_pinned ? ", pinned" : ""}</Chip><Chip tone={may.tone}>{may.text}</Chip>{#if c.proofs.length}<Chip tone={c.proofs.some((p) => p.date) ? "info" : "warn"}>Proof of Appointment{c.proofs.some((p) => p.date) ? "" : ", needs review"}</Chip>{/if}</div>{/snippet}
+      {#snippet below()}<div class="mt-2 flex flex-wrap gap-1.5"><Chip tone={statusTone(r.status)}>{statusName(r.status)}{r.status_pinned ? ", pinned" : ""}</Chip><Chip tone={may.tone}>{may.text}</Chip>{#if c.proofs.length}<Chip tone={c.proofs.some((p) => p.date) ? "info" : "warn"}>SOA{c.proofs.some((p) => p.date) ? "" : ", needs review"}</Chip>{/if}</div>{/snippet}
       {#snippet actions()}
         <ContactButtons customer={r} />
         <Button variant="secondary" href="/customers/{id}/edit">Edit</Button>
@@ -106,7 +106,7 @@
             <Button class="mt-3" variant="secondary" onclick={() => act(() => customers.pin(id, !r.status_pinned), r.status_pinned ? "Status unpinned" : "Status pinned")}>{r.status_pinned ? "Unpin status" : "Pin status"}</Button>
           </section>
           <section class="card grid gap-3">
-            <div class="flex items-center gap-2"><h2 class="flex-1">Contact permission</h2><Button size="sm" variant="secondary" href="/customers/{id}/consent">Change</Button></div>
+            <div class="flex items-center gap-2"><h2 class="flex-1">Permission to Contact (PTC)</h2><Button size="sm" variant="secondary" href="/customers/{id}/consent">Change</Button></div>
             <dl class="facts mt-0!"><dt>Now</dt><dd>{may.text}</dd>
               {#if r.do_not_contact && r.permission === "granted"}<dt>Rule</dt><dd>Do Not Contact overrides the granted permission</dd>{/if}
               {#if r.permission_date}<dt>Date</dt><dd>{day(String(r.permission_date))}</dd>{/if}{#if r.permission_source}<dt>Source</dt><dd>{r.permission_source}</dd>{/if}</dl>
@@ -140,7 +140,7 @@
           {#if x.documents.length === 0}<Empty title="No documents yet" detail="Documents linked to {r.name} appear here."><Button href={addHref("customer", id, r.name)}>Add documents</Button></Empty>
           {:else}
             <div class="mb-2 flex items-center gap-2"><h2 class="flex-1">Documents</h2><Button size="sm" href={addHref("customer", id, r.name)}>Add documents</Button></div>
-            <ul class="grid gap-3">{#each x.documents as d (d.id)}<li class="flex items-center gap-2"><span class="min-w-0 flex-1"><a class="font-bold" href="/documents/{d.id}">{d.name}</a><span class="text-muted-foreground block text-sm">{categoryName(String(d.category))}{typeof d.size === "number" ? `, ${size(d.size)}` : ""}</span></span>{#if d.is_proof}<Chip tone="info">Proof</Chip>{/if}</li>{/each}</ul>
+            <ul class="grid gap-3">{#each x.documents as d (d.id)}<li class="flex items-center gap-2"><span class="min-w-0 flex-1"><a class="font-bold" href="/documents/{d.id}">{d.name}</a><span class="text-muted-foreground block text-sm">{categoryName(String(d.category))}{typeof d.size === "number" ? `, ${size(d.size)}` : ""}</span></span>{#if d.is_proof}<Chip tone="info">SOA</Chip>{/if}</li>{/each}</ul>
           {/if}
         </section>
       {/snippet}</Section></Tabs.Content>

@@ -148,10 +148,13 @@ pub struct Money {
     commission_missing: u64,
     /// No effective date, so it can't be placed.
     commission_undated: u64,
+    /// Counted with a plan type's stand-in amount.
+    commission_estimated: u64,
     residual: i64,
     in_force: u64,
     residual_missing: u64,
     residual_undated: u64,
+    residual_estimated: u64,
 }
 
 fn expected(db: &Connection, event: &str) -> Result<Money> {
@@ -174,10 +177,12 @@ fn expected(db: &Connection, event: &str) -> Result<Money> {
         commission: commission.cents,
         commission_missing: commission.missing as u64,
         commission_undated: commission.undated as u64,
+        commission_estimated: commission.estimated as u64,
         in_force: (residual.policy_ids.len() + residual.missing) as u64,
         residual: residual.cents,
         residual_missing: residual.missing as u64,
         residual_undated: residual.undated as u64,
+        residual_estimated: residual.estimated as u64,
     })
 }
 
@@ -602,6 +607,7 @@ mod tests {
                 in_force: 3,
                 residual_missing: 1,
                 residual_undated: 2,
+                ..Money::default()
             }
         );
     }

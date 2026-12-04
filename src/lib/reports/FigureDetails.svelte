@@ -21,6 +21,7 @@
         <dt>Formula</dt><dd>{f.formula_name}</dd>
         <dt>Period</dt><dd>{period(f)}</dd>
         <dt>Counted</dt><dd>{records(f.kind, f.ids.length)}</dd>
+        {#if f.estimated?.length}<dt>Estimated</dt><dd>{f.estimated.length.toLocaleString()} from stand-in amounts</dd>{/if}
         {#each f.left_out as l (l.reason)}<dt>Left out</dt><dd>{l.ids.length.toLocaleString()} {l.label}</dd>{/each}
         {#if f.change}<dt>Change</dt><dd>{changeText(f)}</dd>{#if f.change.left_out}<dt>Left out then</dt><dd>{f.change.left_out.toLocaleString()}</dd>{/if}{/if}
         <dt>Last calculated</dt><dd>{instant(at)}</dd>

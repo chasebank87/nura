@@ -52,7 +52,7 @@
         {/if}
       {/snippet}
     </Section>
-    <p class="text-muted-foreground text-sm">A new customer starts as a lead. Contact permission stays unknown until you record it. Save any edits here first.</p>
+    <p class="text-muted-foreground text-sm">A new customer starts as a lead. Permission to Contact (PTC) stays unknown until you record it. Save any edits here first.</p>
     {#if choosing}
       <Section from={people}>
         {#snippet children(all)}
