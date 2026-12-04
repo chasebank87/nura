@@ -2,8 +2,9 @@
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { tick } from "svelte";
+  import { toast } from "svelte-sonner";
   import Chip from "$lib/app/Chip.svelte";
-  import { call, type Row } from "$lib/app/call";
+  import { asError, call, changed, explain, offerUndo, type Row } from "$lib/app/call";
   import Empty from "$lib/app/Empty.svelte";
   import Field from "$lib/app/Field.svelte";
   import { Form } from "$lib/app/form.svelte";
@@ -16,9 +17,10 @@
   import { consent, counties, countyText, type Listed } from "$lib/customers/api";
   import { events, linkKinds } from "$lib/events/api";
   import { toCents } from "$lib/plans/amounts";
-  import { matchReason, plans, salesYear, yearName, type MatchedPlan } from "$lib/plans/api";
+  import { comparison, matchReason, plans, salesYear, yearName, type MatchedPlan } from "$lib/plans/api";
   import { startingAmount, unchecked } from "$lib/plans/starting";
   import MatchInfo from "$lib/plans/MatchInfo.svelte";
+  import { keyOf, keyText, offerEmpty, offerHidden, offerLine, searchOffered, showSearch, OFFERED_TITLE, snpName, type Listed as CmsListed } from "$lib/plans/compare";
   import Picker from "$lib/tasks/Picker.svelte";
   import { policies, type Policy } from "./api";
 
@@ -48,12 +50,18 @@
   // Where "New plan" returns to, with this draft.
   const newPlan = `/plans/new?for=policy&customer=${opened}${from ? `&event=${from.id}` : ""}`;
 
-  let year = $state(salesYear(todayText()));
+  // A plan chosen in a comparison brings its year.
+  let year = $state(Number(page.url.searchParams.get("year")) || salesYear(todayText()));
   let showAll = $state(false);
   const customer = $derived(String(form.values.customer_id));
   const matches = new Loaded(() => plans.matches(String(form.values.customer_id) || null, year));
+  // Loaded already loads once and after every change, so these effects skip their first run.
+  // svelte-ignore state_referenced_locally
+  let loadedFor = `${customer}|${year}`;
   $effect(() => {
-    void [customer, year];
+    const now = `${customer}|${year}`;
+    if (now === loadedFor) return;
+    loadedFor = now;
     if (!record) void matches.reload();
   });
   // The plan year follows the effective date until the user picks another.
@@ -66,6 +74,55 @@
   const visible = $derived(matches.data?.plans.filter((p) => showAll || p.match.state === "available" || p.id === form.values.plan_id) ?? []);
   const needsReason = $derived(!!picked && picked.match.state !== "available");
   const blank = $derived(!!picked && (unchecked(picked, "default_commission") || unchecked(picked, "default_residual")));
+  // CMS plans sold in the customer's county that the catalog doesn't have. "Show all" shows SNPs too.
+  const offered = new Loaded(async () => (record ? null : comparison.salePlans(year, String(form.values.customer_id) || null, showAll)));
+  let search = $state("");
+  // svelte-ignore state_referenced_locally
+  let offeredFor = `${customer}|${year}|${showAll}`;
+  $effect(() => {
+    const now = `${customer}|${year}|${showAll}`;
+    if (now === offeredFor) return;
+    offeredFor = now;
+    search = "";
+    if (!record) void offered.reload();
+  });
+  const searching = $derived(showSearch(offered.data?.plans.length ?? 0, search));
+  const offers = $derived(searchOffered(offered.data?.plans ?? [], searching ? search : ""));
+  let adding = $state("");
+
+  // Adds the plan to the catalog as its own step, which can be undone, then chooses it.
+  // Cancelling the form keeps the catalog plan, and it stays in the list of changes to undo.
+  async function addFromCms(p: CmsListed) {
+    adding = keyText(keyOf(p));
+    const asked = year;
+    try {
+      const got = await comparison.saleAdd(asked, keyOf(p));
+      if (got.batch) offerUndo({ batch: got.batch, id: got.id }, "Plan added to your catalog. Its commission is unknown.", "Add plan from CMS data");
+      search = "";
+      // This reloads the catalog plans and the CMS group.
+      changed.dispatchEvent(new Event("change"));
+      await matches.latest;
+      const plan = year === asked ? matches.data?.plans.find((x) => x.id === got.id) : undefined;
+      if (!plan) {
+        toast.error(`The plan is in your catalog for ${asked}, but it can't be chosen here now.`, { action: { label: "Open plan", onClick: () => void goto(`/plans/${got.id}`) } });
+        return;
+      }
+      pick(plan);
+      added = plan.id;
+    } catch (error) {
+      toast.error(explain(asError(error)));
+    } finally {
+      adding = "";
+    }
+  }
+  // Undoing the add removes the plan, so the form lets go of it too.
+  let added = $state("");
+  $effect(() => {
+    const data = matches.data;
+    if (!added || !data || form.values.plan_id !== added || data.plans.some((p) => p.id === added)) return;
+    added = "";
+    form.values.plan_id = "";
+  });
   const suggestions = ["Carrier confirmed it", "CMS data doesn't cover this type", "Customer is moving"];
 
   function pick(plan: MatchedPlan) {
@@ -154,6 +211,32 @@
           {/if}
         {/snippet}
       </Section>
+      <div class="grid gap-3">
+        <h3>{OFFERED_TITLE}</h3>
+        {#if offered.problem}<p class="text-destructive text-sm" role="alert">{offered.problem}</p>
+        {:else if offered.data}
+          {@const o = offered.data}
+          {#if o.plans.length === 0}
+            <p class="text-muted-foreground text-sm">{offerEmpty(o, year)}{#if o.reason === "no_county" && customer} <a class="underline" href="/customers/{customer}/edit">Edit customer</a>{:else if o.reason === "no_dataset"} <a class="underline" href="/settings/plan-data">Import CMS data</a>{/if}</p>
+          {:else}
+            <p class="text-muted-foreground text-sm">Sold in {o.county_name}. Choosing one adds it to your catalog with commission unknown.{offerHidden(o) ? ` ${offerHidden(o)}` : ""}</p>
+            {#if searching}<input class="input" type="search" placeholder="Search by name, carrier or CMS ID" aria-label="Search CMS plans" bind:value={search} />{/if}
+            {#if offers.length === 0}<p class="text-muted-foreground text-sm">No CMS plan matches "{search}".</p>
+            {:else}
+              <ul class="grid max-h-[46vh] gap-3 overflow-auto p-1 sm:grid-cols-2" aria-label={OFFERED_TITLE}>
+                {#each offers as p (keyText(keyOf(p)))}
+                  <li class="choice">
+                    <b class="min-w-0 break-words">{p.name}</b>
+                    <span class="text-muted-foreground text-sm">{offerLine(p)}</span>
+                    {#if p.snp_type}<span><Chip tone="warn">{snpName(p.snp_type)}</Chip></span>{/if}
+                    <span><Button type="button" variant="secondary" disabled={adding !== ""} onclick={() => addFromCms(p)}>{adding === keyText(keyOf(p)) ? "Adding" : "Add and choose"}</Button></span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          {/if}
+        {/if}
+      </div>
     </section>
   {/if}
   {#if needsReason && picked}

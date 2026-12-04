@@ -4,15 +4,17 @@
   import { asError, changed, explain } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
-  import { day, plural, todayText } from "$lib/app/format";
+  import { bytes, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
-  import { cms, salesYear, type Files, type ImportPreview } from "$lib/plans/api";
+  import { cms, cmsDownload, cmsFiles, figureNames, salesYear, type ChosenFiles, type CmsFilesPreview, type Dataset, type Files, type ImportPreview } from "$lib/plans/api";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
+  import { Switch } from "$lib/components/ui/switch";
+  import { failureText, FILES, HOST, lossText, outcomeText, PAGES, when, type DownloadStatus, type Review } from "$lib/plans/download";
 
   const sets = new Loaded(cms.datasets);
   const uid = $props.id();
@@ -36,6 +38,172 @@
     column_count: "the wrong number of columns", text_encoding: "text that isn't saved as CSV UTF-8", unreadable: "text that couldn't be read",
     plan_not_listed: "a plan that isn't in the plan file", county: "a county code that isn't valid", region: "a region that isn't in the region file", county_and_region: "both a county and a region",
   };
+
+  /** The stored files with their sizes, or the source names when no file list was kept. */
+  function sourceText(d: Dataset) {
+    const files = Array.isArray(d.files) ? d.files : [];
+    if (files.length === 0) return d.source;
+    return files.map((f) => (typeof f.size === "number" ? `${f.name} (${bytes(f.size)})` : f.name)).join(", ");
+  }
+
+  // The opt-in download. It stays off until the user agrees to what it requests.
+  let download = $state.raw<DownloadStatus>();
+  let downloadAsking = $state(false);
+  let downloadBusy = $state(false);
+  let downloadNote = $state("");
+  let downloadProblem = $state("");
+  let reviewAsking = $state(false);
+  let reviewing = $state.raw<Review>();
+
+  async function loadDownload() {
+    try {
+      download = await cmsDownload.status();
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+    }
+  }
+  void loadDownload();
+
+  async function turnDownload(on: boolean) {
+    if (on) return void (downloadAsking = true);
+    try {
+      download = await cmsDownload.turn(false);
+      downloadNote = "The download is off. Your plan data stays.";
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+    }
+  }
+
+  async function checkNow(manual: boolean) {
+    downloadBusy = true;
+    downloadNote = downloadProblem = "";
+    try {
+      const done = await cmsDownload.check(manual);
+      download = done.status;
+      downloadNote = outcomeText(done);
+      if (done.imported.length > 0) changed.dispatchEvent(new Event("change"));
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function agree() {
+    try {
+      download = await cmsDownload.turn(true);
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+      return true;
+    }
+    void checkNow(false);
+    return true;
+  }
+
+  async function acceptReview() {
+    const year = reviewing?.year;
+    if (!year) return true;
+    downloadBusy = true;
+    downloadNote = downloadProblem = "";
+    try {
+      const done = await cmsDownload.accept(year);
+      download = done.status;
+      downloadNote = outcomeText(done);
+      changed.dispatchEvent(new Event("change"));
+    } catch (error) {
+      downloadProblem = `${explain(asError(error))} Your earlier data is still there.`;
+    } finally {
+      downloadBusy = false;
+    }
+    return true;
+  }
+
+  async function dismissReview(year: number) {
+    try {
+      download = await cmsDownload.dismiss(year);
+      downloadNote = "Nura kept your current data.";
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+    }
+  }
+
+  // CMS files. Rust keeps the paths, and the page only holds tokens.
+  let cmsYear = $state(salesYear(todayText()));
+  let landscape = $state<ChosenFiles | null>(null);
+  let pbp = $state<ChosenFiles | null>(null);
+  let cmsPreview = $state.raw<CmsFilesPreview>();
+  let cmsBusy = $state(false);
+  let cmsProblem = $state("");
+  let cmsAsking = $state(false);
+  const SHOWN = 12;
+
+  const fileLabel = { landscape: "The Landscape file", pbp: "The PBP benefits file" } as const;
+  const refusals: Record<string, string> = {
+    unreadable: "couldn't be read. Download it again and try once more.",
+    too_large: "is larger than 200 MB, so Nura didn't open it.",
+    unzips_too_large: "would unzip to more than 1.5 GB, so Nura didn't open it.",
+    unsafe_path: "has a file that would unzip outside its folder, so Nura didn't open it.",
+    too_many_files: "has too many files, so Nura didn't open it.",
+  };
+  const leftOutReasons: Record<string, string> = {
+    employer: "employer plans", other_year: "another plan year", plan_id: "a contract, plan or segment ID that isn't valid",
+    empty_name: "no plan name or carrier", long_name: "a name that is too long", column_count: "the wrong number of columns",
+    unreadable: "text that couldn't be read",
+  };
+
+  function refusedText(r: CmsFilesPreview["refused"][number]) {
+    if (r.reason === "wrong_year") return `${fileLabel[r.file]} is for ${r.year}, not ${cmsPreview?.year}. Choose the ${cmsPreview?.year} files or change the plan year.`;
+    if (r.reason === "not_found" && r.file === "landscape") return "This isn't a CMS Landscape zip. Nura looked for a Landscape CSV file in it.";
+    if (r.reason === "not_found") return "This isn't a CMS PBP benefits zip. Nura looked for pbp_Section_A.txt in it.";
+    if (r.reason === "year_unknown") return "Nura can't tell which plan year this PBP benefits file is for. Choose the zip as CMS publishes it, or a folder that still has its dictionary file with the year in its name.";
+    if (r.reason === "missing_columns") return `${fileLabel[r.file]} is missing these columns: ${r.columns.join(", ")}.`;
+    return `${fileLabel[r.file]} ${refusals[r.reason] ?? "can't be used."}`;
+  }
+
+  function resetCms() {
+    cmsPreview = undefined;
+    cmsProblem = "";
+  }
+
+  async function choose(which: "landscape" | "pbp", folder: boolean) {
+    try {
+      const picked = await cmsFiles.pick(folder);
+      if (!picked) return;
+      if (which === "landscape") landscape = picked;
+      else pbp = picked;
+      resetCms();
+    } catch (error) {
+      cmsProblem = explain(asError(error));
+    }
+  }
+
+  async function checkCms() {
+    resetCms();
+    if (!landscape) return void (cmsProblem = "Choose a Landscape zip or folder.");
+    cmsBusy = true;
+    try {
+      cmsPreview = await cmsFiles.preview(cmsYear, landscape.token, pbp?.token ?? null);
+    } catch (error) {
+      cmsProblem = explain(asError(error));
+    } finally {
+      cmsBusy = false;
+    }
+  }
+
+  async function runCms() {
+    if (!cmsPreview || !landscape) return false;
+    try {
+      const done = await cmsFiles.run(cmsPreview.year, landscape.token, pbp?.token ?? null);
+      resetCms();
+      landscape = pbp = null;
+      changed.dispatchEvent(new Event("change"));
+      toast.success(`${done.year} plan data imported, ${plural(done.plans, "plan")}`);
+      return true;
+    } catch (error) {
+      cmsProblem = `${explain(asError(error))} Your earlier data is still there.`;
+      return true;
+    }
+  }
 
   function reset() {
     files = preview = undefined;
@@ -88,7 +256,7 @@
         {#each rows as s (s.plan_year)}
           <li class="flex flex-wrap items-center gap-2">
             <span class="min-w-56 flex-1"><b>{s.plan_year} plan data</b>
-              <span class="text-muted-foreground block text-sm break-words">Imported {day(s.dataset.imported_on)} from {s.dataset.source}. Release: {s.dataset.release ?? "not set"}. {plural(s.plans, "plan")}, {plural(s.counties, "county", "counties")}.</span></span>
+              <span class="text-muted-foreground block text-sm break-words">{#if s.dataset.origin === "download"}Downloaded from cms.gov on {day(s.dataset.imported_on)}: {sourceText(s.dataset)}.{:else}Imported {day(s.dataset.imported_on)} from {sourceText(s.dataset)}.{/if} Release: {s.dataset.release ?? "not set"}. {plural(s.plans, "plan")}, {plural(s.counties, "county", "counties")}.{#if s.dataset.origin === "csv"} Only names, carriers and premiums.{:else if !s.dataset.pbp} No PBP data, so benefit figures are unknown.{/if}</span></span>
             <Chip tone={s.dataset.old ? "warn" : "good"}>{s.dataset.old ? `${plural(s.dataset.months, "month")} old` : "Ready"}</Chip>
           </li>
         {/each}
@@ -97,10 +265,118 @@
     </section>
   {/snippet}
 </Section>
+<section class="card grid gap-4" aria-labelledby="{uid}-download">
+  <div class="flex items-start gap-3">
+    <div class="flex-1">
+      <h2 id="{uid}-download">Download from cms.gov</h2>
+      <p>Nura can get the public Medicare plan files from {HOST} itself. It is off until you turn it on. Nothing about your customers is sent.</p>
+    </div>
+    <Switch id="{uid}-download-on" aria-label="Download Medicare plan files from cms.gov" checked={download?.on ?? false} disabled={!download || downloadBusy} onCheckedChange={turnDownload} />
+  </div>
+  {#if download?.on}
+    <p class="text-muted-foreground text-sm">Nura checks once a week when it opens. It looks for this year's files, and from September 1 for next year's too. A new release is imported only if it keeps everything your current data has. Otherwise Nura asks you first.</p>
+    <p class="text-sm" aria-live="polite">Last checked: {when(download.checked_at)}. Last successful check: {when(download.succeeded_at)}.</p>
+    {#if download.failure}<p class="note bad" role="alert">{failureText(download.failure)} Your plan data is unchanged.</p>{/if}
+    <div class="flex flex-wrap items-center gap-3">
+      <Button variant="secondary" disabled={downloadBusy} onclick={() => checkNow(true)}>{downloadBusy ? "Checking" : "Check now"}</Button>
+      {#if downloadBusy}<span class="text-muted-foreground text-sm" role="status">Downloading can take a few minutes.</span>{/if}
+    </div>
+  {/if}
+  {#if downloadNote}<p role="status">{downloadNote}</p>{/if}
+  {#if downloadProblem}<p class="note bad" role="alert">{downloadProblem}</p>{/if}
+  {#if download?.on}
+    {#each download.reviews as r (r.year)}
+      <div class="grid gap-2 rounded-xl border p-3" role="status">
+        <h3>The {r.year} release {r.release} needs your review</h3>
+        <p>{lossText(r.losses)} Your current {r.year} data is still in use.</p>
+        <p class="text-muted-foreground text-sm">The new release has {plural(r.preview.plans, "plan")} in {plural(r.preview.counties, "county", "counties")}.{#if !r.preview.pbp} It has no PBP benefit figures.{/if}</p>
+        <div class="flex flex-wrap gap-2">
+          <Button variant="secondary" disabled={downloadBusy} onclick={() => { reviewing = r; reviewAsking = true; }}>Use the new release</Button>
+          <Button variant="ghost" disabled={downloadBusy} onclick={() => dismissReview(r.year)}>Keep current data</Button>
+        </div>
+      </div>
+    {/each}
+  {/if}
+  {#if reviewing}
+    {@const r = reviewing}
+    <Ask bind:open={reviewAsking} title="Use the {r.year} release {r.release}?" detail="Nura downloads it again and replaces your {r.year} data as a whole. {lossText(r.losses)}" action="Replace data" onconfirm={acceptReview} />
+  {/if}
+</section>
+<Ask bind:open={downloadAsking} title="Download plan files from cms.gov?" action="Turn on" onconfirm={agree}>
+  <div class="grid gap-2 text-sm">
+    <p>Nura will connect only to <b>{HOST}</b> over HTTPS, and ask for:</p>
+    <ul class="list-disc pl-5">{#each [...PAGES, ...FILES] as item (item)}<li>{item}</li>{/each}</ul>
+    <p>The requests hold no customer data: no names, ZIP codes, counties or plan choices. Nura checks once a week when it opens, and when you select Check now. You can turn it off at any time, and your plan data stays.</p>
+  </div>
+</Ask>
+<section class="card grid gap-4">
+  <div>
+    <h2>Import CMS files</h2>
+    <p>Use the Landscape zip and the PBP benefits zip that CMS publishes for a plan year. You can pick each zip as downloaded or a folder with its files unzipped. The PBP file is optional. Without it, benefit figures like copays and extras are unknown.</p>
+  </div>
+  <div class="grid gap-1.5 sm:max-w-56"><Label for="{uid}-cms-year">Plan year</Label>
+    <select id="{uid}-cms-year" class="select" bind:value={cmsYear} onchange={resetCms}>{#each [-1, 0, 1] as n (n)}<option value={thisYear + n}>{thisYear + n}</option>{/each}</select></div>
+  <div class="grid gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))]">
+    {#each [["landscape", "Landscape file", landscape], ["pbp", "PBP benefits file (optional)", pbp]] as const as [which, label, chosen] (which)}
+      <div class="grid content-start gap-2">
+        <span class="font-bold">{label}</span>
+        <span class="text-muted-foreground text-sm break-words" aria-live="polite">{chosen ? `${chosen.folder ? "Folder" : "File"}: ${chosen.name}` : "Nothing chosen"}</span>
+        <div class="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, false)}>Choose zip</Button>
+          <Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, true)}>Choose folder</Button>
+          {#if which === "pbp" && chosen}<Button variant="ghost" size="sm" disabled={cmsBusy} onclick={() => { pbp = null; resetCms(); }}>Remove</Button>{/if}
+        </div>
+      </div>
+    {/each}
+  </div>
+  {#if cmsProblem}<p class="note bad" role="alert">{cmsProblem}</p>{/if}
+  <div class="flex flex-wrap items-center gap-3">
+    <Button variant="secondary" disabled={cmsBusy || !landscape} onclick={checkCms}>{cmsBusy ? "Reading files" : "Check files"}</Button>
+    {#if cmsBusy}<span class="text-muted-foreground text-sm" role="status">This can take a minute for a full year.</span>{/if}
+  </div>
+</section>
+{#if cmsPreview}
+  {@const p = cmsPreview}
+  <section class="card grid gap-3" role="status">
+    <h2>{p.ready ? `Ready to import for ${p.year}` : "These files can't be imported"}</h2>
+    {#each p.refused as r (r.file + r.reason)}<p class="note bad">{refusedText(r)}</p>{/each}
+    {#if p.refused.length === 0}
+      <p>{p.files.map((f) => `${f.name} (${bytes(f.size)})`).join(", ")}. {p.year_found ? `Plan year ${p.year_found}.` : ""} {p.release ? `Release ${p.release}.` : ""}</p>
+      {#if p.plans === 0}<p class="note bad">No plan row passed the checks.</p>{/if}
+      <p>{plural(p.plans, "plan")} in {plural(p.counties, "county", "counties")}. {plural(p.snp_plans, "is a Special Needs Plan", "are Special Needs Plans")}. {plural(p.drug_plans, "is a drug plan", "are drug plans")}.</p>
+      {#if p.types.length > 0}
+        <ul class="flex flex-wrap gap-2">{#each p.types as t (t.plan_type)}<li><Chip>{t.plan_type}: {t.plans.toLocaleString()}</Chip></li>{/each}</ul>
+      {/if}
+      {#if !p.pbp}<p class="note">No PBP file, so deductibles, copays, drug tiers and extras will be unknown.</p>
+      {:else}<p>The PBP file has benefits for {plural(p.pbp_plans, "of these plans", "of these plans")}.</p>{/if}
+      {#if p.plans_without_area > 0}<p class="note">{plural(p.plans_without_area, "plan")} will show as unknown, because none of its counties matched.</p>{/if}
+      {#if p.left_out.length > 0}
+        <h3>Left out</h3>
+        <ul class="grid gap-1">{#each p.left_out as x (x.file + x.reason)}<li>{x.file === "pbp" ? plural(x.count, x.reason === "column_count" ? "PBP row" : "plan") : plural(x.count, "Landscape row")} with {leftOutReasons[x.reason] ?? "another problem"}.</li>{/each}</ul>
+      {/if}
+      {#if p.unmatched.length > 0}
+        <h3>Counties that didn't match</h3>
+        <p class="text-muted-foreground text-sm">Nura never guesses a county. Plans keep their other counties.{#if p.unmatched.some((u) => u.territory)} Nura has no county list for Puerto Rico or the other territories.{/if}</p>
+        <ul class="grid gap-1">{#each p.unmatched.slice(0, SHOWN) as u (u.state + u.county)}<li>{u.county}, {u.state}: {plural(u.rows, "row")}{u.territory ? ", a territory" : ""}</li>{/each}</ul>
+        {#if p.unmatched.length > SHOWN}<p class="text-muted-foreground text-sm">And {plural(p.unmatched.length - SHOWN, "more county", "more counties")}.</p>{/if}
+      {/if}
+      {#if p.missing.length > 0}
+        <h3>Figures that will be unknown</h3>
+        <p class="text-muted-foreground text-sm">The files don't have the columns these need.</p>
+        <ul class="grid gap-1 break-words">{#each p.missing as m (m.figure)}<li>{figureNames[m.figure] ?? m.figure}: {m.file} has no {m.columns.join(", ")}</li>{/each}</ul>
+      {/if}
+      {#if p.windows_1252.length > 0}<p class="text-muted-foreground text-sm break-words">Read as Windows-1252 text: {p.windows_1252.join(", ")}.</p>{/if}
+    {/if}
+    {#if p.ready}<div><Button onclick={() => (cmsAsking = true)}>Import</Button></div>{:else}<p>Your data is unchanged.</p>{/if}
+  </section>
+  <Ask bind:open={cmsAsking} title={p.replaces ? `Replace ${p.year} plan data?` : `Import ${p.year} plan data?`}
+    detail={p.replaces ? `The current data has ${plural(p.replaces, "plan")}. It will be replaced as a whole. This can't be undone, but you can import the old files again.` : "Nothing in your catalog changes."}
+    action={p.replaces ? "Replace data" : "Import data"} onconfirm={runCms} />
+{/if}
 <form class="card grid gap-4" onsubmit={check}>
   <div>
-    <h2>Import files</h2>
-    <p>Use spreadsheets saved as CSV with the columns listed below. A file straight from CMS has other columns, so Nura refuses it and names the ones it needs.</p>
+    <h2>Import CSV files in Nura's layout</h2>
+    <p>Use spreadsheets saved as CSV with the columns listed below. These hold only plan names, carriers and premiums. For files from CMS, use Import CMS files above.</p>
   </div>
   <div class="two">
     <div class="grid gap-1.5"><Label for="{uid}-year">Plan year</Label>

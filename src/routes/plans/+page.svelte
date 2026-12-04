@@ -36,6 +36,7 @@
 
 <Hero title="Plans" detail={list.data ? plural(list.data.all.length, "plan") : ""} mood="happy" prop="box">
   {#snippet actions()}
+    <Button variant="secondary" href="/plans/compare">Compare plans</Button>
     <Button variant="secondary" href="/plans/cms">Add from CMS data</Button>
     <Button variant="secondary" href="/plans/copy">Copy to a new year</Button>
     <Button href="/plans/new">New plan</Button>

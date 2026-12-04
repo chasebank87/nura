@@ -3,12 +3,15 @@
   import { page } from "$app/state";
   import { onMount, tick, type Snippet } from "svelte";
   import { BarChart3, CalendarDays, Check, FileText, House, Lock, MessageCircle, Package, Search, Settings, ShieldCheck, Users } from "@lucide/svelte";
+  import { toast } from "svelte-sonner";
   import { Toaster } from "$lib/components/ui/sonner";
+  import { cmsDownload } from "$lib/plans/api";
+  import { launchText } from "$lib/plans/download";
   import Nura from "$lib/nura/Nura.svelte";
   import { vault } from "$lib/vault/api";
   import Notices from "$lib/settings/Notices.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
-  import { call, undoLast } from "./call";
+  import { call, changed, undoLast } from "./call";
   import Island from "./Island.svelte";
   import Palette from "./Palette.svelte";
   import { places, sectionOf } from "./places";
@@ -26,6 +29,12 @@
 
   onMount(() => {
     void prefs.load().catch(() => {});
+    // The plan file download, if the user turned it on. Rust does nothing until a week has passed.
+    void cmsDownload.check(false).then((done) => {
+      const text = launchText(done);
+      if (text) toast.info(text);
+      if (done.imported.length > 0) changed.dispatchEvent(new Event("change"));
+    }).catch(() => {});
     void (async () => {
       if (page.url.pathname === "/" && !page.url.search) {
         const last = await call<string | null>("draft_load", { key: "view:last" }).catch(() => null);

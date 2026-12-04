@@ -1,8 +1,9 @@
 # Nura
 
 Nura keeps an insurance agent's book of customers on their Mac, encrypted.
-It is built with Tauri, SvelteKit and shadcn-svelte, and it never connects to
-a network.
+It is built with Tauri, SvelteKit and shadcn-svelte. It connects to nothing,
+except an optional download of public Medicare plan files from www.cms.gov,
+which stays off until the user turns it on.
 
 OpenSpec holds the plan in `openspec/changes/build-local-desktop-app` and
 `openspec/changes/scan-printouts`.

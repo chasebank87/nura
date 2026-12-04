@@ -59,7 +59,7 @@
 </script>
 
 <Hero title="Add from CMS data" detail="The search stays on this Mac." >
-  {#snippet actions()}<Button variant="secondary" href="/plans">Back to plans</Button>{/snippet}
+  {#snippet actions()}<Button variant="secondary" href="/plans/compare?year={year}{customer ? `&customer=${customer}` : ""}">Compare plans</Button><Button variant="secondary" href="/plans">Back to plans</Button>{/snippet}
 </Hero>
 {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
 <Section from={setup}>

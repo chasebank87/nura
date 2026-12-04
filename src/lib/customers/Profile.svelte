@@ -77,7 +77,7 @@
       <!-- Built only while it shows, so a revealed value goes away with the tab. -->
       <Tabs.Content value="Overview" class="mt-2">{#if tab === "Overview"}<div class="split">
         <div class="grid gap-3.5">
-          <section class="card"><div class="flex items-center gap-2"><h2 class="flex-1">Policies</h2><Button size="sm" variant="secondary" href="/policies/new?customer={id}">New policy</Button></div>
+          <section class="card"><div class="flex items-center gap-2"><h2 class="flex-1">Policies</h2><Button size="sm" variant="secondary" href="/plans/compare?customer={id}">Compare plans</Button><Button size="sm" variant="secondary" href="/policies/new?customer={id}">New policy</Button></div>
             <Section from={related}>{#snippet children(x)}
               {#if x.policies.length === 0}<p class="text-muted-foreground mt-2">No policies yet.</p>{/if}
               <ul class="mt-2 grid gap-3">{#each x.policies.slice(0, 5) as p (p.id)}{@const s = standings[String(p.standing)]}<li class="flex items-center gap-3"><span class="min-w-0 flex-1"><a class="font-bold" href="/policies/{p.id}">{p.plan_name}</a><span class="text-muted-foreground block text-sm">{p.effective_date ? `Effective ${day(String(p.effective_date))}` : "Effective date not set"}{p.end_date ? `, last day ${day(String(p.end_date))}` : ""}</span></span><Chip tone={s[1]}>{s[0]}</Chip></li>{/each}</ul>
@@ -117,9 +117,9 @@
       </div>{/if}</Tabs.Content>
       <Tabs.Content value="Policies" class="mt-2"><Section from={related}>{#snippet children(x)}
         <section class="card">
-          {#if x.policies.length === 0}<Empty title="No policies yet" detail="Add the first policy for {r.name}."><Button href="/policies/new?customer={id}">New policy</Button></Empty>
+          {#if x.policies.length === 0}<Empty title="No policies yet" detail="Add the first policy for {r.name}."><Button href="/policies/new?customer={id}">New policy</Button><Button variant="secondary" href="/plans/compare?customer={id}">Compare plans</Button></Empty>
           {:else}
-            <div class="mb-2 flex items-center gap-2"><h2 class="flex-1">Policies</h2><Button size="sm" href="/policies/new?customer={id}">New policy</Button></div>
+            <div class="mb-2 flex items-center gap-2"><h2 class="flex-1">Policies</h2><Button size="sm" variant="secondary" href="/plans/compare?customer={id}">Compare plans</Button><Button size="sm" href="/policies/new?customer={id}">New policy</Button></div>
             <div class="overflow-x-auto"><table><thead><tr><th scope="col">Plan</th><th scope="col">Carrier</th><th scope="col">Status</th><th scope="col">Effective</th><th scope="col">Last day</th><th scope="col" class="num">Expected monthly</th></tr></thead>
               <tbody>{#each x.policies as p (p.id)}{@const s = standings[String(p.standing)]}<tr><td><a class="font-bold" href="/policies/{p.id}">{p.plan_name}</a></td><td>{p.carrier}</td><td><Chip tone={s[1]}>{s[0]}</Chip></td><td>{day(p.effective_date as string | null)}</td><td>{day(p.end_date as string | null)}</td><td class="num">{money(p.residual as number | null)}</td></tr>{/each}</tbody></table></div>
           {/if}

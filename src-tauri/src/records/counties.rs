@@ -35,6 +35,84 @@ pub fn known(fips: &str) -> bool {
     NAMES.contains_key(fips)
 }
 
+/// Where a state and county name from a CMS file points.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    County(&'static str),
+    /// "All Counties": every county in the state.
+    State(Vec<&'static str>),
+    /// Puerto Rico and the other territories, which this list does not have.
+    Territory,
+    Unknown,
+}
+
+/// Names that still differ after normalizing, mostly counties renamed after this list was made.
+/// Each maps a state and a CMS spelling to the code this list uses.
+const SPELLINGS: &[(&str, &str, &str)] = &[
+    ("SD", "Oglala Lakota", "46113"),
+    ("AK", "Kusilvak", "02270"),
+    ("AK", "Chugach", "02261"),
+    ("AK", "Copper River", "02261"),
+    ("AK", "Petersburg", "02280"),
+    ("AK", "Wrangell", "02280"),
+    ("AK", "Prince of Wales-Hyder", "02201"),
+    ("AK", "Hoonah-Angoon", "02232"),
+];
+
+/// Lower case, without the county word, with "St." as "saint", and without spaces, periods, apostrophes,
+/// hyphens and accents. "De Kalb", "DeKalb County" and "Dekalb" are the same.
+pub fn normalize(name: &str) -> String {
+    let mut text = name.trim().to_lowercase();
+    for word in [" city and borough", " census area", " municipality", " borough", " parish", " county"] {
+        if let Some(cut) = text.strip_suffix(word) {
+            text = cut.to_owned();
+            break;
+        }
+    }
+    let words: Vec<&str> = text
+        .split(' ')
+        .map(|w| match w {
+            "st." | "st" => "saint",
+            "ste." | "ste" => "sainte",
+            other => other,
+        })
+        .collect();
+    words
+        .concat()
+        .chars()
+        .filter(|c| !matches!(c, '.' | '\'' | '\u{2019}' | '-'))
+        .map(|c| match c {
+            'ñ' => 'n',
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
+static BY_NAME: LazyLock<HashMap<(&'static str, String), &'static str>> = LazyLock::new(|| {
+    DATA.iter()
+        .flat_map(|s| s.3.iter().map(move |(fips, name)| ((s.1.as_str(), normalize(name)), fips.as_str())))
+        .collect()
+});
+
+/// Matches a state's two letters and a county name as CMS writes them. Nothing is guessed.
+pub fn place(state: &str, county: &str) -> Place {
+    let state = state.trim().to_ascii_uppercase();
+    let Some(found) = DATA.iter().find(|s| s.1 == state) else { return Place::Territory };
+    if county.trim().eq_ignore_ascii_case("All Counties") {
+        return Place::State(found.3.iter().map(|(fips, _)| fips.as_str()).collect());
+    }
+    let key = normalize(county);
+    if let Some((_, _, fips)) = SPELLINGS.iter().find(|(s, name, _)| *s == state && normalize(name) == key) {
+        return Place::County(fips);
+    }
+    BY_NAME.get(&(found.1.as_str(), key)).map_or(Place::Unknown, |fips| Place::County(fips))
+}
+
 /// ZIP code tabulation areas from the 2010 census. `zips.txt` names its source.
 static ZIPS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
     let mut out: HashMap<_, Vec<_>> = HashMap::new();
@@ -97,6 +175,42 @@ mod tests {
         assert!(ZIPS.keys().all(|z| z.len() == 5 && z.bytes().all(|b| b.is_ascii_digit())));
         assert!(ZIPS.values().all(|c| c.is_sorted()));
         assert!(include_str!("zips.txt").starts_with("# ZIP code tabulation areas"));
+    }
+
+    #[test]
+    fn cms_county_names_match_known_codes_and_nothing_is_guessed() {
+        for (state, name, fips) in [
+            ("IN", "De Kalb", "18033"),
+            ("IN", "DeKalb", "18033"),
+            ("GA", "DeKalb", "13089"),
+            ("IL", "LaSalle", "17099"),
+            ("LA", "LaSalle", "22059"),
+            ("MO", "St. Louis City", "29510"),
+            ("MO", "St. Louis", "29189"),
+            ("MO", "Ste. Genevieve", "29186"),
+            ("MD", "Baltimore City", "24510"),
+            ("PA", "McKean", "42083"),
+            ("VA", "James City", "51095"),
+            ("MD", "Prince George's", "24033"),
+            ("NM", "Doña Ana", "35013"),
+            ("SD", "Oglala Lakota", "46113"),
+            ("AK", "Kusilvak", "02270"),
+            ("NV", "Carson City", "32510"),
+            ("FL", "Miami-Dade", "12086"),
+        ] {
+            assert_eq!(place(state, name), Place::County(fips), "{state} {name}");
+        }
+        assert_eq!(place("PR", "San Juan"), Place::Territory);
+        assert_eq!(place("GU", "All Counties"), Place::Territory);
+        assert_eq!(place("OH", "Example"), Place::Unknown);
+        assert_eq!(place("KY", "Hamilton"), Place::Unknown, "a name from another state is not used");
+        assert_eq!(BY_NAME.len(), NAMES.len(), "no two counties of a state normalize alike");
+        let Place::State(all) = place("oh", "All Counties") else { panic!("whole state") };
+        assert_eq!(all.len(), 88);
+        assert!(all.contains(&"39165"));
+        for (state, name, fips) in SPELLINGS {
+            assert_eq!(find(fips).map(|f| f.1), Some(*state), "{name}");
+        }
     }
 
     #[test]
