@@ -1,0 +1,95 @@
+<script lang="ts">
+  import { goto } from "$app/navigation";
+  import { toast } from "svelte-sonner";
+  import Ask from "$lib/app/Ask.svelte";
+  import { asError, explain } from "$lib/app/call";
+  import Chip from "$lib/app/Chip.svelte";
+  import DataList, { type Column, type Filter } from "$lib/app/DataList.svelte";
+  import Empty from "$lib/app/Empty.svelte";
+  import { day, plural, todayText } from "$lib/app/format";
+  import Hero from "$lib/app/Hero.svelte";
+  import { Loaded } from "$lib/app/load.svelte";
+  import Section from "$lib/app/Section.svelte";
+  import { Button } from "$lib/components/ui/button";
+  import { consent, contact, counties, countyName, customers, list as parse, statuses, statusName, statusTone, whyName, type Listed, type Review } from "$lib/customers/api";
+  import { exportProblem } from "$lib/reports/api";
+  import CustomerCard from "$lib/customers/CustomerCard.svelte";
+
+  const list = new Loaded(customers.list);
+  const types = new Loaded(customers.planTypes);
+  const places = new Loaded(counties);
+  const county = (c: Listed) => countyName(places.data, c.county_fips);
+  const columns: Column<Listed>[] = [
+    { key: "name", label: "Name", value: (c) => c.name },
+    { key: "status", label: "Status", value: (c) => statusName(c.status) },
+    { key: "consent", label: "Consent", value: (c) => consent(c).text },
+    { key: "county", label: "County", value: county },
+    { key: "follow", label: "Follow-up", value: (c) => c.next_follow_up },
+    { key: "in_force", label: "In force", value: (c) => c.in_force, numeric: true },
+  ];
+  const filters = $derived<Filter<Listed>[]>([
+    ...statuses.map(([key, label]) => ({ label, match: (c: Listed) => c.status === key })),
+    { label: "Follow-up due", match: (c) => c.next_follow_up !== null && c.next_follow_up <= todayText() },
+    { label: "Needs review", match: (c) => parse(c.review).length > 0 },
+    { label: "County unknown", match: (c) => !c.county_fips },
+    ...(types.data ?? []).filter((t) => t.active || list.data?.some((c) => parse(c.interests).includes(t.id)))
+      .map((t) => ({ key: t.id, label: `Interested in ${t.name}`, match: (c: Listed) => parse(c.interests).includes(t.id) })),
+  ]);
+
+  let exporting = $state(false);
+  let chosen = $state<string[]>([]);
+  let review = $state<Review>();
+  let problem = $state("");
+  const reasons = $derived(Object.entries((review?.excluded ?? []).reduce<Record<string, number>>((n, p) => ({ ...n, [p.why]: (n[p.why] ?? 0) + 1 }), {})));
+
+  async function askExport(rows: Listed[]) {
+    chosen = rows.map((r) => r.id);
+    review = undefined;
+    problem = "";
+    exporting = true;
+    try {
+      review = await contact.mailing(chosen);
+    } catch (error) {
+      problem = explain(asError(error));
+    }
+  }
+
+  async function save() {
+    try {
+      const done = await contact.exportMailing(chosen);
+      if (done) toast.success(`Saved ${plural(done.included.length, "customer")}. ${done.excluded.length.toLocaleString()} left out.`);
+      return done !== null;
+    } catch (error) {
+      problem = exportProblem(asError(error));
+      return false;
+    }
+  }
+</script>
+
+<Hero title="Customers" detail={list.data ? plural(list.data.length, "person", "people") : ""} mood="wave">
+  {#snippet actions()}<Button variant="secondary" href="/customers/scan">Scan printouts</Button><Button variant="secondary" href="/customers/import">Import CSV</Button><Button href="/customers/new">New customer</Button>{/snippet}
+</Hero>
+<Section from={list}>
+  {#snippet children(rows)}
+    <DataList name="customers" {rows} {columns} {filters} find={(c) => `${c.name} ${c.email ?? ""} ${c.phone ?? ""}`} href={(c) => `/customers/${c.id}`}>
+      {#snippet card(c)}<CustomerCard customer={c} county={county(c)} />{/snippet}
+      {#snippet cell(c, key)}
+        {#if key === "status"}<Chip tone={statusTone(c.status)}>{statusName(c.status)}</Chip>
+        {:else if key === "consent"}<Chip tone={consent(c).tone}>{consent(c).text}</Chip>
+        {:else if key === "county"}{county(c) ?? "Unknown"}
+        {:else if key === "follow"}{c.next_follow_up ? day(c.next_follow_up) : "None"}
+        {:else if key === "in_force"}{c.in_force}{:else}{c.name}{/if}
+      {/snippet}
+      {#snippet selection(picked)}<Button size="sm" variant="secondary" onclick={() => askExport(picked)}>Mailing export</Button><Button size="sm" onclick={() => goto("/tasks/group", { state: { customers: picked.map((c) => c.id) } })}>Add tasks</Button>{/snippet}
+      {#snippet empty()}<Empty title="Nobody here yet" detail="Add your first customer or bring in a list."><Button href="/customers/new">New customer</Button><Button variant="secondary" href="/customers/import">Import CSV</Button></Empty>{/snippet}
+    </DataList>
+  {/snippet}
+</Section>
+
+<Ask bind:open={exporting} title="Export a mailing list?" detail="The file has names, addresses, ZIPs and counties. It will not be encrypted, so anyone who opens it can read it." action="Choose where to save" disabled={!review || review.included.length === 0} onconfirm={save}>
+  {#if problem}<p class="problem text-destructive" role="alert">{problem}</p>{/if}
+  {#if review}
+    <p><b>{plural(review.included.length, "customer")} included.</b> Only people who allow mail and have an address.</p>
+    {#if reasons.length}<p>Left out: {review.excluded.length.toLocaleString()}</p><ul class="list-disc pl-5">{#each reasons as [why, n] (why)}<li>{whyName[why]}: {n.toLocaleString()}</li>{/each}</ul>{/if}
+  {:else if !problem}<p role="status">Checking permission</p>{/if}
+</Ask>

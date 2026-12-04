@@ -1,0 +1,67 @@
+<script lang="ts">
+  import { goto } from "$app/navigation";
+  import { act } from "$lib/app/call";
+  import Chip from "$lib/app/Chip.svelte";
+  import Empty from "$lib/app/Empty.svelte";
+  import { plural, todayText } from "$lib/app/format";
+  import Hero from "$lib/app/Hero.svelte";
+  import { Loaded } from "$lib/app/load.svelte";
+  import Section from "$lib/app/Section.svelte";
+  import { Button } from "$lib/components/ui/button";
+  import { plans, salesYear, yearName, type Candidate } from "$lib/plans/api";
+
+  let to = $state(salesYear(todayText()));
+  // svelte-ignore state_referenced_locally
+  let from = $state<number | null>(to - 1);
+  const years = new Loaded(async () => [...new Set((await plans.list()).map((p) => p.plan_year))].sort((a, b) => (b ?? 0) - (a ?? 0)));
+  const list = new Loaded(() => plans.copyCandidates(from, to));
+  let chosen = $state<string[]>([]);
+  $effect(() => {
+    void [from, to];
+    chosen = [];
+    void list.reload();
+  });
+  const note = (c: Candidate) => (c.exists ? ["Already in the new year", "plain"] : c.cms === "county_not_listed" || c.cms === "no_area" ? [`Found in ${to} CMS data`, "good"]
+    : c.cms === "id_absent" ? [`Not in ${to} CMS data`, "warn"] : c.cms === "no_dataset" ? [`No ${to} CMS data`, "plain"] : ["Can't be checked", "plain"]) as [string, "plain"];
+  const selected = $derived(chosen.filter((id) => list.data?.some((c) => c.id === id && !c.exists)));
+
+  async function copy() {
+    if (await act(() => plans.copy(selected, to), `Copied ${plural(selected.length, "plan")} to ${to}`)) await goto("/plans");
+  }
+</script>
+
+<Hero title="Copy to a new year" detail="Copies need a check. The old plans and their policies don't change.">
+  {#snippet actions()}
+    <Button variant="secondary" href="/plans">Cancel</Button>
+    <Button disabled={selected.length === 0 || from === to} onclick={copy}>Copy {plural(selected.length, "plan")}</Button>
+  {/snippet}
+</Hero>
+<section class="card two">
+  <label class="grid gap-1.5 font-semibold">From
+    <select class="select" bind:value={from}>
+      {#if years.data && !years.data.includes(from)}<option value={from}>{yearName(from)}</option>{/if}
+      {#each years.data ?? [] as y (y)}<option value={y}>{yearName(y)}</option>{/each}
+    </select>
+  </label>
+  <label class="grid gap-1.5 font-semibold">To
+    <select class="select" bind:value={to}>{#each [-1, 0, 1, 2] as n (n)}{@const y = Number(todayText().slice(0, 4)) + n}<option value={y}>{y}</option>{/each}</select>
+  </label>
+</section>
+<Section from={list}>
+  {#snippet children(rows)}
+    <section class="card">
+      {#if from === to}<Empty mood="happy" title="Choose two different years" />
+      {:else if rows.length === 0}<Empty mood="happy" title="No plans in {yearName(from)}" detail="Retired plans are left out. Choose another year." />
+      {:else}
+        <ul class="grid gap-2">
+          {#each rows as c (c.id)}
+            <li class="flex flex-wrap items-center gap-2">
+              <label class="flex min-w-48 flex-1 items-center gap-2 font-semibold"><input type="checkbox" value={c.id} bind:group={chosen} disabled={c.exists} />{c.name}</label>
+              <span class="text-muted-foreground text-sm">{c.carrier}</span><Chip tone={note(c)[1]}>{note(c)[0]}</Chip>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/snippet}
+</Section>

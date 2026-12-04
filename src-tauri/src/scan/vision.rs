@@ -1,0 +1,257 @@
+//! The Swift side: opening files, drawing pages, reading text, and devices. Everything stays in memory.
+
+use std::ffi::{CString, c_char, c_void};
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::{ink::Gray, pieces::Reading};
+use crate::error::{AppError, Reason, Result, invalid};
+
+// SAFETY: these match swift/Scan.swift. Swift copies the bytes it is given before returning.
+unsafe extern "C" {
+    fn ns_scan_free(bytes: *mut u8);
+    fn ns_scan_open(bytes: *const u8, len: isize, count: *mut isize) -> *mut c_void;
+    fn ns_scan_close(handle: *mut c_void);
+    fn ns_scan_page(handle: *mut c_void, index: isize, len: *mut isize) -> *mut u8;
+    fn ns_scan_read(bytes: *const u8, len: isize, turn: i32, auto: bool, out_len: *mut isize) -> *mut u8;
+    fn ns_scan_halt(on: bool);
+    fn ns_scan_again(
+        bytes: *const u8,
+        len: isize,
+        boxes: *const f64,
+        count: isize,
+        out_len: *mut isize,
+    ) -> *mut u8;
+    fn ns_scan_cover(
+        bytes: *const u8,
+        len: isize,
+        boxes: *const f64,
+        count: isize,
+        out_len: *mut isize,
+    ) -> *mut u8;
+    fn ns_scan_devices_run(on: bool);
+    fn ns_scan_devices_state(len: *mut isize) -> *mut u8;
+    fn ns_scan_devices_scan(id: *const c_char);
+    fn ns_scan_devices_stop();
+    fn ns_scan_devices_take(len: *mut isize) -> *mut u8;
+    fn ns_scan_camera_menu();
+}
+
+/// Copies what Swift made and gives its memory back.
+fn take(bytes: *mut u8, len: isize) -> Option<Zeroizing<Vec<u8>>> {
+    if bytes.is_null() {
+        return None;
+    }
+    let out = unsafe { std::slice::from_raw_parts(bytes, len as usize) }.to_vec();
+    unsafe { ns_scan_free(bytes) };
+    Some(Zeroizing::new(out))
+}
+
+/// An opened PDF or image.
+pub struct File {
+    handle: *mut c_void,
+    pub pages: usize,
+}
+
+impl File {
+    /// Fails for a file that is damaged, protected or of another kind.
+    pub fn open(bytes: &[u8]) -> Result<Self> {
+        let mut count = 0isize;
+        let handle = unsafe { ns_scan_open(bytes.as_ptr(), bytes.len() as isize, &mut count) };
+        if handle.is_null() {
+            return invalid("file", Reason::Format);
+        }
+        Ok(Self { handle, pages: count as usize })
+    }
+
+    /// One page as a JPEG.
+    pub fn page(&self, index: usize) -> Result<Zeroizing<Vec<u8>>> {
+        let mut len = 0isize;
+        let bytes = unsafe { ns_scan_page(self.handle, index as isize, &mut len) };
+        take(bytes, len).ok_or(AppError::Invalid { field: "file", reason: Reason::Format })
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        unsafe { ns_scan_close(self.handle) };
+    }
+}
+
+#[derive(Deserialize)]
+struct Found {
+    width: u32,
+    height: u32,
+    readings: Vec<Reading>,
+}
+
+/// A page that was straightened and looked at.
+pub struct Text {
+    pub width: u32,
+    pub height: u32,
+    pub readings: Vec<Reading>,
+    /// The straightened picture, when the page had to be turned.
+    pub picture: Option<Zeroizing<Vec<u8>>>,
+    pub gray: Gray,
+}
+
+/// Takes the next part of an answer, which has its size before it.
+fn part<'a>(rest: &mut &'a [u8], size: impl Fn(u32) -> usize) -> Result<&'a [u8]> {
+    let n = number(rest)?;
+    let (head, tail) = rest.split_at_checked(size(n)).ok_or(AppError::Damaged)?;
+    *rest = tail;
+    Ok(head)
+}
+
+fn number(rest: &mut &[u8]) -> Result<u32> {
+    let (head, tail) = rest.split_at_checked(4).ok_or(AppError::Damaged)?;
+    *rest = tail;
+    Ok(u32::from_le_bytes(head.try_into().map_err(|_| AppError::Damaged)?))
+}
+
+fn parse(out: &[u8]) -> Result<Text> {
+    let mut rest = out;
+    let json = part(&mut rest, |n| n as usize)?;
+    let found: Found = serde_json::from_slice(json).map_err(|_| AppError::Damaged)?;
+    let picture = part(&mut rest, |n| n as usize)?;
+    let (width, height) = (number(&mut rest)? as usize, number(&mut rest)? as usize);
+    if rest.len() != width * height {
+        return Err(AppError::Damaged);
+    }
+    Ok(Text {
+        width: found.width,
+        height: found.height,
+        readings: found.readings,
+        picture: (!picture.is_empty()).then(|| Zeroizing::new(picture.to_vec())),
+        gray: Gray { width, height, bytes: rest.to_vec() },
+    })
+}
+
+/// Stops reading between two parts of a page. The page is read again later.
+pub fn halt(on: bool) {
+    unsafe { ns_scan_halt(on) };
+}
+
+/// Straightens a page picture and reads it in overlapping parts.
+pub fn read(image: &[u8], turn: i32, auto: bool) -> Result<Text> {
+    let mut len = 0isize;
+    let bytes = unsafe { ns_scan_read(image.as_ptr(), image.len() as isize, turn, auto, &mut len) };
+    parse(&take(bytes, len).ok_or(AppError::Damaged)?)
+}
+
+/// Looks at some places once more. The boxes are measured in page widths.
+pub fn again(image: &[u8], boxes: &[[f64; 4]]) -> Result<Vec<Reading>> {
+    let mut len = 0isize;
+    let bytes = unsafe {
+        ns_scan_again(
+            image.as_ptr(),
+            image.len() as isize,
+            boxes.as_ptr().cast(),
+            boxes.len() as isize,
+            &mut len,
+        )
+    };
+    Ok(parse(&take(bytes, len).ok_or(AppError::Damaged)?)?.readings)
+}
+
+/// The picture with these boxes painted over, as a new JPEG. The boxes are measured in page widths.
+pub fn cover(image: &[u8], boxes: &[[f64; 4]]) -> Result<Zeroizing<Vec<u8>>> {
+    let mut len = 0isize;
+    let bytes = unsafe {
+        ns_scan_cover(
+            image.as_ptr(),
+            image.len() as isize,
+            boxes.as_ptr().cast(),
+            boxes.len() as isize,
+            &mut len,
+        )
+    };
+    take(bytes, len).ok_or(AppError::Damaged)
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Scanner {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Devices {
+    /// "idle", "opening" or "scanning".
+    pub state: String,
+    pub problem: Option<String>,
+    pub scanners: Vec<Scanner>,
+    /// Pages that arrived and were not taken yet.
+    pub waiting: usize,
+}
+
+pub fn devices_run(on: bool) {
+    unsafe { ns_scan_devices_run(on) };
+}
+
+pub fn devices() -> Result<Devices> {
+    let mut len = 0isize;
+    let bytes = unsafe { ns_scan_devices_state(&mut len) };
+    let json = take(bytes, len).ok_or(AppError::Storage)?;
+    serde_json::from_slice(&json).map_err(|_| AppError::Storage)
+}
+
+pub fn scan(id: &str) -> Result<()> {
+    let id = CString::new(id).map_err(|_| AppError::NotFound)?;
+    unsafe { ns_scan_devices_scan(id.as_ptr()) };
+    Ok(())
+}
+
+pub fn stop_scan() {
+    unsafe { ns_scan_devices_stop() };
+}
+
+pub fn taken() -> Option<Zeroizing<Vec<u8>>> {
+    let mut len = 0isize;
+    let bytes = unsafe { ns_scan_devices_take(&mut len) };
+    take(bytes, len)
+}
+
+pub fn camera_menu() {
+    unsafe { ns_scan_camera_menu() };
+}
+
+#[cfg(test)]
+pub mod test {
+    use serde_json::json;
+
+    unsafe extern "C" {
+        fn ns_scan_draw_for_test(bytes: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
+        fn ns_scan_sheet_for_test(bytes: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
+    }
+
+    /// One piece of text at x, y and size.
+    pub type Piece = (f64, f64, f64, &'static str);
+
+    /// Draws invented pages of 1700 by 1100 dots. A PDF holds them all and a picture only the first.
+    pub fn draw(pages: &[Vec<Piece>], turn: f64, pdf: bool) -> Vec<u8> {
+        let pages: Vec<Vec<_>> = pages
+            .iter()
+            .map(|p| {
+                p.iter()
+                    .map(|(x, y, size, text)| json!({ "x": x, "y": y, "size": size, "text": text }))
+                    .collect()
+            })
+            .collect();
+        let (width, height) = if pdf { (850, 550) } else { (1700, 1100) };
+        let spec = json!({ "width": width, "height": height, "turn": turn, "pdf": pdf, "font": "Helvetica", "pages": pages });
+        let spec = serde_json::to_vec(&spec).unwrap();
+        let mut len = 0isize;
+        let bytes = unsafe { ns_scan_draw_for_test(spec.as_ptr(), spec.len() as isize, &mut len) };
+        super::take(bytes, len).unwrap().to_vec()
+    }
+
+    /// A scanned spreadsheet print, as a PDF that holds only pictures.
+    pub fn sheet(spec: &serde_json::Value) -> Vec<u8> {
+        let spec = serde_json::to_vec(spec).unwrap();
+        let mut len = 0isize;
+        let bytes = unsafe { ns_scan_sheet_for_test(spec.as_ptr(), spec.len() as isize, &mut len) };
+        super::take(bytes, len).unwrap().to_vec()
+    }
+}

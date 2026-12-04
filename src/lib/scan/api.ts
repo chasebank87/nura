@@ -1,0 +1,103 @@
+import { asError, call, explain, type Receipt } from "$lib/app/call";
+import type { Likely } from "$lib/customers/api";
+
+export type Spot = { page: string; x: number; y: number; w: number; h: number };
+export type Page = {
+  id: string; name: string; state: "waiting" | "read" | "unread"; width: number | null; height: number | null; turn: number;
+  seen: boolean; twin: boolean; unclear: boolean; manual: boolean; hidden: [number, number, number, number][];
+  /** Found on a spreadsheet print: where each column starts at the top and at the bottom, in page widths. */
+  columns: { edges: [number, number][]; named: boolean; sure: boolean } | null;
+};
+/** A word of a layout that is given a meaning once. */
+export type WordView = { text: string; count: number; meaning: string; plan_type: string; confirmed: boolean; cut: boolean; spot: Spot | null };
+export type Extra = { carrier: string; statuses: Record<string, string>; products: Record<string, { name: string; plan_type: string }> };
+export type Group = {
+  signature: string; kind: "sheet" | "table" | "form" | "manual"; headings: string[]; secret: boolean[]; mapping: (string | null)[];
+  remembered: boolean; confirmed: boolean; records: number; samples: string[][]; extra: Extra; statuses: WordView[]; products: WordView[];
+};
+export type Lines = Record<"printed" | "records" | "left" | "unclear" | "unread" | "typed" | "dismissed", number>;
+export type Totals = Record<"pages" | "read" | "unread" | "waiting" | "found" | "added" | "updated" | "skipped" | "approved" | "open" | "people" | "people_approved" | "policies_added" | "policies_updated" | "policies_none", number> & { lines: Lines };
+export type LeftOut = { page: string; text: string; why: "title" | "heading" | "footer" | "total" | "no_record" };
+export type Status = { started: boolean; running: boolean; pages: Page[]; groups: Group[]; left_out: LeftOut[]; totals: Totals };
+export type Added = { pages: number; problem: string | null };
+export type State = "open" | "approved" | "skipped" | "added" | "updated";
+export type Summary = { id: string; name: string; state: State; signature: string; page: string; open: number; twins: number; clear: boolean; lines: number; policies: number };
+export type Read = {
+  field: string; read: string; value: string | null; marks: string[]; settled: boolean; edited: boolean; reordered: boolean; others: string[]; spots: Spot[];
+};
+export type Cell = { text: string; spots: Spot[]; hidden: boolean };
+export type Detail = {
+  id: string; state: State; reads: Read[]; doubts: string[]; seen: boolean; checked: boolean; likely: Likely[];
+  action: "add" | "update" | null; target: string | null; fields: string[]; cells: Cell[];
+  carrier: string; lines: LineView[]; offers: Near[]; apart: Near[];
+};
+export type Near = { id: string; name: string };
+export type PolicyChoice = { action: "add" | "update" | "none" | null; target: string | null; fields: string[] };
+export type Existing = { id: string; customer_id: string; customer: string; plan_name: string; differences: Difference[] };
+/** One printed line of a person, with its policy. */
+export type LineView = {
+  id: string; reads: Read[]; doubts: string[]; seen: boolean; checked: boolean; open: number; choice: PolicyChoice;
+  existing: Existing | null; repeat: string | null; wants: boolean; spots: Spot[];
+};
+export type Unread = { id: string; spot: Spot; decision: "dismissed" | "typed" | null };
+export type Difference = { field: string; now: string | null; new: string };
+export type Decision = { state: "open" | "approved" | "skipped"; action?: "add" | "update" | null; target?: string | null; fields?: string[] };
+export type Outcome = { receipt: Receipt | null; totals: Totals; reopened: number; finished: boolean; complete: boolean };
+export type Word = { t: string; x: number; y: number; w: number; h: number; hidden: boolean };
+export type Line = { text: string; y: number; words: Word[] };
+export type Manual = { dividers: number[]; starts: number[]; heading: number | null };
+export type Devices = { state: "idle" | "opening" | "scanning"; problem: string | null; scanners: { id: string; name: string }[]; waiting: number; added: number; problems: string[] };
+
+export const scan = {
+  status: () => call<Status>("scan_status"),
+  start: (confirmed: boolean) => call<void>("scan_start", { confirmed }),
+  add: (token: string) => call<Added>("scan_add", { token }),
+  image: (page: string) => call<ArrayBuffer>("scan_page_image", { page }),
+  move: (page: string, to: number) => call<void>("scan_page_move", { page, to }),
+  turn: (page: string) => call<void>("scan_page_turn", { page }),
+  removePage: (page: string) => call<void>("scan_page_remove", { page }),
+  read: () => call<void>("scan_read"),
+  stop: () => call<void>("scan_stop"),
+  progress: () => call<{ running: boolean; done: number; total: number }>("scan_progress"),
+  lines: (page: string) => call<[Line[], Manual | null]>("scan_lines", { page }),
+  mark: (page: string, manual: Manual | null) => call<void>("scan_mark", { page, manual }),
+  match: (signature: string, mapping: (string | null)[], extra: Extra | null = null) => call<void>("scan_match", { signature, mapping, extra }),
+  columns: (pages: string[]) => call<void>("scan_columns", { pages }),
+  unread: () => call<Unread[]>("scan_unread"),
+  decideLine: (id: string, decision: Unread["decision"]) => call<void>("scan_unread_decide", { id, decision }),
+  join: (id: string, other: string | null) => call<void>("scan_join", { id, with: other }),
+  policy: (id: string, action: PolicyChoice["action"], fields: string[] = []) => call<void>("scan_policy", { id, action, fields }),
+  records: () => call<Summary[]>("scan_records"),
+  record: (id: string) => call<Detail>("scan_record", { id }),
+  differences: (id: string, customer: string) => call<Difference[]>("scan_differences", { id, customer }),
+  edit: (id: string, field: string, value: string | null) => call<void>("scan_edit", { id, field, value }),
+  settle: (id: string, field: string, right: boolean) => call<void>("scan_settle", { id, field, right }),
+  decide: (id: string, decision: Decision) => call<void>("scan_decide", { id, decision }),
+  approveClear: (expected: number) => call<void>("scan_approve_clear", { expected }),
+  finish: (status: string, keep: boolean, finish: boolean) => call<Outcome>("scan_finish", { status, keep, finish }),
+  discard: () => call<void>("scan_discard"),
+  devices: () => call<Devices>("scan_devices"),
+  closeDevices: () => call<void>("scan_devices_close"),
+  scanner: (id: string) => call<void>("scan_scanner_start", { id }),
+  camera: () => call<void>("scan_camera"),
+};
+
+export function explainScan(raw: unknown): string {
+  const error = asError(raw);
+  if (error.code === "busy") return "Nura is still reading or adding pages. Wait until it is done.";
+  if (error.code === "conflict") return "Something changed meanwhile. Look at it again. Nothing was overwritten.";
+  if (error.code === "damaged") return "A page picture is missing or damaged. Remove that page and add it again.";
+  if (error.code !== "invalid") return explain(error);
+  if (error.field === "record") return "Some values still need a look.";
+  if (error.field === "action") return "This may be someone you already have. Choose what to do first.";
+  if (error.field === "fields") return "Choose at least one value to change.";
+  if (error.field === "target") return "Another record already updates this customer, or the customer is gone.";
+  if (error.field === "carrier") return "Enter the carrier on the Match step first.";
+  if (error.field === "policy_owner") return "That policy belongs to a customer you have. Choose to update them, or leave the policy as it is.";
+  if (error.field === "policy") return "Another line already updates this policy, or the policy is gone.";
+  if (error.field === "mapping" && error.reason === "required") return "Match the columns first.";
+  if (error.field === "mapping") return "Each field can be used once. Use Name, or First name and Last name.";
+  if (error.field === "records") return "That is more than 10,000 records. Remove some pages and scan them separately.";
+  if (error.field === "starts") return "Mark at least one line that starts a record.";
+  return explain(error);
+}

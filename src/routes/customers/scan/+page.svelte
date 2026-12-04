@@ -1,0 +1,168 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import Ask from "$lib/app/Ask.svelte";
+  import { changed, offerUndo } from "$lib/app/call";
+  import { plural } from "$lib/app/format";
+  import Hero from "$lib/app/Hero.svelte";
+  import { Loaded } from "$lib/app/load.svelte";
+  import Section from "$lib/app/Section.svelte";
+  import { Button } from "$lib/components/ui/button";
+  import Nura from "$lib/nura/Nura.svelte";
+  import { explainScan, scan, type Outcome, type Page } from "$lib/scan/api";
+  import Confirm from "$lib/scan/Confirm.svelte";
+  import Counts from "$lib/scan/Counts.svelte";
+  import Finish from "$lib/scan/Finish.svelte";
+  import Mark from "$lib/scan/Mark.svelte";
+  import Match from "$lib/scan/Match.svelte";
+  import Pages from "$lib/scan/Pages.svelte";
+  import People from "$lib/scan/People.svelte";
+  import Review from "$lib/scan/Review.svelte";
+  import Working from "$lib/scan/Working.svelte";
+  import { policyChoices } from "$lib/scan/words";
+  import { burst } from "$lib/today/burst";
+
+  type Step = "pages" | "match" | "review" | "finish";
+  const status = new Loaded(scan.status);
+  const steps: [Step, string][] = [["pages", "Pages"], ["match", "Match"], ["review", "Review"], ["finish", "Finish"]];
+  let chosen = $state<Step>();
+  let reading = $state(false);
+  let busy = $state(false);
+  let problem = $state("");
+  let dropping = $state(false);
+  let marking = $state<Page>();
+  let done = $state.raw<Outcome>();
+  let party = $state<HTMLElement>();
+
+  const data = $derived(status.data);
+  // Where a scan that was left goes on.
+  const step = $derived<Step>(chosen ?? (!data || data.totals.waiting || data.totals.found === 0 ? "pages" : data.groups.some((g) => !g.confirmed) ? "match" : "review"));
+  // A printout of policies is reviewed by person, with the lines of each.
+  const byPerson = $derived(!!data?.groups.some((g) => g.mapping.some((f) => policyChoices.some(([field]) => field === f))));
+  // A line that nobody could read still has to be decided.
+  const anything = $derived(!!data && (data.totals.found > 0 || data.totals.lines.unread + data.totals.lines.dismissed > 0));
+  // Many lines are reviewed here, so the page gives its room to them.
+  const slim = $derived(!done && !marking && !!data?.started && step === "review" && byPerson);
+  const usable = (s: Step) => s === "pages" || (!!data && (s === "match" ? data.totals.read > 0 : anything));
+  const details: Record<Step, string> = {
+    pages: "Add the pages and put them in order.", match: "Say which column is which field.", review: "Compare each record with what is printed. Nothing is added before you approve it.", finish: "Add what you approved.",
+  };
+
+  async function run(work: () => Promise<unknown>) {
+    if (busy) return false;
+    busy = true;
+    problem = "";
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      problem = explainScan(error);
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function begin() {
+    done = undefined;
+    chosen = undefined;
+    if (await run(() => scan.start(true))) await status.reload();
+  }
+
+  async function read() {
+    reading = true;
+    const ok = await run(scan.read);
+    reading = false;
+    await status.reload();
+    if (ok && status.data && !status.data.totals.waiting && status.data.totals.read) chosen = "match";
+  }
+
+  async function add(kind: string, keep: boolean, end: boolean) {
+    let outcome: Outcome | undefined;
+    await run(async () => (outcome = await scan.finish(kind, keep, end)));
+    await status.reload();
+    if (!outcome) return;
+    const { receipt, reopened, totals } = outcome;
+    if (reopened) {
+      problem = `${plural(reopened, "record")} changed meanwhile or now ${reopened === 1 ? "matches" : "match"} someone. Nothing was added. Look at ${reopened === 1 ? "it" : "them"} again.`;
+      chosen = "review";
+      return;
+    }
+    if (receipt) {
+      changed.dispatchEvent(new Event("change"));
+      offerUndo(receipt, totals.updated ? `${plural(totals.added, "customer")} added, ${totals.updated.toLocaleString()} updated` : `${plural(totals.added, "customer")} added`, "Add scanned customers");
+    }
+    if (outcome.finished) {
+      done = outcome;
+      chosen = undefined;
+      if (totals.added + totals.updated) { await tick(); burst(party, 40); }
+    } else chosen = "review";
+  }
+
+  async function discard() {
+    if (!(await run(scan.discard))) return false;
+    chosen = undefined;
+    marking = undefined;
+    await status.reload();
+  }
+
+  function mark(page: Page) { marking = page; }
+</script>
+
+{#snippet away()}
+  <Button variant="secondary" size={slim ? "sm" : undefined} href="/customers">{data?.started ? "Leave for later" : "Back to customers"}</Button>
+  {#if data?.started}<Button variant="ghost" size={slim ? "sm" : undefined} disabled={busy} onclick={() => (dropping = true)}>Discard scan</Button>{/if}
+{/snippet}
+{#if slim}<h1 class="sr-only">Scan printouts</h1>{:else}
+<Hero title="Scan printouts" detail={done ? "Finished." : data?.started ? details[step] : "Turn paper into customers that you check."}>
+  {#snippet actions()}{@render away()}{/snippet}
+</Hero>
+{/if}
+{#if reading}<Working title="Reading the pages" unit="Page" detail="The text is read on this Mac. Stopping keeps the pages that were read." />{/if}
+{#if problem && step !== "finish"}<p class="note bad" role="alert">{problem}</p>{/if}
+{#if done}
+  <section class="card grid justify-items-center gap-4 px-6 py-8 text-center">
+    <span bind:this={party}><Nura mood={done.totals.added + done.totals.updated ? "joy" : "wave"} size={130} /></span>
+    <h2 class="text-xl">{!done.complete ? "Finished, and not complete" : done.totals.added || done.totals.updated ? "Your printout is in Nura" : "The scan is finished"}</h2>
+    {#if !done.complete}<p>Some lines or records had no decision. They were not added.</p>{/if}
+    <div class="w-full max-w-sm text-left"><Counts totals={done.totals} /></div>
+    <p class="note max-w-md">Paper with customer details is still around. Store it safely, or shred it. Files that you chose are still where they were.</p>
+    <div class="flex flex-wrap justify-center gap-2"><Button href="/customers">See customers</Button><Button variant="secondary" disabled={busy} onclick={() => { done = undefined; }}>Scan more</Button></div>
+  </section>
+{:else}
+  <Section from={status}>
+    {#snippet children(s)}
+      {#if !s.started}
+        <Confirm {busy} onstart={begin} />
+      {:else if marking}
+        <Mark page={marking} number={s.pages.findIndex((p) => p.id === marking?.id) + 1} onclose={() => (marking = undefined)} ondone={async () => { marking = undefined; await status.reload(); chosen = "match"; }} />
+      {:else}
+        <div class="flex flex-wrap items-center gap-2" class:slim><nav class="steps" aria-label="Scan steps">{#each steps as [key, label], i (key)}<button type="button" aria-current={step === key ? "step" : undefined} disabled={!usable(key)} onclick={() => { problem = ""; chosen = key; void status.reload(); }}><i>{i + 1}</i>{label}</button>{/each}</nav>{#if slim}<span class="ml-auto flex gap-2">{@render away()}</span>{/if}</div>
+        {#if step === "pages"}
+          <Pages status={s} reload={status.reload} onread={read} onmark={mark} />
+          {#if s.totals.found && !s.totals.waiting}<div><Button onclick={() => (chosen = "match")}>Go on with {plural(s.totals.found, "record")}</Button></div>{/if}
+        {:else if step === "match"}
+          <Match status={s} reload={status.reload} onmark={mark} ondone={() => (chosen = "review")} />
+        {:else if step === "review" && byPerson}
+          <People status={s} reload={status.reload} onmatch={() => (chosen = "match")} onfinish={async () => { await status.reload(); chosen = "finish"; }} />
+        {:else if step === "review"}
+          <Review status={s} reload={status.reload} onmatch={() => (chosen = "match")} onfinish={async () => { await status.reload(); chosen = "finish"; }} />
+        {:else}
+          <Finish status={s} {busy} {problem} onadd={add} onback={() => { problem = ""; chosen = "review"; }} />
+        {/if}
+      {/if}
+    {/snippet}
+  </Section>
+{/if}
+
+<Ask bind:open={dropping} title="Discard this scan?" detail="The page pictures, the read text and your decisions are removed. Customers that were already added stay. You can't undo this." action="Discard" danger onconfirm={discard} />
+
+<style>
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 99px; background: var(--card); justify-self: start; }
+  .steps button { display: flex; align-items: center; gap: 8px; padding: 6px 16px 6px 7px; border-radius: 99px; font-weight: 700; color: var(--muted-foreground); }
+  .steps button:disabled { opacity: 0.6; }
+  .slim .steps { padding: 4px; }
+  .slim .steps button { padding: 3px 14px 3px 5px; font-size: 14px; }
+  .steps i { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--secondary); font-style: normal; font-size: 13px; }
+  .steps [aria-current] { background: var(--section); color: var(--primary-foreground); }
+  .steps [aria-current] i { background: var(--primary-foreground); color: var(--section); }
+</style>

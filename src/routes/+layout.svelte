@@ -1,0 +1,45 @@
+<script lang="ts">
+  import "../app.css";
+  import { onMount } from "svelte";
+  import { scroller } from "$lib/app/scroll";
+  import Shell from "$lib/app/Shell.svelte";
+  import Nura from "$lib/nura/Nura.svelte";
+  import Sea from "$lib/nura/Sea.svelte";
+  import { asError, explain, vault, type Status } from "$lib/vault/api";
+  import Setup from "$lib/vault/Setup.svelte";
+  import Unlock from "$lib/vault/Unlock.svelte";
+
+  // Going back returns to the same position.
+  export const snapshot = { capture: scroller.capture, restore: scroller.restore };
+
+  let { children } = $props();
+  let status = $state<Status>();
+  let problem = $state("");
+  // Setup makes the vault before its last step, so it decides when it is finished.
+  let settingUp = $state(false);
+
+  async function refresh() {
+    try {
+      status = await vault.status();
+    } catch (error) {
+      problem = explain(asError(error));
+    }
+  }
+
+  onMount(async () => {
+    await refresh();
+    settingUp = status?.state === "new";
+  });
+</script>
+
+{#if problem}
+  <Sea><Nura mood="worry" size={150} /><h1>Nura couldn't start</h1><p role="alert">{problem}</p></Sea>
+{:else if !status}
+  <Sea><p>Opening Nura</p></Sea>
+{:else if settingUp}
+  <Setup touchAvailable={status.touch_available} done={async () => { await refresh(); settingUp = false; }} />
+{:else if status.state === "open"}
+  <Shell>{@render children()}</Shell>
+{:else}
+  <Unlock {status} done={refresh} />
+{/if}

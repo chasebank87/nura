@@ -1,0 +1,862 @@
+//! Trash: what is in it, restore rules, and removal for good.
+
+use std::sync::LazyLock;
+
+use rusqlite::{Connection, params};
+use serde::Serialize;
+use serde_json::Value;
+use zeroize::Zeroizing;
+
+use super::{Batch, Receipt, Row, TABLES, count, image, parse, rows};
+use crate::{
+    app::{App, blocking, read, write},
+    error::{AppError, Reason, Result, invalid},
+    vault::{attempts::now, db as vault_db},
+};
+
+pub const DAYS: i64 = 30;
+/// Replaces the label of a purged batch, because labels can hold a name.
+pub const PURGED: &str = "Deleted record";
+const LINK_GONE: &str = "Linked record removed for good";
+
+/// Selects the batch of everything in Trash.
+pub static BATCHES: LazyLock<String> = LazyLock::new(|| {
+    TABLES
+        .iter()
+        .map(|t| format!("SELECT deleted_batch FROM {t} WHERE deleted_batch IS NOT NULL"))
+        .collect::<Vec<_>>()
+        .join(" UNION ")
+});
+
+/// Kinds that Trash shows, main kinds first, with the text that names one.
+const SHOWN: &[(&str, &str)] = &[
+    ("customer", "name"),
+    ("policy", "plan_name"),
+    ("plan", "name"),
+    ("event", "name"),
+    ("document", "name"),
+    ("folder", "name"),
+    ("task", "title"),
+    ("activity", "date"),
+    ("plan_type", "name"),
+    ("activity_type", "name"),
+    ("event_attendee", "name"),
+    ("appointment_proof", "date"),
+];
+
+/// Columns that name another record. `true` means the row makes no sense without it.
+const PARENTS: &[(&str, &str, &str, bool)] = &[
+    ("policy", "customer_id", "customer", true),
+    ("policy", "plan_id", "plan", false),
+    ("policy_residual", "policy_id", "policy", true),
+    ("policy_history", "policy_id", "policy", true),
+    ("status_history", "customer_id", "customer", true),
+    ("consent_history", "customer_id", "customer", true),
+    ("appointment_proof", "customer_id", "customer", true),
+    ("appointment_proof", "document_id", "document", false),
+    ("customer_interest", "customer_id", "customer", true),
+    ("customer_interest", "plan_type_id", "plan_type", false),
+    ("plan", "plan_type_id", "plan_type", false),
+    ("event_attendee", "event_id", "event", true),
+    ("event_attendee", "customer_id", "customer", false),
+    ("event_policy", "event_id", "event", false),
+    ("event_policy", "policy_id", "policy", false),
+    ("event_outcome", "event_id", "event", true),
+    ("activity", "type_id", "activity_type", false),
+    ("activity", "customer_id", "customer", false),
+    ("activity", "event_id", "event", false),
+    ("activity", "policy_id", "policy", false),
+    ("task", "customer_id", "customer", false),
+    ("task", "event_id", "event", false),
+    ("task", "policy_id", "policy", false),
+    ("folder", "parent_id", "folder", false),
+    ("document", "folder_id", "folder", false),
+    ("document_link", "document_id", "document", true),
+];
+
+fn parent_of(table: &str, column: &str) -> Option<&'static str> {
+    PARENTS.iter().find(|p| p.0 == table && p.1 == column).map(|p| p.2)
+}
+
+/// True when a live record points at this one.
+pub fn has_children(db: &Connection, table: &str, id: &str) -> Result<bool> {
+    for (child, column, parent, _) in PARENTS {
+        let sql = format!("SELECT count(*) FROM {child} WHERE {column} = ?1 AND deleted_at IS NULL");
+        if *parent == table && count(db, &sql, [id])? > 0 {
+            return Ok(true);
+        }
+    }
+    let links =
+        "SELECT count(*) FROM document_link WHERE kind = ?1 AND record_id = ?2 AND deleted_at IS NULL";
+    Ok(count(db, links, [table, id])? > 0)
+}
+
+/// What a row can't bring back because a live one has its place. Each names the kind to report.
+pub enum Collision {
+    /// The row is redundant, so it stays in Trash.
+    Stays(&'static str),
+    /// The row returns with one column changed.
+    Without(&'static str, Value, &'static str),
+}
+
+/// Looks for a live row that a uniqueness rule puts in the way of this one.
+pub fn collision(db: &Connection, table: &str, row: &Row) -> Result<Option<Collision>> {
+    let taken = |sql: &str, columns: &[&str]| -> Result<bool> {
+        let values: Vec<Option<&str>> = columns.iter().map(|c| row[*c].as_str()).collect();
+        Ok(count(
+            db,
+            &format!("SELECT count(*) FROM {table} WHERE deleted_at IS NULL AND {sql}"),
+            rusqlite::params_from_iter(values),
+        )? > 0)
+    };
+    let stays = |there: bool, kind| there.then_some(Collision::Stays(kind));
+    Ok(match table {
+        "customer_interest" => stays(
+            taken("customer_id = ?1 AND plan_type_id = ?2", &["customer_id", "plan_type_id"])?,
+            "customer_interest",
+        ),
+        "document_link" => stays(
+            taken(
+                "document_id = ?1 AND kind = ?2 AND record_id = ?3",
+                &["document_id", "kind", "record_id"],
+            )?,
+            "document_link",
+        ),
+        "policy_residual" => stays(
+            taken("policy_id = ?1 AND from_month = ?2", &["policy_id", "from_month"])?,
+            "policy_residual",
+        ),
+        "task" if row["state"] == "open" => stays(
+            taken(
+                "state = 'open' AND customer_id = ?1 AND source_kind = ?2 AND source_ref = ?3 AND purpose = ?4",
+                &["customer_id", "source_kind", "source_ref", "purpose"],
+            )?,
+            "task",
+        ),
+        "event_policy" if taken("event_id = ?1 AND policy_id = ?2", &["event_id", "policy_id"])? => {
+            Some(Collision::Stays("event_policy"))
+        }
+        "event_policy" if row["is_primary"] == 1 => taken(
+            "is_primary = 1 AND policy_id = ?1",
+            &["policy_id"],
+        )?
+        .then_some(Collision::Without("is_primary", 0.into(), "event_policy")),
+        "event_attendee" => taken("event_id = ?1 AND customer_id = ?2", &["event_id", "customer_id"])?
+            .then_some(Collision::Without("customer_id", Value::Null, "customer")),
+        _ => None,
+    })
+}
+
+/// Refuses to bring back a record whose owner stays in Trash.
+pub fn check_parents(db: &Connection, batch: &str) -> Result<()> {
+    for (table, column, parent, needed) in PARENTS {
+        if !needed {
+            continue;
+        }
+        let sql = format!(
+            "SELECT count(*) FROM {table} t JOIN {parent} p ON p.id = t.{column}
+             WHERE t.deleted_batch = ?1 AND p.deleted_at IS NOT NULL AND p.deleted_batch IS NOT ?1"
+        );
+        if count(db, &sql, [batch])? > 0 {
+            return Err(AppError::ParentInTrash);
+        }
+    }
+    Ok(())
+}
+
+/// Puts back the links that the deletion cleared on records it kept, such as an event attendee.
+pub fn relink(restored: &Batch, batch: &str) -> Result<()> {
+    let changes: Vec<(String, String, String, String)> = restored
+        .tx
+        .prepare(
+            "SELECT tbl, row_id, before, after FROM change WHERE batch = ?1 AND action = 'update'
+             AND undone = 0 AND before IS NOT NULL ORDER BY id DESC",
+        )?
+        .query_map([batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (table, id, before, after) in changes {
+        let Ok(current) = super::live(&restored.tx, &table, &id) else { continue };
+        let (before, after) = (parse(&before)?, parse(&after)?);
+        let mut patch = Row::new();
+        for (column, was) in &before {
+            // A document link names the table it points at in its own row.
+            let kind = before
+                .get("kind")
+                .and_then(Value::as_str)
+                .filter(|_| table == "document_link" && column == "record_id");
+            let Some(parent) = parent_of(&table, column).or(kind) else { continue };
+            let Some(target) = was.as_str() else { continue };
+            if after[column] != *was
+                && current[column] == after[column]
+                && super::live(&restored.tx, parent, target).is_ok()
+            {
+                patch.insert(column.clone(), was.clone());
+            }
+        }
+        match restored.update(&table, &id, &patch, None) {
+            // Someone linked the same record again meanwhile, so there is nothing to put back.
+            Ok(_) | Err(AppError::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Clears traces of a row that is about to be purged.
+pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result<()> {
+    db.execute("UPDATE change SET before = NULL, after = NULL, label = ?2 WHERE row_id = ?1", [id, PURGED])?;
+    // The last view can hold a name in its address.
+    db.execute(
+        "DELETE FROM draft WHERE instr(key, ?1) > 0 OR (key = 'view:last' AND instr(body, ?1) > 0)",
+        [id],
+    )?;
+    // A saved view can hold a customer's name as its search text.
+    if table == "customer" {
+        let name = image(db, table, id)?["name"].as_str().unwrap_or_default().to_lowercase();
+        db.execute(
+            "DELETE FROM draft WHERE key LIKE 'views:%'
+             AND (instr(body, ?1) > 0 OR (?2 <> '' AND instr(lower(body), ?2) > 0))",
+            [id, &name],
+        )?;
+    }
+    // Records that point here lose the link. Their history keeps that fact for a later restore.
+    for (child, column, parent, needed) in PARENTS {
+        if *parent != table || *needed {
+            continue;
+        }
+        db.execute(
+            &format!(
+                "INSERT INTO change (batch, at, label, tbl, row_id, action, fields)
+                 SELECT 'purge:' || ?1, ?2, ?3, '{child}', id, 'update', json_array('{column}')
+                 FROM {child} WHERE {column} = ?1 AND deleted_batch IS NOT ?4"
+            ),
+            params![id, now() as i64, LINK_GONE, batch],
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Missing {
+    /// What the link pointed at, such as "customer".
+    kind: String,
+    /// True when it was removed for good. False when it is still in Trash.
+    removed: bool,
+    /// True when it could not come back because a live record has its place.
+    duplicate: bool,
+}
+
+impl Missing {
+    pub fn duplicate(kind: &str) -> Self {
+        Self { kind: kind.into(), removed: false, duplicate: true }
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct Restored {
+    batch: String,
+    id: Option<String>,
+    missing: Vec<Missing>,
+}
+
+pub fn restore(db: &mut Connection, batch: &str) -> Result<Restored> {
+    let (Receipt { batch: new, id }, mut missing) = super::restore(db, batch)?;
+    missing.extend(self::missing(db, &new)?);
+    Ok(Restored { batch: new, id, missing })
+}
+
+/// Links of just-restored records that lead nowhere.
+fn missing(db: &Connection, restored: &str) -> Result<Vec<Missing>> {
+    let mut out = vec![];
+    let changes = rows(
+        db,
+        "SELECT tbl, row_id, json_extract(before, '$.deleted_at') AS since FROM change
+         WHERE batch = ?1 AND action = 'restore'",
+        [restored],
+    )?;
+    for change in &changes {
+        let (Some(table), Some(id)) = (change["tbl"].as_str(), change["row_id"].as_str()) else { continue };
+        let row = image(db, table, id)?;
+        let mut look = |kind: &str, target: &str| -> Result<()> {
+            match image(db, kind, target) {
+                Ok(found) if found["deleted_at"].is_null() => {}
+                Ok(_) => out.push(Missing { kind: kind.into(), removed: false, duplicate: false }),
+                Err(AppError::NotFound) => {
+                    out.push(Missing { kind: kind.into(), removed: true, duplicate: false })
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        };
+        for (_, column, parent, _) in PARENTS.iter().filter(|p| p.0 == table) {
+            if let Some(target) = row[*column].as_str() {
+                look(parent, target)?;
+            }
+        }
+        if table == "document_link"
+            && let (Some(kind), Some(target)) = (row["kind"].as_str(), row["record_id"].as_str())
+        {
+            look(kind, target)?;
+        }
+        for gone in rows(
+            db,
+            "SELECT DISTINCT f.value AS column_name FROM change c, json_each(c.fields) f
+             WHERE c.tbl = ?1 AND c.row_id = ?2 AND c.label = ?3 AND c.at >= ?4",
+            params![table, id, LINK_GONE, change["since"].as_i64().unwrap_or(0)],
+        )? {
+            let column = gone["column_name"].as_str().unwrap_or_default();
+            if row.get(column).is_some_and(|v| v.is_null())
+                && let Some(kind) = parent_of(table, column)
+            {
+                out.push(Missing { kind: kind.into(), removed: true, duplicate: false });
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Serialize, Debug)]
+pub struct Item {
+    /// The batch.
+    id: String,
+    title: String,
+    /// The kind of the main records and how many there are.
+    kind: &'static str,
+    main: u64,
+    /// Everything else that returns with them.
+    others: u64,
+    at: i64,
+    days_left: i64,
+}
+
+pub fn list(db: &Connection, now: i64) -> Result<Vec<Item>> {
+    let mut out: Vec<Item> = vec![];
+    // The total covers the parts that Trash does not list on their own.
+    let union = TABLES
+        .iter()
+        .map(|t| format!("SELECT deleted_batch AS b FROM {t} WHERE deleted_batch IS NOT NULL"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let totals: std::collections::HashMap<String, u64> = db
+        .prepare(&format!("SELECT b, count(*) FROM ({union}) GROUP BY b"))?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut seen = std::collections::HashSet::new();
+    for (kind, title) in SHOWN {
+        for row in rows(
+            db,
+            &format!(
+                "SELECT deleted_batch AS id, min({title}) AS title, count(*) AS main, max(deleted_at) AS at
+                 FROM {kind} WHERE deleted_batch IS NOT NULL GROUP BY deleted_batch"
+            ),
+            [],
+        )? {
+            let id = row["id"].as_str().unwrap_or_default().to_owned();
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let (main, at) = (row["main"].as_u64().unwrap_or(0), row["at"].as_i64().unwrap_or(0));
+            out.push(Item {
+                title: row["title"].as_str().unwrap_or_default().to_owned(),
+                kind,
+                main,
+                others: totals.get(&id).copied().unwrap_or(main).saturating_sub(main),
+                at,
+                // A part of a day counts as a day, so "1 day left" is never already over.
+                days_left: ((at + DAYS * 86_400 - now).max(0) + 86_399) / 86_400,
+                id,
+            });
+        }
+    }
+    out.sort_by_key(|item| -item.at);
+    Ok(out)
+}
+
+/// Purges what has been in Trash for 30 days and returns the files to delete.
+/// A batch that something still depends on waits for a later run.
+pub fn purge_expired(db: &mut Connection, now: i64) -> Result<Vec<String>> {
+    let union = TABLES
+        .iter()
+        .map(|t| {
+            format!("SELECT deleted_batch AS b, deleted_at AS at FROM {t} WHERE deleted_batch IS NOT NULL")
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let due: Vec<String> = db
+        .prepare(&format!("SELECT b FROM ({union}) GROUP BY b HAVING max(at) <= ?1 ORDER BY max(at)"))?
+        .query_map([now - DAYS * 86_400], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    purge_all(db, due).map(|(files, _)| files)
+}
+
+/// Purges in rounds, since one batch can be held by another. Returns files and what is left.
+fn purge_all(db: &mut Connection, mut batches: Vec<String>) -> Result<(Vec<String>, u64)> {
+    let mut files = vec![];
+    loop {
+        let before = batches.len();
+        let mut left = vec![];
+        for batch in batches {
+            match super::purge(db, &batch) {
+                Ok(found) => files.extend(found),
+                Err(AppError::InUse { .. }) => left.push(batch),
+                Err(error) => return Err(error),
+            }
+        }
+        if left.is_empty() || left.len() == before {
+            return Ok((files, left.len() as u64));
+        }
+        batches = left;
+    }
+}
+
+#[tauri::command]
+pub async fn trash_list(shared: App<'_>) -> Result<Vec<Item>> {
+    read(&shared, |db| list(db, now() as i64)).await
+}
+
+#[tauri::command]
+pub async fn trash_restore(shared: App<'_>, batch: String) -> Result<Restored> {
+    write(&shared, move |db| restore(db, &batch)).await
+}
+
+/// Removes batches before their 30 days are over. Needs the passphrase. Returns how many stayed.
+#[tauri::command]
+pub async fn trash_purge(shared: App<'_>, batches: Vec<String>, passphrase: String) -> Result<u64> {
+    let passphrase = Zeroizing::new(passphrase);
+    if batches.is_empty() {
+        return invalid("batches", Reason::Required);
+    }
+    blocking(&shared, move |s, _| s.vault().purge(batches, &passphrase)).await
+}
+
+impl crate::vault::Vault {
+    pub fn purge(&mut self, batches: Vec<String>, passphrase: &str) -> Result<u64> {
+        self.confirm_passphrase(passphrase)?;
+        let (db, store, _) = self.workspace()?;
+        let (_, left) = purge_all(db, batches)?;
+        let removed = store.finish_purges(db);
+        // Without this the WAL can still hold the deleted rows.
+        let _ = vault_db::checkpoint(db);
+        removed?;
+        Ok(left)
+    }
+
+    /// Removes expired Trash, old snapshots and old replaced vaults. Problems here never stop an unlock.
+    pub fn clean_up(&mut self) {
+        let dir = self.dir();
+        let Ok((db, store, _)) = self.workspace() else { return };
+        vault_db::drop_old_snapshots(&dir, now());
+        // Replaced records may still use a document that is in Trash here, so Trash waits for them.
+        if !vault_db::snapshots(&dir).iter().any(|s| s.replaced) {
+            // Purges that fail now stay recorded, so the next unlock finishes them.
+            let _ = purge_expired(db, now() as i64);
+            // Going back to a copy stops file cleanup while those records are kept. From the next
+            // unlock, files that nothing lists go to quarantine for 30 days first.
+            let _ = std::fs::remove_file(dir.join(crate::vault::store::HOLD));
+        }
+        let _ = store.finish_purges(db);
+        let _ = vault_db::checkpoint(db);
+        self.drop_old_replaced(now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::{
+        records::{customers, forget_images, live, undo},
+        row,
+        vault::{Vault, db::memory},
+    };
+
+    fn add(db: &mut Connection, table: &str, row: Row) -> String {
+        let batch = Batch::begin(db, "Add").unwrap();
+        let id = batch.create(table, row).unwrap();
+        batch.commit(None).unwrap();
+        id
+    }
+
+    fn trash(db: &mut Connection, table: &str, id: &str) -> String {
+        let batch = Batch::begin(db, "Delete").unwrap();
+        batch.trash(table, id).unwrap();
+        batch.commit(None).unwrap().batch
+    }
+
+    fn age(db: &Connection, table: &str, days: i64) {
+        db.execute(
+            &format!("UPDATE {table} SET deleted_at = ?1 WHERE deleted_at IS NOT NULL"),
+            [now() as i64 - days * 86_400],
+        )
+        .unwrap();
+    }
+
+    fn policy(db: &mut Connection, customer: &str) -> String {
+        add(
+            db,
+            "policy",
+            row! { "customer_id" => customer, "plan_name" => "Gold", "plan_type" => "x", "carrier" => "y" },
+        )
+    }
+
+    fn document(db: &mut Connection, file: &str) -> String {
+        let id = add(db, "document", row! { "name" => "scan" });
+        db.execute(
+            "INSERT INTO document_version VALUES (?1, ?2, ?3, x'00', 1, 'h', 'm', 0)",
+            [format!("v{file}"), id.clone(), file.into()],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn a_restored_policy_that_ended_meanwhile_is_ended_and_one_undo_takes_it_back() {
+        use crate::records::{policies, today};
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        let past = |n: u64| (today() - chrono::Days::new(n)).to_string();
+        let policy = policy(&mut db, &customer);
+        db.execute(
+            "UPDATE policy SET status = 'active', ever_active = 1, effective_date = ?1, end_date = ?2",
+            [past(40), today().to_string()],
+        )
+        .unwrap();
+        customers::evaluate_all(&mut db).unwrap();
+        let status = |db: &Connection| {
+            let of = |table, id| live(db, table, id).unwrap()["status"].as_str().unwrap().to_owned();
+            (of("policy", &policy), of("customer", &customer))
+        };
+        assert_eq!(status(&db).1, "client");
+        let batch = policies::delete(&mut db, &policy).unwrap().batch;
+        // Days go by in Trash.
+        db.execute("UPDATE policy SET end_date = ?1", [past(1)]).unwrap();
+        let restored = restore(&mut db, &batch).unwrap();
+        assert_eq!(status(&db), ("ended".into(), "inactive".into()));
+        undo(&mut db, &restored.batch).unwrap();
+        assert!(live(&db, "policy", &policy).is_err());
+    }
+
+    #[test]
+    fn restoring_a_customer_returns_records_and_links_even_after_a_lock() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        let policy = policy(&mut db, &customer);
+        let event =
+            add(&mut db, "event", row! { "name" => "e", "kind" => "seminar", "date" => "2026-01-01" });
+        let attendee = add(
+            &mut db,
+            "event_attendee",
+            row! { "event_id" => event, "customer_id" => customer, "name" => "Ann" },
+        );
+        let batch = customers::delete(&mut db, &customer).unwrap().batch;
+        assert!(live(&db, "event_attendee", &attendee).unwrap()["customer_id"].is_null());
+        forget_images(&db).unwrap();
+        assert_eq!(undo(&mut db, &batch), Err(AppError::NotFound));
+        let restored = restore(&mut db, &batch).unwrap();
+        assert_eq!(restored.missing, []);
+        assert!(live(&db, "policy", &policy).is_ok() && live(&db, "customer", &customer).is_ok());
+        assert_eq!(live(&db, "event_attendee", &attendee).unwrap()["customer_id"], customer.as_str());
+        undo(&mut db, &restored.batch).unwrap();
+        assert!(live(&db, "customer", &customer).is_err());
+        assert!(live(&db, "event_attendee", &attendee).unwrap()["customer_id"].is_null());
+    }
+
+    #[test]
+    fn a_record_does_not_return_without_its_owner() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        let policy = policy(&mut db, &customer);
+        let first = trash(&mut db, "policy", &policy);
+        let second = trash(&mut db, "customer", &customer);
+        assert_eq!(restore(&mut db, &first).unwrap_err(), AppError::ParentInTrash);
+        restore(&mut db, &second).unwrap();
+        restore(&mut db, &first).unwrap();
+    }
+
+    #[test]
+    fn restore_reports_a_missing_link_target() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        let task = add(
+            &mut db,
+            "task",
+            row! { "title" => "t", "due_date" => "2026-01-01", "customer_id" => customer },
+        );
+        let document = document(&mut db, "f1");
+        let link = add(
+            &mut db,
+            "document_link",
+            row! { "document_id" => document, "kind" => "customer", "record_id" => customer },
+        );
+        let batch = Batch::begin(&mut db, "Delete").unwrap();
+        batch.trash("task", &task).unwrap();
+        batch.trash("document", &document).unwrap();
+        batch.trash("document_link", &link).unwrap();
+        let kept = batch.commit(None).unwrap().batch;
+        let owner = trash(&mut db, "customer", &customer);
+
+        let gone = |removed| Missing { kind: "customer".into(), removed, duplicate: false };
+        let restored = restore(&mut db, &kept).unwrap();
+        assert_eq!(restored.missing, [gone(false), gone(false)]);
+        undo(&mut db, &restored.batch).unwrap();
+        super::super::purge(&mut db, &owner).unwrap();
+        let restored = restore(&mut db, &kept).unwrap();
+        assert_eq!(restored.missing, [gone(true), gone(true)]);
+        assert!(live(&db, "task", &task).unwrap()["customer_id"].is_null());
+        assert!(live(&db, "document", &document).is_ok());
+    }
+
+    #[test]
+    fn an_event_returns_beside_the_one_that_took_its_place() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        let policy = policy(&mut db, &customer);
+        let event = |db: &mut Connection| {
+            add(db, "event", row! { "name" => "e", "kind" => "seminar", "date" => "2026-01-01" })
+        };
+        let (first, second) = (event(&mut db), event(&mut db));
+        let link = |db: &mut Connection, event: &str| {
+            add(
+                db,
+                "event_policy",
+                row! { "event_id" => event, "policy_id" => policy, "kind" => "direct", "is_primary" => 1 },
+            )
+        };
+        let seat = |db: &mut Connection| {
+            add(
+                db,
+                "event_attendee",
+                row! { "event_id" => first, "customer_id" => customer, "name" => "Ann" },
+            )
+        };
+        let (old_link, old_seat) = (link(&mut db, &first), seat(&mut db));
+        let removed = trash(&mut db, "event_attendee", &old_seat);
+        seat(&mut db);
+        let batch = Batch::begin(&mut db, "Delete").unwrap();
+        batch.trash("event_policy", &old_link).unwrap();
+        batch.trash("event", &first).unwrap();
+        let batch = batch.commit(None).unwrap().batch;
+        link(&mut db, &second);
+
+        let restored = restore(&mut db, &batch).unwrap();
+        assert_eq!(restored.missing, [Missing::duplicate("event_policy")]);
+        assert!(live(&db, "event", &first).is_ok());
+        assert_eq!(live(&db, "event_policy", &old_link).unwrap()["is_primary"], 0);
+        assert_eq!(restore(&mut db, &removed).unwrap().missing, [Missing::duplicate("customer")]);
+        assert!(live(&db, "event_attendee", &old_seat).unwrap()["customer_id"].is_null());
+    }
+
+    #[test]
+    fn a_task_that_was_added_again_stays_in_trash_and_says_why() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        let task = |db: &mut Connection| {
+            add(
+                db,
+                "task",
+                row! { "title" => "t", "due_date" => "2026-01-01", "customer_id" => customer,
+                "source_kind" => "plan", "source_ref" => "p", "purpose" => "service" },
+            )
+        };
+        let old = task(&mut db);
+        let batch = trash(&mut db, "task", &old);
+        let new = task(&mut db);
+        assert_eq!(restore(&mut db, &batch).unwrap_err(), AppError::Duplicate { kind: "task" });
+        trash(&mut db, "task", &new);
+        restore(&mut db, &batch).unwrap();
+    }
+
+    #[test]
+    fn a_merged_customer_restored_after_a_lock_takes_everything_back() {
+        use crate::records::{consent, merge, policies, today};
+        let mut db = memory();
+        let save = |db: &mut Connection, name: &str| {
+            customers::save(db, None, row! { "name" => name }, None, None).unwrap().id.unwrap()
+        };
+        let (keep, other) = (save(&mut db, "Ann"), save(&mut db, "Ann"));
+        consent::save(&mut db, &other, row! { "do_not_contact" => 1 }, None).unwrap();
+        let sold = policy(&mut db, &other);
+        db.execute(
+            "UPDATE policy SET status = 'active', ever_active = 1, effective_date = ?1",
+            [today().to_string()],
+        )
+        .unwrap();
+        customers::evaluate_all(&mut db).unwrap();
+        let document = document(&mut db, "f1");
+        let link = row! { "document_id" => document, "kind" => "customer", "record_id" => other };
+        add(&mut db, "document_link", link);
+        let version =
+            |db: &Connection, id: &str| live(db, "customer", id).unwrap()["version"].as_i64().unwrap();
+        let versions = merge::Versions { keep: version(&db, &keep), other: version(&db, &other) };
+        let choices =
+            [("permission".to_owned(), "keep".to_owned()), ("status".to_owned(), "other".to_owned())];
+        let batch = merge::merge(&mut db, &keep, &other, &choices.into(), &versions, None).unwrap().batch;
+        assert_eq!(live(&db, "customer", &keep).unwrap()["status"], "client");
+        forget_images(&db).unwrap();
+        restore(&mut db, &batch).unwrap();
+        assert_eq!(policies::list(&db, Some(("customer_id", &other))).unwrap()[0]["id"], sold.as_str());
+        let of = |sql: &str| count(&db, sql, [&other]).unwrap();
+        assert_eq!(of("SELECT count(*) FROM consent_history WHERE customer_id = ?1"), 1);
+        assert_eq!(of("SELECT count(*) FROM document_link WHERE record_id = ?1"), 1);
+        let kept = live(&db, "customer", &keep).unwrap();
+        assert_eq!((&kept["status"], &kept["had_in_force"]), (&"inactive".into(), &0.into()));
+        assert_eq!(live(&db, "customer", &other).unwrap()["had_in_force"], 1);
+    }
+
+    #[test]
+    fn list_names_the_main_record_and_hides_bare_parts() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        policy(&mut db, &customer);
+        let batch = customers::delete(&mut db, &customer).unwrap().batch;
+        let other = add(&mut db, "customer", row! { "name" => "Bea" });
+        let interest =
+            add(&mut db, "customer_interest", row! { "customer_id" => other, "plan_type_id" => "pt-drug" });
+        trash(&mut db, "customer_interest", &interest);
+        let items = list(&db, now() as i64).unwrap();
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!((item.id.as_str(), item.title.as_str(), item.kind), (batch.as_str(), "Ann", "customer"));
+        assert_eq!((item.main, item.others, item.days_left), (1, 1, 30));
+    }
+
+    #[test]
+    fn expired_trash_is_purged_and_newer_trash_stays() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Wilhelmina Quill" });
+        let policy = policy(&mut db, &customer);
+        // The policy went to Trash after the customer, so the customer must wait a round.
+        let batch = Batch::begin(&mut db, "Delete Wilhelmina Quill").unwrap();
+        batch.trash("customer", &customer).unwrap();
+        batch.commit(None).unwrap();
+        trash(&mut db, "policy", &policy);
+        let document = document(&mut db, "f1");
+        trash(&mut db, "document", &document);
+        db.execute("INSERT INTO draft VALUES ('customer:' || ?1, 'Wilhelmina Quill', 0)", [&customer])
+            .unwrap();
+        db.execute(
+            "INSERT INTO draft VALUES ('view:last', '/documents/new?id=' || ?1 || '&title=Wilhelmina Quill', 0)",
+            [&customer],
+        )
+        .unwrap();
+        for table in ["customer", "policy", "document"] {
+            age(&db, table, 29);
+        }
+        assert!(purge_expired(&mut db, now() as i64).unwrap().is_empty());
+        assert_eq!(list(&db, now() as i64).unwrap()[0].days_left, 1);
+        age(&db, "customer", 31);
+        age(&db, "policy", 30);
+        age(&db, "document", 30);
+        let task = add(&mut db, "task", row! { "title" => "keep", "due_date" => "2026-01-01" });
+        trash(&mut db, "task", &task);
+        assert_eq!(purge_expired(&mut db, now() as i64).unwrap(), ["f1"]);
+        assert_eq!(list(&db, now() as i64).unwrap().len(), 1);
+        assert_eq!(count(&db, "SELECT count(*) FROM document_version", []).unwrap(), 0);
+        for sql in [
+            "SELECT count(*) FROM customer",
+            "SELECT count(*) FROM draft",
+            "SELECT count(*) FROM change WHERE label LIKE '%Quill%' OR before LIKE '%Quill%' OR after LIKE '%Quill%'",
+        ] {
+            assert_eq!(count(&db, sql, []).unwrap(), 0, "{sql}");
+        }
+    }
+
+    #[test]
+    fn purging_a_customer_removes_saved_views_that_name_them() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Wilhelmina Quill" });
+        for (key, body) in [("views:customers", "[\"wilhelmina quill\"]"), ("views:tasks", "[\"open\"]")] {
+            db.execute("INSERT INTO draft VALUES (?1, ?2, 0)", [key, body]).unwrap();
+        }
+        let batch = trash(&mut db, "customer", &customer);
+        super::super::purge(&mut db, &batch).unwrap();
+        let left: String = db.query_row("SELECT group_concat(key) FROM draft", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, "views:tasks");
+    }
+
+    #[test]
+    fn file_cleanup_resumes_once_replaced_records_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_owned()).unwrap();
+        vault.create("orchard teacup sunday").unwrap();
+        let folder = dir.path().join("vault");
+        let (hold, kept) =
+            (folder.join(crate::vault::store::HOLD), folder.join(format!("records.replaced-{}.db", now())));
+        fs::write(&hold, b"").unwrap();
+        fs::write(&kept, b"kept").unwrap();
+        vault.clean_up();
+        assert!(hold.exists(), "replaced records are still kept");
+        fs::remove_file(&kept).unwrap();
+        vault.clean_up();
+        assert!(!hold.exists());
+    }
+
+    #[test]
+    fn something_in_use_is_not_purged() {
+        let mut db = memory();
+        let customer = add(&mut db, "customer", row! { "name" => "Ann" });
+        policy(&mut db, &customer);
+        trash(&mut db, "customer", &customer);
+        age(&db, "customer", 40);
+        assert!(purge_expired(&mut db, now() as i64).unwrap().is_empty());
+        assert!(image(&db, "customer", &customer).is_ok());
+    }
+
+    #[test]
+    fn early_purge_needs_the_passphrase_and_removes_files() {
+        const FILE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_owned()).unwrap();
+        vault.create("orchard teacup sunday").unwrap();
+        let files = dir.path().join("vault/files");
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join(FILE), b"cipher").unwrap();
+        let db = vault.require_open_mut().unwrap();
+        let document = document(db, FILE);
+        let batch = trash(db, "document", &document);
+        assert!(matches!(
+            vault.purge(vec![batch.clone()], "marble lantern tuesday"),
+            Err(AppError::WrongPassphrase { .. })
+        ));
+        assert!(files.join(FILE).exists());
+        assert_eq!(vault.purge(vec![batch.clone()], "orchard teacup sunday"), Ok(0));
+        assert!(!files.join(FILE).exists());
+        assert_eq!(fs::metadata(dir.path().join("vault/records.db-wal")).unwrap().len(), 0);
+        vault.lock();
+        assert_eq!(vault.purge(vec![batch], "orchard teacup sunday"), Err(AppError::Locked));
+    }
+
+    #[test]
+    fn unlock_purges_expired_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_owned()).unwrap();
+        vault.create("orchard teacup sunday").unwrap();
+        let db = vault.require_open_mut().unwrap();
+        let customer = add(db, "customer", row! { "name" => "Ann" });
+        trash(db, "customer", &customer);
+        age(db, "customer", 31);
+        vault.lock();
+        vault.unlock_passphrase("orchard teacup sunday").unwrap();
+        assert_eq!(image(vault.require_open().unwrap(), "customer", &customer), Err(AppError::NotFound));
+    }
+
+    #[test]
+    fn bulk_undo_returns_all_20_tasks_and_history_keeps_names_only() {
+        let mut db = memory();
+        let ids: Vec<String> = (0..20)
+            .map(|n| add(&mut db, "task", row! { "title" => format!("t{n}"), "due_date" => "2026-01-01" }))
+            .collect();
+        let batch = Batch::begin(&mut db, "Complete tasks").unwrap();
+        for id in &ids {
+            batch.update("task", id, &row! { "state" => "completed" }, None).unwrap();
+        }
+        let batch = batch.commit(None).unwrap().batch;
+        undo(&mut db, &batch).unwrap();
+        assert!(ids.iter().all(|id| live(&db, "task", id).unwrap()["state"] == "open"));
+        let fields: String = db
+            .query_row("SELECT fields FROM change WHERE batch = ?1 LIMIT 1", [&batch], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fields, r#"["state"]"#);
+    }
+}

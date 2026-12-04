@@ -1,0 +1,93 @@
+<script lang="ts">
+  import { goto } from "$app/navigation";
+  import Field from "$lib/app/Field.svelte";
+  import { Form } from "$lib/app/form.svelte";
+  import FormStatus from "$lib/app/FormStatus.svelte";
+  import Hero from "$lib/app/Hero.svelte";
+  import { Button } from "$lib/components/ui/button";
+  import Nura from "$lib/nura/Nura.svelte";
+  import { customers, fieldNames, list, matchText, statuses, type Customer, type Likely, type PlanType } from "./api";
+  import Checks from "./Checks.svelte";
+  import ConsentFields from "./ConsentFields.svelte";
+  import CountyField from "./CountyField.svelte";
+
+  let { customer, planTypes }: { customer?: Customer; planTypes: PlanType[] } = $props();
+
+  const fields = ["name", "email", "phone", "address", "zip", "county_fips", "birth_date", "current_coverage", "join_date", "notes"];
+  const consentFields = ["permission", "permission_date", "permission_source", "permission_channels", "do_not_contact"];
+  // svelte-ignore state_referenced_locally
+  const record = customer?.record;
+  // svelte-ignore state_referenced_locally
+  const interests = JSON.stringify([...(customer?.interests ?? [])].sort());
+  const form = new Form(record ? `customer:${record.id}` : "customer:new", {
+    ...Object.fromEntries(fields.map((f) => [f, String(record?.[f] ?? "")])),
+    status: record?.status ?? "lead",
+    interests,
+    ...(record ? {} : { permission: "unknown", permission_date: "", permission_source: "", permission_channels: "[]", do_not_contact: false }),
+  });
+  const back = record ? `/customers/${record.id}` : "/customers";
+  const flagged = list(record?.review).filter((f) => fields.includes(f)).map((f) => fieldNames[f]);
+  const types = $derived(planTypes.filter((t) => t.active || list(form.values.interests).includes(t.id)).map((t) => [t.id, t.name] as const));
+
+  let likely = $state<Likely[]>([]);
+  let dismissed = $state(false);
+  $effect(() => {
+    const { name, email, phone, birth_date } = form.values;
+    const draft = Object.fromEntries(Object.entries({ name, email, phone, birth_date }).map(([k, v]) => [k, String(v) || null]));
+    const timer = setTimeout(async () => (likely = await customers.duplicates(record?.id ?? null, draft).catch(() => [])), 400);
+    return () => clearTimeout(timer);
+  });
+
+  async function store(to: (id: string) => string) {
+    const patch = form.patch();
+    const consent = Object.fromEntries(consentFields.filter((f) => f in patch).map((f) => [f, patch[f]]));
+    const picked = "interests" in patch ? list(form.values.interests) : null;
+    for (const f of [...consentFields, "interests"]) delete patch[f];
+    const receipt = await form.submit(() => customers.save(record?.id ?? null, patch, record?.version ?? null, picked, consent), "Customer saved");
+    if (!receipt) return;
+    await goto(to(receipt.id!));
+  }
+
+  function save(event: SubmitEvent) {
+    event.preventDefault();
+    void store((id) => `/customers/${id}`);
+  }
+</script>
+
+<form class="contents" onsubmit={save}>
+  <Hero title={record ? `Edit ${record.name}` : "New customer"} detail={record ? "" : "Only a name is required."}>
+    {#snippet actions()}
+      <Button variant="secondary" href={back}>Cancel</Button>
+      <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save customer"}</Button>
+    {/snippet}
+  </Hero>
+  <FormStatus {form} />
+  {#if flagged.length}<p class="note" role="status">Please check: {flagged.join(", ")}. A value you don't change stays as it is and stays on your review list.</p>{/if}
+  <div class="split">
+    <section class="card grid gap-4">
+      <Field {form} name="name" label="Name" required />
+      <div class="two"><Field {form} name="email" label="Email" type="email" /><Field {form} name="phone" label="Phone" type="tel" /></div>
+      <div class="two"><Field {form} name="birth_date" label="Birth date" type="date" /><Field {form} name="join_date" label="Join date" type="date" /></div>
+      <div class="two"><Field {form} name="address" label="Address" /><Field {form} name="zip" label="ZIP" hint="Five digits, or nine with a dash." /></div>
+      <CountyField {form} />
+      <div class="two"><Field {form} name="status" label="Status" type="select" options={statuses} /><Field {form} name="current_coverage" label="Current coverage" hint="Free text, for coverage you didn't sell." /></div>
+      <Checks {form} name="interests" label="Interested in" options={types} />
+      <Field {form} name="notes" label="Notes" type="area" />
+    </section>
+    <div class="grid gap-3.5">
+      {#if likely.length && !dismissed}
+        <section class="note grid gap-3" role="status">
+          <div class="flex items-center gap-3"><Nura mood="happy" size={62} /><div><b>Looks familiar</b><ul>{#each likely.slice(0, 3) as l (l.id)}<li>{l.name} has {matchText(l)}. <a class="underline" href="/customers/{l.id}">Open {l.name}</a></li>{/each}</ul>{#if likely.length > 3}<p class="text-sm">{likely.length - 3} more match too.</p>{/if}</div></div>
+          <div class="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={form.busy} onclick={() => store((id) => `/customers/merge?keep=${likely[0].id}&other=${id}`)}>Save and compare with {likely[0].name}</Button>
+            <Button variant="ghost" onclick={() => (dismissed = true)}>Different person, continue</Button>
+          </div>
+        </section>
+      {/if}
+      {#if !record}
+        <section class="card grid gap-4"><h2>May we contact them?</h2><ConsentFields {form} /></section>
+        <p class="note text-sm">You can add a Social Security number or Medicare ID after you save.</p>
+      {/if}
+    </div>
+  </div>
+</form>

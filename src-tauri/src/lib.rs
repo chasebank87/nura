@@ -1,0 +1,295 @@
+mod app;
+mod error;
+#[cfg(test)]
+mod privacy;
+mod records;
+mod reminders;
+mod scan;
+mod vault;
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use app::{LongWork, Shared};
+use tauri::{
+    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu},
+};
+use tauri_plugin_dialog::DialogExt;
+use vault::Vault;
+
+static HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+fn lock(app: &AppHandle) {
+    let shared = Arc::clone(&app.state::<Arc<Shared>>());
+    shared.epoch.fetch_add(1, Ordering::SeqCst);
+    records::protected::on_lock();
+    scan::on_lock();
+    records::documents::dropped(None);
+    // Cover before anything slow. This does not depend on page code.
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        shared.vault().lock();
+        // Again, because a copy that had already started can finish before the vault closes.
+        records::protected::on_lock();
+        scan::on_lock();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let old: Vec<_> = handle.webview_windows().into_values().collect();
+            if open_window(&handle).is_err() {
+                return handle.exit(1);
+            }
+            for window in old {
+                let _ = window.destroy();
+            }
+        });
+    });
+}
+
+extern "C" fn on_session_end() {
+    let Some(app) = HANDLE.get() else { return };
+    let shared = Arc::clone(&app.state::<Arc<Shared>>());
+    // Raise this first, so an unlock that is about to take the vault undoes itself.
+    shared.epoch.fetch_add(1, Ordering::SeqCst);
+    // Never wait here: the main thread delivers this, and an unlock may hold the vault.
+    if shared.vault.try_lock().is_ok_and(|vault| vault.require_open().is_err()) {
+        return;
+    }
+    lock(app);
+}
+
+/// The page may move only within the app itself.
+fn allowed(url: &tauri::Url) -> bool {
+    matches!((url.scheme(), url.host_str()), ("tauri", Some("localhost")))
+        || (cfg!(debug_assertions)
+            && url.scheme() == "http"
+            && url.host_str() == Some("localhost")
+            && url.port() == Some(1420))
+}
+
+fn open_window(app: &AppHandle) -> tauri::Result<()> {
+    let number = app.state::<Arc<Shared>>().window.fetch_add(1, Ordering::SeqCst);
+    WebviewWindowBuilder::new(app, format!("main-{number}"), WebviewUrl::default())
+        .title("Nura")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(960.0, 640.0)
+        .incognito(true)
+        .on_navigation(allowed)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()?;
+    Ok(())
+}
+
+/// Menu commands that the page carries out: id, label, shortcut and the menu they are in.
+/// The page decides what each one means there, such as which form to save.
+const COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
+    ("new", "New", Some("Cmd+N"), "File"),
+    ("save", "Save", Some("Cmd+S"), "File"),
+    // Command-Z stays with text. The page uses it for records when no field is being edited.
+    ("undo", "Undo Last Change", None, "Edit"),
+    ("find", "Find", Some("Cmd+F"), "Edit"),
+    ("settings", "Settings…", Some("Cmd+,"), "Nura"),
+];
+
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    let name = &app.package_info().name;
+    for item in menu.items()? {
+        let MenuItemKind::Submenu(submenu) = item else { continue };
+        let title = submenu.text()?;
+        let title = if title == *name { "Nura" } else { title.as_str() };
+        for (at, (id, label, shortcut, _)) in COMMANDS.iter().filter(|c| c.3 == title).enumerate() {
+            let item = MenuItem::with_id(app, *id, *label, true, *shortcut)?;
+            match title {
+                "Edit" => submenu.append(&item)?,
+                // Below About, and above Close.
+                _ => submenu.insert(&item, at + usize::from(title == "Nura"))?,
+            }
+        }
+        if title == "Edit" {
+            submenu.insert(&PredefinedMenuItem::separator(app)?, submenu.items()?.len() - 2)?;
+        }
+    }
+    let lock = MenuItem::with_id(app, "lock", "Lock Nura", true, Some("Ctrl+Cmd+L"))?;
+    menu.append(&Submenu::with_items(app, "Vault", true, &[&lock])?)?;
+    Ok(menu)
+}
+
+/// Tells the page about a menu command. `name` is one of our own fixed words.
+fn tell_page(window: &tauri::WebviewWindow, name: &'static str) {
+    let _ = window
+        .eval(format!("document.dispatchEvent(new CustomEvent('app-command', {{ detail: '{name}' }}))"));
+}
+
+/// Closing asks the page first, so a changed form can ask about its changes. A second try within
+/// this time always closes, so a page that does not answer can't keep the window open.
+const CLOSE_AGAIN: Duration = Duration::from_secs(5);
+static CLOSE_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn ask_before_close(last: &mut Option<Instant>, open: bool, now: Instant) -> bool {
+    let ask = open && last.is_none_or(|at| now.duration_since(at) > CLOSE_AGAIN);
+    *last = ask.then_some(now);
+    ask
+}
+
+/// The page has no unsaved changes left, or the user decided about them.
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) -> error::Result<()> {
+    window.destroy().map_err(|_| error::AppError::Storage)
+}
+
+fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("NURA_DATA_DIR") {
+        return Ok(dir.into());
+    }
+    app.path().app_data_dir()
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        // For Rust only. The capability file grants pages none of its commands.
+        .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            match event {
+                tauri::WindowEvent::DragDrop(event) => records::documents::on_drag(window, event),
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let shared = window.state::<Arc<Shared>>();
+                    // A busy vault counts as open.
+                    let open = shared.vault.try_lock().map_or(true, |v| v.require_open().is_ok());
+                    let mut last = CLOSE_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+                    if ask_before_close(&mut last, open, Instant::now())
+                        && let Some(page) = window.get_webview_window(window.label())
+                    {
+                        api.prevent_close();
+                        tell_page(&page, "close");
+                    }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(include!(concat!(env!("OUT_DIR"), "/handler.rs")))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let vault = match Vault::new(data_dir(&handle)?) {
+                Ok(vault) => vault,
+                Err(error::AppError::Busy) => {
+                    // Without a window or a vault there is nothing to do but say so and quit.
+                    handle
+                        .dialog()
+                        .message("Nura is already open. Quit the other copy first.")
+                        .title("Nura")
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+                Err(error) => return Err(format!("{error:?}").into()),
+            };
+            let shared = Arc::new(Shared {
+                vault: Mutex::new(vault),
+                activity: Mutex::new(Instant::now()),
+                epoch: AtomicU64::new(0),
+                window: AtomicU64::new(0),
+            });
+            app.manage(Arc::clone(&shared));
+            let _ = HANDLE.set(handle.clone());
+            app.set_menu(build_menu(&handle)?)?;
+            app.on_menu_event(|app, event| {
+                if let Some((id, ..)) = COMMANDS.iter().find(|c| event.id() == c.0) {
+                    for window in app.webview_windows().values() {
+                        tell_page(window, id);
+                    }
+                }
+                let closed =
+                    || app.state::<Arc<Shared>>().vault.try_lock().is_ok_and(|v| v.require_open().is_err());
+                if event.id() == "lock" && !closed() {
+                    lock(app);
+                }
+            });
+            reminders::start();
+            vault::touch::watch_session(on_session_end);
+            open_window(&handle)?;
+            thread::spawn(move || {
+                let mut checked = Instant::now();
+                let mut day = records::today();
+                loop {
+                    thread::sleep(Duration::from_secs(1));
+                    if checked.elapsed().as_secs() >= 30 {
+                        checked = Instant::now();
+                        vault::backup::schedule::tick(&shared);
+                        shared.follow_day(&mut day, records::today());
+                    }
+                    // Both checks share one guard, so a slow unlock can't be judged by an old time.
+                    let due = {
+                        let vault = shared.vault();
+                        vault.require_open().is_ok()
+                            && shared.idle() >= records::settings::idle_limit()
+                            && !LongWork::holds_idle_lock()
+                    };
+                    if due {
+                        lock(&handle);
+                    }
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Nura");
+    app.run(|app, event| {
+        if let RunEvent::Exit = event
+            && let Some(shared) = app.try_state::<Arc<Shared>>()
+        {
+            shared.vault().lock();
+            records::protected::on_lock();
+            scan::on_lock();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_asks_once_and_never_traps() {
+        let (mut last, start) = (None, Instant::now());
+        assert!(!ask_before_close(&mut last, false, start), "a locked window closes");
+        assert!(ask_before_close(&mut last, true, start));
+        assert!(!ask_before_close(&mut last, true, start + Duration::from_secs(2)));
+        assert!(ask_before_close(&mut last, true, start + Duration::from_secs(3)), "asks again after that");
+        assert!(ask_before_close(&mut last, true, start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn menu_shortcuts_are_the_standard_ones() {
+        let keys: Vec<_> = COMMANDS.iter().filter_map(|c| c.2).collect();
+        assert_eq!(keys, ["Cmd+N", "Cmd+S", "Cmd+F", "Cmd+,"]);
+        // The page gets the id inside a script, so it must be a plain word.
+        assert!(COMMANDS.iter().all(|c| c.0.bytes().all(|b| b.is_ascii_lowercase())));
+    }
+
+    #[test]
+    fn navigation_stays_inside_the_app() {
+        let ok = |u: &str| allowed(&u.parse().unwrap());
+        assert!(ok("tauri://localhost/"));
+        for url in [
+            "https://example.com/",
+            "http://localhost:9999/",
+            "https://localhost:1420/",
+            "tauri://evil/",
+            "file:///etc/passwd",
+            "data:text/html,x",
+        ] {
+            assert!(!ok(url), "{url}");
+        }
+    }
+}

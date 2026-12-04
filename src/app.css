@@ -1,0 +1,233 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn-svelte/tailwind.css";
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/* Daylight */
+:root {
+	color-scheme: light dark;
+	--radius: 1.25rem;
+	--background: #f6f1fb;
+	--foreground: #352d48;
+	--card: #fffdff;
+	--popover: #fffdff;
+	--primary: #8347b5;
+	--secondary: #efe7f7;
+	--muted: #efe7f7;
+	--accent: #ead9f7;
+	--destructive: #b3263b;
+	--border: #dacde8;
+	--input: #cdbddd;
+	--ring: #8347b5;
+	--section: #8347b5;
+	--section-soft: #eddffa;
+	--good: #33702a;
+	--warn: #80590b;
+	--info: #2c5cc5;
+	--card-foreground: #352d48;
+	--popover-foreground: #352d48;
+	--primary-foreground: #ffffff;
+	--secondary-foreground: #352d48;
+	--muted-foreground: #665c7c;
+	--accent-foreground: #352d48;
+}
+
+/* Dusk */
+@media (prefers-color-scheme: dark) {
+	:root {
+		--background: #303446;
+		--foreground: #e3e8ff;
+		--card: #292c3c;
+		--popover: #292c3c;
+		--primary: #ca9ee6;
+		--secondary: #3a3f55;
+		--muted: #3a3f55;
+		--accent: #4a4063;
+		--destructive: #f6b3b7;
+		--border: #51576d;
+		--input: #626880;
+		--ring: #ca9ee6;
+		--section: #ca9ee6;
+		--section-soft: #443a5b;
+		--good: #a6d189;
+		--warn: #e5c890;
+		--info: #8caaee;
+		--card-foreground: #e3e8ff;
+		--popover-foreground: #e3e8ff;
+		--primary-foreground: #232634;
+		--secondary-foreground: #e3e8ff;
+		--muted-foreground: #b5bfe2;
+		--accent-foreground: #e3e8ff;
+	}
+}
+
+[data-section="Customers"] { --section: #a53782; --section-soft: #fbdff2; }
+[data-section="Policies"] { --section: #1c6b65; --section-soft: #d3efeb; }
+[data-section="Plans"] { --section: #a04a14; --section-soft: #fde3d3; }
+[data-section="Activities"] { --section: #2f5bc0; --section-soft: #dde7fd; }
+[data-section="Tasks"] { --section: #357029; --section-soft: #dff1d6; }
+[data-section="Events"] { --section: #7d590a; --section-soft: #f9ecca; }
+[data-section="Documents"] { --section: #1c6687; --section-soft: #d6eef9; }
+[data-section="Reports"] { --section: #5a52b5; --section-soft: #e4e3fb; }
+@media (prefers-color-scheme: dark) {
+	[data-section="Customers"] { --section: #f4b8e4; --section-soft: #56405c; }
+	[data-section="Policies"] { --section: #81c8be; --section-soft: #35504f; }
+	[data-section="Plans"] { --section: #f2ae86; --section-soft: #584438; }
+	[data-section="Activities"] { --section: #99b5f2; --section-soft: #374362; }
+	[data-section="Tasks"] { --section: #a6d189; --section-soft: #42533c; }
+	[data-section="Events"] { --section: #e9cf98; --section-soft: #4e4632; }
+	[data-section="Documents"] { --section: #8fcfe8; --section-soft: #364f60; }
+	[data-section="Reports"] { --section: #babbf1; --section-soft: #46476b; }
+}
+
+[data-section] { --primary: var(--section); --ring: var(--section); }
+
+@theme inline {
+	--font-sans: ui-rounded, system-ui, sans-serif;
+	--color-ring: var(--ring);
+	--color-input: var(--input);
+	--color-border: var(--border);
+	--color-destructive: var(--destructive);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-accent: var(--accent);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-muted: var(--muted);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-secondary: var(--secondary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-primary: var(--primary);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-popover: var(--popover);
+	--color-card-foreground: var(--card-foreground);
+	--color-card: var(--card);
+	--color-foreground: var(--foreground);
+	--color-background: var(--background);
+	--radius-sm: calc(var(--radius) * 0.6);
+	--radius-md: calc(var(--radius) * 0.8);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) * 1.4);
+	--radius-2xl: calc(var(--radius) * 1.8);
+	--radius-3xl: calc(var(--radius) * 2.2);
+	--radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+	* {
+		@apply border-border;
+	}
+	:focus-visible {
+		outline: 3px solid var(--section);
+		outline-offset: 2px;
+	}
+	body {
+		@apply bg-background text-foreground;
+	}
+	html {
+		@apply font-sans;
+	}
+}
+
+@layer components {
+	h1 {
+		@apply text-3xl font-extrabold tracking-tight text-balance;
+	}
+	h2 {
+		@apply text-base font-extrabold;
+	}
+	.card {
+		@apply rounded-[1.9rem] bg-card p-5 text-card-foreground;
+	}
+	.lift {
+		@apply transition-transform hover:-translate-y-1 motion-reduce:transition-none motion-reduce:hover:translate-y-0;
+	}
+	.note {
+		@apply rounded-3xl px-4 py-3;
+		background: var(--section-soft);
+	}
+	.note.bad {
+		@apply text-destructive;
+		background: var(--card);
+	}
+	.pill {
+		@apply rounded-full bg-card px-3 py-1.5 text-sm font-semibold text-muted-foreground;
+	}
+	.pill[aria-pressed="true"] {
+		@apply text-foreground;
+		background: var(--section-soft);
+	}
+	.select {
+		@apply h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-base md:text-sm dark:bg-input/30;
+	}
+	.tick {
+		@apply grid size-6 flex-none appearance-none place-items-center rounded-[9px] border-2 border-muted-foreground bg-card text-sm font-extrabold text-primary-foreground;
+	}
+	.tick:is(:checked, :indeterminate) {
+		border-color: var(--section);
+		background: var(--section);
+	}
+	.tick:checked::before {
+		content: "✓";
+	}
+	.tick:indeterminate::before {
+		content: "-";
+	}
+	.two {
+		@apply grid items-start gap-4 sm:grid-cols-2;
+	}
+	.split {
+		@apply grid items-start gap-3.5 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)];
+	}
+	.facts {
+		@apply mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2;
+	}
+	.facts dt {
+		@apply text-muted-foreground;
+	}
+	.facts dd {
+		@apply text-right font-semibold break-words;
+	}
+	.panel {
+		@apply grid w-full max-w-md gap-3 rounded-[2rem] bg-card p-6 text-left text-card-foreground;
+	}
+	.problem {
+		@apply text-sm font-semibold empty:hidden;
+	}
+	.panel .problem {
+		@apply text-destructive;
+	}
+	[data-slot="button"] {
+		@apply rounded-full font-bold transition-transform active:scale-x-[1.03] active:scale-y-95 motion-reduce:transition-none;
+	}
+	/* A soft lower edge. A focused button shows its ring instead. */
+	[data-slot="button"]:not([data-variant="ghost"], [data-variant="link"]) {
+		box-shadow: inset 0 -3px 0 rgb(0 0 0 / 0.13), inset 0 1px 0 rgb(255 255 255 / 0.12);
+	}
+	[data-slot="button"]:active {
+		box-shadow: none;
+	}
+}
+
+/* Messages are pills. These come from a library, so the rules outrank its own. */
+[data-sonner-toaster] [data-sonner-toast].cn-toast {
+	border-radius: 99px;
+	padding: 10px 14px 10px 20px;
+	font-weight: 700;
+}
+[data-sonner-toaster] [data-sonner-toast].cn-toast [data-button] {
+	height: 28px;
+	padding: 0 14px;
+	border-radius: 99px;
+	background: var(--primary);
+	color: var(--primary-foreground);
+	font-weight: 800;
+}
+
+/* The "Little animations" setting. Short rather than none, so fade-ins still end visible. */
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+	animation-duration: 1ms !important;
+	animation-iteration-count: 1 !important;
+	transition: none !important;
+}

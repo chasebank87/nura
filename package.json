@@ -1,0 +1,46 @@
+{
+  "name": "nura",
+  "version": "0.1.0",
+  "description": "Nura as a local, encrypted macOS app",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "bun run pdfjs && vite dev",
+    "build": "bun run pdfjs && vite build",
+    "preview": "vite preview",
+    "prepare": "svelte-kit sync || echo ''",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "test": "bun test scripts",
+    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "tauri": "tauri",
+    "bundle:universal": "tauri build --target universal-apple-darwin",
+    "pdfjs": "mkdir -p static/pdfjs && cp -R node_modules/pdfjs-dist/cmaps static/pdfjs/ && mkdir -p static/pdfjs/decoders && cp node_modules/pdfjs-dist/wasm/*_nowasm_fallback.js node_modules/pdfjs-dist/wasm/LICENSE* static/pdfjs/decoders/"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@internationalized/date": "^3.12.0",
+    "@lucide/svelte": "^1.87.0",
+    "@sveltejs/adapter-static": "^3.0.10",
+    "@sveltejs/kit": "^2.65.1",
+    "@sveltejs/vite-plugin-svelte": "^7.1.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2",
+    "bits-ui": "^2.20.0",
+    "cn": "^0.5.0",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0",
+    "pdfjs-dist": "^6.5.438",
+    "shadcn-svelte": "^1.8.2",
+    "svelte": "^5.56.3",
+    "svelte-check": "^4.6.0",
+    "svelte-sonner": "^1.2.0",
+    "tailwind-variants": "^3.3.0",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.4.0",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  },
+  "private": true
+}

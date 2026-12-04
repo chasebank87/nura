@@ -1,0 +1,16 @@
+schema: spec-driven
+
+context: |
+  Nura is a single-user, local macOS app for an insurance agent's book of customers.
+  Stack: Tauri 2, Rust, SvelteKit in SPA mode, Svelte 5, Tailwind 4, shadcn-svelte.
+  Vocabulary: Customer, Policy (a sale), Plan (a product), Carrier, Activity, Task, Event, Document.
+  The app holds health-insurance and identity data. Plaintext customer data must never reach disk, logs or the network,
+  except a file the user explicitly exports.
+  Never show a simulated feature or a figure the app did not compute.
+
+rules:
+  specs:
+    - State error and empty behavior, not only the success path.
+    - Never specify a figure or status the app cannot compute from stored data.
+  tasks:
+    - Every task names the test or observation that proves it done.
