@@ -46,11 +46,8 @@
     max_premium: Number.isNaN(premiumCents) ? null : premiumCents, max_moop: Number.isNaN(moopCents) ? null : moopCents,
     min_stars: minStars ? Number(minStars) : null, show_snp: showSnp, sort,
   });
-  // Opens with a hidden filter in use, and when a typed amount needs fixing. Otherwise the agent opens and closes it.
+  // The agent opens and closes More filters. Svelte keeps it open while they type in it.
   let moreOpen = $state(false);
-  $effect(() => {
-    if (Number.isNaN(premiumCents) || Number.isNaN(moopCents)) moreOpen = true;
-  });
   const moreActive = $derived([carrier, maxPremium.trim(), maxMoop.trim(), minStars].filter(Boolean).length + (showSnp ? 1 : 0));
 
   // Each load remembers the place it was asked for. Until the answer for the current place arrives, the list is stale.
@@ -82,10 +79,23 @@
   let place = "";
   $effect(() => {
     const now = `${year}|${list.data?.county ?? ""}`;
-    if (place && now !== place) chosen = [];
+    if (place && now !== place) {
+      chosen = [];
+      pane = "plans";
+    }
     place = now;
   });
   let hideSame = $state(false);
+  $effect(() => {
+    if (chosen.length < 2) hideSame = false;
+  });
+  // A new county or year may not offer the chosen carrier or plan type, so those filters reset.
+  $effect(() => {
+    const l = list.data;
+    if (!l || listStale) return;
+    if (carrier && !l.carriers.includes(carrier)) carrier = "";
+    if (planType && !l.types.includes(planType)) planType = "";
+  });
   let sources = $state(false);
   // In the stacked layout one pane shows at a time.
   let pane = $state<"plans" | "compare">("plans");
@@ -143,7 +153,7 @@
   }
 
   const stars = ["1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"];
-  const sorts: [Sort, string][] = [["premium", "Total premium"], ["moop", "Out-of-pocket maximum"], ["stars", "Star rating"]];
+  const sorts: [Sort, string][] = [["premium", "Total premium"], ["moop", "In-network out-of-pocket max"], ["stars", "Star rating"]];
   const shown = (cell: Cell) => (cell.kind === "unknown" ? "Unknown" : cell.text);
 </script>
 
@@ -376,7 +386,7 @@
                                   <td title={cellNote(c)} class:unknown={c.kind === "unknown"} class:lowest={r.lowest.includes(i)}>
                                     {shown(c)}
                                     {#if r.lowest.includes(i)}<span class="low">Lowest</span>{/if}
-                                    {#if sources}<span class="src line-clamp-2" title={note}>{note}</span>{/if}
+                                    {#if sources}<span class="src">{note}</span>{/if}
                                   </td>
                                 {/each}
                                 {#if ghost}<td class="ghost"></td>{/if}
@@ -419,7 +429,7 @@
   </ul>
 </Ask>
 
-<Ask bind:open={asking} title="Who is this policy for?" detail="Nura saves the comparison to their timeline, adds the plan to your catalog if needed, and opens a new policy with it." action="Choose" disabled={!who} onconfirm={() => (target ? finish(target, who) : false)}>
+<Ask bind:open={asking} title="Who is this policy for?" detail="Nura saves the comparison to their timeline, adds the plan to your catalog if needed, and opens a new policy with it." action="Choose" disabled={!who || !settled} onconfirm={() => (target ? finish(target, who) : false)}>
   <label class="grid gap-1.5 font-semibold">Customer
     <select class="select" bind:value={who}>
       <option value="">Choose a customer</option>
@@ -437,10 +447,11 @@
   .switch { justify-self: start; }
   .pane { min-width: 0; }
   @container compare (width >= 65rem) {
-    .work { grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); }
+    .work { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
     .switch, .tray { display: none; }
-    .pane { position: sticky; top: 0; max-height: calc(100vh - 32px); overflow: auto; }
-    .matrix { display: flex; flex-direction: column; overflow: hidden; }
+    /* The list scrolls with the page. The comparison pins once the header has scrolled away, and fits the window. */
+    .matrix { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow: hidden; }
+    .picker .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .matrix .frame { flex: 1 1 auto; min-height: 0; max-height: none; }
   }
   @container compare (width < 65rem) {
@@ -479,8 +490,8 @@
   /* The comparison table */
   .frame { overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
   /* Plan columns share the room: at least 13rem each, at most 18rem, scrolling sideways when there is less. */
-  table { table-layout: fixed; width: max(calc(11rem + var(--n) * 13rem), min(100%, calc(11rem + var(--n) * 18rem))); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
-  .label-col { width: 11rem; }
+  table { table-layout: fixed; width: max(calc(10rem + var(--n) * 11rem), min(100%, calc(10rem + var(--n) * 18rem))); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
+  .label-col { width: 10rem; }
   th, td { padding: 10px 12px; border-top: 1px solid var(--secondary); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   thead th, thead td { position: sticky; top: 0; z-index: 2; background: var(--card); border-top: 0; }
   thead .corner { left: 0; z-index: 3; }

@@ -385,3 +385,25 @@
 	animation-iteration-count: 1 !important;
 	transition: none !important;
 }
+/* With motion off or reduced, presses don't scale, dialogs don't spring, and no component transition outlasts the setting. */
+:root[data-motion="off"] :active {
+	scale: none !important;
+}
+:root[data-motion="off"] [data-slot="dialog-content"][data-open] {
+	--tw-enter-scale: 1;
+	--tw-enter-translate-y: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		transition-duration: 0s !important;
+	}
+	:active {
+		scale: none !important;
+	}
+	[data-slot="dialog-content"][data-open] {
+		--tw-enter-scale: 1;
+		--tw-enter-translate-y: 0;
+	}
+}

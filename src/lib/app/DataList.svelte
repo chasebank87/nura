@@ -263,7 +263,7 @@
   th button { min-height: 24px; font-weight: 600; }
   /* Tracks the row under the pointer across a wide table, sticky cells included. */
   .scroll tbody tr:hover > td { background: color-mix(in srgb, var(--section) 6%, var(--card)); }
-  @container page (width < 860px) {
+  @container page (width < 1000px) {
     th, td { padding-left: 5px; padding-right: 5px; }
     td { max-width: 180px; }
     td:first-child, .picks td:nth-child(2) { max-width: 180px; }

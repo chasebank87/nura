@@ -474,7 +474,7 @@
   </section>
 {/if}
 
-<Ask bind:open={asking} title="Approve {plural(clear, 'record')}?" detail="None of these have a flagged value or match a customer you have. The {look.toLocaleString()} that {look === 1 ? 'needs' : 'need'} a look {look === 1 ? 'stays' : 'stay'} in your list. A misread digit can look right and go unflagged, so skim them first." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
+<Ask bind:open={asking} title="Approve {plural(clear, 'record')}?" detail="None of these have a flagged value or match a customer you have.{look > 0 ? ` The ${look.toLocaleString()} that ${look === 1 ? 'needs' : 'need'} a look ${look === 1 ? 'stays' : 'stay'} in your list.` : ''} A misread digit can look right and go unflagged, so skim them first." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
 
 <style>
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; border-radius: 99px; background: var(--card); }

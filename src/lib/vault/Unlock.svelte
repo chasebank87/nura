@@ -77,7 +77,7 @@
 </Sea>
 
 <style>
-  .finger { position: relative; display: grid; place-items: center; width: 88px; height: 88px; margin: 14px; border-radius: var(--pebble-1); background: #f4b8e4; color: #3b2a4b; transition: transform 0.25s cubic-bezier(0.3, 1.8, 0.5, 1), border-radius 0.4s ease-out; }
+  .finger { position: relative; display: grid; place-items: center; width: 88px; height: 88px; margin: 14px; border-radius: var(--pebble-1); background: #f4b8e4; color: #3b2a4b; transition: transform 0.25s cubic-bezier(0.3, 1.8, 0.5, 1), border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .finger:hover { transform: scale(1.07); border-radius: var(--pebble-2); }
   .finger:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
   .finger::before, .finger::after { content: ""; position: absolute; inset: -9px; border: 2px solid #f4b8e4; border-radius: var(--pebble-3); }
