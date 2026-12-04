@@ -8,7 +8,7 @@
   import { addDays, day, todayText } from "$lib/app/format";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
-  import { followTitle, fullForm, fullValues, handoff, handoffDraft, handoffOf, nowTime, quickDraft, type Handoff, type LogFor } from "$lib/app/shortcuts";
+  import { followTitle, fullForm, fullValues, handOver, handoff, handoffDraft, handoffOf, nowTime, quickDraft, type Handoff, type LogFor } from "$lib/app/shortcuts";
   import { Button } from "$lib/components/ui/button";
   import * as Dialog from "$lib/components/ui/dialog";
   import { consent } from "$lib/customers/api";
@@ -71,7 +71,7 @@
     onclose();
   }
 
-  /** Opens the full form with what was typed here. This draft stays until the full form takes it; a full form with its own changes keeps them. */
+  /** Opens the full form with what was typed here. This draft must save first, and stays until the full form takes it; a full form with its own changes keeps them. */
   async function openFull(event: MouseEvent) {
     event.preventDefault();
     if (form.busy || moving) return;
@@ -80,16 +80,16 @@
     if (form.dirty) {
       // The draft as the form saves it, so the full form clears it only if nothing was typed into ⌘L since.
       const draft = JSON.stringify(form.values);
-      const kept = await form.keepDraft();
       const given: Handoff = { at: handoffOf(state)!, from: quickDraft(start), draft, values: fullValues(form.values, typeName, addDays(todayText(), 7)) };
-      const written = await call("draft_save", { key: handoffDraft(linked), body: JSON.stringify(given) }).then(() => true, () => false);
-      if (!kept && !written) {
+      // The full form deletes this draft once it takes the hand-off, so the hand-off is written only after this draft is safe.
+      const moved = await handOver(form.keepDraft, () => call("draft_save", { key: handoffDraft(linked), body: JSON.stringify(given) }).then(() => true, () => false));
+      if (moved === "stay") {
         form.resume();
         moving = false;
         toast.error("Couldn't open the full form. Your text is still here.");
         return;
       }
-      if (!written) toast.info("Nura couldn't move what you typed to the full form. It's saved for ⌘L.");
+      if (moved === "kept") toast.info("Nura couldn't move what you typed to the full form. It's saved for ⌘L.");
     }
     onclose();
     // A full form that is already open starts again and reads the hand-off.

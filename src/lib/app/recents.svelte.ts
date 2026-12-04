@@ -1,5 +1,5 @@
 import { call, changed } from "./call";
-import { addVisit, cap, dropLost, isPinned, pin, recordAt, removeRecord, rename, toVisits, type Here, type RecordRef, type Visit } from "./recents";
+import { addVisit, cap, catchUp, isPinned, pin, recordAt, removeRecord, rename, toVisits, type Here, type RecordRef, type Visit } from "./recents";
 
 const lists = ["recent", "pins"] as const;
 type Which = (typeof lists)[number];
@@ -61,12 +61,15 @@ class Memory {
     this.#set("pins", rename(this.pins, ref, name));
   }
 
-  /** Drops a record that no longer exists from both lists, and from what the palette offers. */
+  /**
+   * For a record that is gone or in Trash: stops the palette offering it and reads both lists again. It writes nothing,
+   * because the vault already hides or drops the record by its state, and a removal from here could unpin a record
+   * that is only in Trash, or that another window brought back.
+   */
   async forget(record: RecordRef) {
     if (this.here?.kind === record.kind && this.here.id === record.id) this.here = null;
     await this.load();
-    this.#set("recent", removeRecord(this.recent, record));
-    this.#set("pins", removeRecord(this.pins, record));
+    for (const which of lists) if (!this.#unread.has(which)) this.#queue(which, false);
   }
 
   isPinned = (record: RecordRef) => isPinned(this.pins, record);
@@ -81,9 +84,11 @@ class Memory {
     this.#set("pins", this.isPinned(ref) ? removeRecord(this.pins, ref) : pin(this.pins, { ...ref, name: record.name, at: Date.now() }));
   }
 
+  /** Empties the stored list outright, records in Trash too, so an Undo can't bring one back into it. */
   async clearRecent() {
     await this.load();
-    this.#set("recent", []);
+    this.recent = [];
+    if (!this.#unread.has("recent")) this.#queue("recent", true, true);
   }
 
   /** Writes one list in the order changes were made. A failed write keeps the list on screen until the next lock.
@@ -97,17 +102,21 @@ class Memory {
 
   /**
    * Writes the list if asked, or else reads it. Either way the vault leaves out records that are gone, in Trash,
-   * or taken out of the stored list since this window last saw it, in the same step, and the list on screen follows.
+   * or taken out of the stored list since this window last saw it, in the same step. The list on screen follows,
+   * records brought back elsewhere included, and keeps changes made here that aren't saved yet.
    */
-  #queue(which: Which, write: boolean) {
+  #queue(which: Which, write: boolean, clear = false) {
     this.#writes = this.#writes.then(async () => {
-      const sent = write ? this[which] : this.#stored[which];
+      // A clear sends an empty list, so a visit made while it waits counts as new and the next write keeps it.
+      let sent = write ? this[which] : this.#stored[which];
+      if (clear) sent = [];
       const stored = toVisits(write
-        ? await call<unknown>("visits_save", { which, list: sent, before: this.#stored[which] })
+        ? await call<unknown>("visits_save", { which, list: sent, before: this.#stored[which], clear })
         : await call<unknown>("visits_load", { which }));
       // Changes made while this ran stay on screen. The next write sends them.
-      this[which] = dropLost(this[which], sent, stored);
-      this.#stored[which] = stored;
+      const { shown, seen } = catchUp(this[which], sent, stored);
+      this[which] = shown;
+      this.#stored[which] = seen;
     }).catch(() => {});
   }
 }

@@ -65,12 +65,29 @@ export function pin(pins: Visit[], visit: Visit): Visit[] {
 
 export const removeRecord = (list: Visit[], record: RecordRef): Visit[] => (list.some((v) => sameRecord(v, record)) ? list.filter((v) => !sameRecord(v, record)) : list);
 
+const sameVisit = (a: Visit, b: Visit) => sameRecord(a, b) && a.name === b.name && a.at === b.at;
+
 /**
- * Drops records that were stored before and are gone from storage now, because removing a record for good
- * or moving it to Trash also takes it out of the stored lists. Same list when nothing was lost.
+ * Brings the list on screen up to date with what storage gave back. `before` is what this window last knew was stored.
+ * Changes made on screen since then and not saved yet stay: records added, moved or renamed keep their place, and
+ * records taken out stay out. Everything else follows storage, so records brought back elsewhere, such as by Undo
+ * or Restore, show again and records gone or in Trash leave. `seen` is the stored records this window now accounts for:
+ * the ones it shows and the ones it took out. Same `shown` list when nothing changed.
  */
-export const dropLost = (list: Visit[], before: Visit[], stored: Visit[]): Visit[] =>
-  before.filter((v) => !isPinned(stored, v)).reduce(removeRecord, list);
+export function catchUp(list: Visit[], before: Visit[], stored: Visit[]): { shown: Visit[]; seen: Visit[] } {
+  const removed = before.filter((v) => !isPinned(list, v));
+  const edited = (v: Visit) => {
+    const prior = before.find((w) => sameRecord(w, v));
+    return !prior || !sameVisit(prior, v);
+  };
+  const next = stored.filter((v) => !isPinned(removed, v) && !list.some((w) => sameRecord(w, v) && edited(w)));
+  list.forEach((v, i) => {
+    if (edited(v)) next.splice(Math.min(i, next.length), 0, v);
+  });
+  const capped = next.slice(0, cap);
+  const shown = capped.length === list.length && capped.every((v, i) => sameVisit(v, list[i])) ? list : capped;
+  return { shown, seen: stored.filter((v) => isPinned(shown, v) || isPinned(removed, v)) };
+}
 
 /** How long ago, in words, such as "10 min ago". */
 export function ago(at: number, now: number): string {
