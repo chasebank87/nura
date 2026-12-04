@@ -393,6 +393,11 @@
 	--tw-enter-scale: 1;
 	--tw-enter-translate-y: 0;
 }
+:root[data-motion="off"] [data-slot="dialog-content"],
+:root[data-motion="off"] progress::-webkit-progress-value {
+	--tw-exit-scale: 1;
+	transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,
@@ -405,5 +410,10 @@
 	[data-slot="dialog-content"][data-open] {
 		--tw-enter-scale: 1;
 		--tw-enter-translate-y: 0;
+	}
+	[data-slot="dialog-content"],
+	progress::-webkit-progress-value {
+		--tw-exit-scale: 1;
+		transition: none;
 	}
 }

@@ -221,7 +221,10 @@
 
 <Section from={list}>
   {#snippet children(l)}
-    {#if l.needs_county}
+    {#if listStale && (l.needs_county || !l.dataset)}
+      <!-- The last answer was for another customer or place, so its prompts would point at the wrong counties. -->
+      <section class="card" role="status"><p class="text-muted-foreground">Loading plans{person ? ` for ${person.name}` : ""}.</p></section>
+    {:else if l.needs_county}
       <section class="card">
         {#if person && l.candidates.length > 0}
           <Empty mood="happy" title="Which county?" detail="{person.name}'s ZIP covers {plural(l.candidates.length, 'county', 'counties')}. Which one do they live in?">
@@ -509,7 +512,8 @@
   /* The comparison table */
   .edge { position: relative; min-height: 0; display: flex; flex-direction: column; }
   .edge.more::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 44px; border-radius: 0 1rem 1rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
-  .frame { overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
+  /* Keyboard focus scrolls clear of the sticky label column. */
+  .frame { scroll-padding-inline-start: 10rem; overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
   /* Plan columns share the room: at least 11rem each, at most 18rem, scrolling sideways when there is less. */
   table { table-layout: fixed; width: max(calc(10rem + var(--n) * 11rem), min(100%, calc(10rem + var(--n) * 18rem))); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
   .label-col { width: 10rem; }
