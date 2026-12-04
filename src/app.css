@@ -337,6 +337,11 @@
 		@apply rounded-full font-bold;
 		transition: scale 0.5s var(--ease-blubber), box-shadow 0.15s, background-color 0.15s, color 0.15s;
 	}
+	@media (prefers-reduced-motion: reduce) {
+		[data-slot="button"] {
+			transition-duration: 0s;
+		}
+	}
 	/* A soft lower edge. A focused button shows its ring instead. */
 	[data-slot="button"]:not([data-variant="ghost"], [data-variant="link"]) {
 		box-shadow: inset 0 -3px 0 rgb(0 0 0 / 0.13), inset 0 1px 0 rgb(255 255 255 / 0.12);

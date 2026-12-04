@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
+  import { tick } from "svelte";
   import { X } from "@lucide/svelte";
   import Ask from "$lib/app/Ask.svelte";
   import { act } from "$lib/app/call";
@@ -45,6 +46,11 @@
     max_premium: Number.isNaN(premiumCents) ? null : premiumCents, max_moop: Number.isNaN(moopCents) ? null : moopCents,
     min_stars: minStars ? Number(minStars) : null, show_snp: showSnp, sort,
   });
+  // Opens with a hidden filter in use, and when a typed amount needs fixing. Otherwise the agent opens and closes it.
+  let moreOpen = $state(false);
+  $effect(() => {
+    if (Number.isNaN(premiumCents) || Number.isNaN(moopCents)) moreOpen = true;
+  });
   const moreActive = $derived([carrier, maxPremium.trim(), maxMoop.trim(), minStars].filter(Boolean).length + (showSnp ? 1 : 0));
 
   // Each load remembers the place it was asked for. Until the answer for the current place arrives, the list is stale.
@@ -83,6 +89,13 @@
   let sources = $state(false);
   // In the stacked layout one pane shows at a time.
   let pane = $state<"plans" | "compare">("plans");
+  async function showCompare() {
+    pane = "compare";
+    await tick();
+    const title = document.getElementById("matrix-title");
+    title?.focus({ preventScroll: true });
+    title?.scrollIntoView({ block: "nearest" });
+  }
 
   const isPicked = (k: Key) => chosen.some((c) => keyText(c) === keyText(k));
   /** A picked plan's name, from the list or the grid. */
@@ -110,7 +123,10 @@
   let asking = $state(false);
   let target = $state<Key>();
   let who = $state("");
+  // Choosing saves the list's county with the comparison, so both must answer the context on screen.
+  const settled = $derived(!listStale && !gridBusy && list.data !== undefined);
   async function choose(k: Key) {
+    if (!settled) return;
     if (!customer) {
       target = k;
       who = "";
@@ -120,6 +136,7 @@
     await finish(k, customer);
   }
   async function finish(k: Key, id: string) {
+    if (!settled) return false;
     const done = await act(() => comparison.choose(year, id, list.data?.county ?? null, k, $state.snapshot(chosen) as Key[]), "Comparison saved to the customer's timeline.", "Choose plan from comparison");
     if (done) await goto(`/policies/new?customer=${id}&plan=${done.id}&year=${year}`);
     return done !== null;
@@ -224,7 +241,7 @@
                 <select class="select" bind:value={sort}>{#each sorts as [value, name] (value)}<option {value}>{name}</option>{/each}</select>
               </label>
             </div>
-            <details class="more mt-3" open={moreActive > 0 || Number.isNaN(premiumCents) || Number.isNaN(moopCents) ? true : undefined}>
+            <details class="more mt-3" bind:open={moreOpen}>
               <summary class="text-sm font-semibold">More filters{#if moreActive > 0}<span class="count">{moreActive}<span class="sr-only"> on</span></span>{/if}</summary>
               <div class="fields mt-3">
                 <label class="grid content-start gap-1.5 text-sm font-semibold">Carrier
@@ -234,7 +251,7 @@
                   <Input inputmode="decimal" placeholder="Any" bind:value={maxPremium} aria-invalid={Number.isNaN(premiumCents)} />
                   {#if Number.isNaN(premiumCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 50 or 49.90.</span>{/if}
                 </label>
-                <label class="grid content-start gap-1.5 text-sm font-semibold">Max out-of-pocket
+                <label class="grid content-start gap-1.5 text-sm font-semibold">Max in-network out-of-pocket
                   <Input inputmode="decimal" placeholder="Any" bind:value={maxMoop} aria-invalid={Number.isNaN(moopCents)} />
                   {#if Number.isNaN(moopCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 5000.</span>{/if}
                 </label>
@@ -273,7 +290,7 @@
                       </span>
                       <span class="figs">
                         <span title={cellNote(p.premium)} class:unknown={p.premium.kind === "unknown"}><span class="lbl">Premium</span> {shown(p.premium)}</span>
-                        <span title={cellNote(p.moop)} class:unknown={p.moop.kind === "unknown"}><span class="lbl">OOP max</span> {shown(p.moop)}</span>
+                        <span title={cellNote(p.moop)} class:unknown={p.moop.kind === "unknown"}><span class="lbl">In-network max</span> {shown(p.moop)}</span>
                         <span title={cellNote(p.stars)} class:unknown={p.stars.kind === "unknown"}><span class="lbl">Rating</span> {shown(p.stars)}</span>
                       </span>
                     </label>
@@ -293,15 +310,15 @@
                     </li>
                   {/each}
                 </ul>
-                <Button size="sm" class="rounded-full" onclick={() => (pane = "compare")}>Compare {chosen.length}</Button>
+                <Button size="sm" class="rounded-full" onclick={showCompare}>Compare {chosen.length}</Button>
               </div>
             {/if}
           </section>
 
           <section class="card pane matrix" aria-labelledby="matrix-title">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <h2 id="matrix-title" class="flex-1">{chosen.length ? `Comparing ${plural(chosen.length, "plan")}` : "Comparison"}</h2>
-              <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={hideSame} />Only show differences</label>
+              <h2 id="matrix-title" class="flex-1" tabindex="-1">{chosen.length ? `Comparing ${plural(chosen.length, "plan")}` : "Comparison"}</h2>
+              <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={hideSame} disabled={chosen.length < 2} />Only show differences</label>
               <label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={sources} />Show sources</label>
             </div>
             <p class="text-muted-foreground mt-2 text-sm">Lowest appears only when every plan gives a comparable amount. Turn on Show sources to see where each value comes from.</p>
@@ -319,7 +336,7 @@
                 {#snippet children({ grid: g })}
                   {#if g}
                     {@const ghost = g.plans.length === 1}
-                    {@const groups = shownGroups(g.groups, hideSame)}
+                    {@const groups = shownGroups(g.groups, hideSame && g.plans.length > 1)}
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                     <div class="frame mt-3" class:busy={gridBusy} tabindex="0" role="region" aria-label="Plan comparison" aria-busy={gridBusy}>
                       <table style:--n={g.plans.length + (ghost ? 1 : 0)}>
@@ -339,7 +356,7 @@
                                 </span>
                                 <span class="text-muted-foreground block text-xs font-normal">{p.carrier} · {keyText(keyOf(p))}</span>
                                 {#if p.snp_type}<span class="mt-1 block"><Chip tone="info"><span title={snpName(p.snp_type)}>{p.snp_type}</span></Chip></span>{/if}
-                                <Button size="sm" class="mt-2" aria-label={person ? `Choose ${p.name} for ${person.name}` : undefined} onclick={() => choose(keyOf(p))}>Choose</Button>
+                                <Button size="sm" class="mt-2" aria-label={person ? `Choose ${p.name} for ${person.name}` : undefined} disabled={!settled} onclick={() => choose(keyOf(p))}>Choose</Button>
                               </th>
                             {/each}
                             {#if ghost}<td class="ghost-head"><span>Add another plan to compare</span></td>{/if}
@@ -352,7 +369,7 @@
                           <tbody>
                             <tr class="band"><th scope="colgroup" colspan={g.plans.length + (ghost ? 2 : 1)}><span>{group.label}</span></th></tr>
                             {#each group.rows as r (r.figure)}
-                              <tr class:differs={!r.same} class:same={r.same}>
+                              <tr class:differs={g.plans.length > 1 && !r.same} class:same={g.plans.length > 1 && r.same}>
                                 <th scope="row">{r.label}</th>
                                 {#each r.cells as c, i (i)}
                                   {@const note = c.kind === "unknown" ? cellNote(c) : sourceText(c)}
@@ -458,9 +475,9 @@
 
   /* The comparison table */
   .frame { overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
-  table { table-layout: fixed; width: calc(11rem + var(--n) * 15rem); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
+  /* Plan columns share the room: at least 13rem each, at most 18rem, scrolling sideways when there is less. */
+  table { table-layout: fixed; width: max(calc(11rem + var(--n) * 13rem), min(100%, calc(11rem + var(--n) * 18rem))); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
   .label-col { width: 11rem; }
-  .plan-col { width: 15rem; }
   th, td { padding: 10px 12px; border-top: 1px solid var(--secondary); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   thead th, thead td { position: sticky; top: 0; z-index: 2; background: var(--card); border-top: 0; }
   thead .corner { left: 0; z-index: 3; }
