@@ -54,7 +54,7 @@
     {#if r.in_force === null}<p class="note">A date is missing, so this policy is left out of dated totals. <a class="underline" href="/policies/{id}/edit">Add the date</a></p>{/if}
     <Review table="policy" {id} marks={r.review} />
     {#if unverified(r.review)}
-      <div class="note flex flex-wrap items-center gap-3"><span class="flex-1">An amount hasn't been confirmed. It counts as missing until you confirm it or enter another.</span><Button variant="secondary" onclick={() => act(() => policies.confirmAmounts(id), "Amounts confirmed")}>Confirm</Button></div>
+      <div class="note flex flex-wrap items-center gap-3"><span class="flex-1">An amount on this policy isn't confirmed. Reports count it as missing until you confirm it or enter a new one.</span><Button variant="secondary" onclick={() => act(() => policies.confirmAmounts(id), "Amounts confirmed")}>Confirm</Button></div>
     {/if}
     <div class="split">
       <div class="grid gap-3.5">

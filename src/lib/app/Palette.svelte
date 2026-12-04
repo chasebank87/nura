@@ -29,7 +29,7 @@
   type Item = { group: string; key: string; title: string; detail: string; run: () => unknown };
   const items = $derived<Item[]>([
     ...hits.map((h) => ({ group: places[h.kind][0], title: h.title, detail: h.detail ?? "", key: h.kind + h.id, run: () => goto(places[h.kind][1] + h.id) })),
-    ...offered.map(([title, to]) => ({ group: "Do something", title, detail: "", key: to, run: () => goto(to) })),
+    ...offered.map(([title, to]) => ({ group: "Actions", title, detail: "", key: to, run: () => goto(to) })),
     ...recent.map((c) => ({ group: "Undo a change", title: `Undo: ${c.label}`, detail: "", key: c.batch, run: () => undo(c.batch) })),
   ]);
 
@@ -67,7 +67,7 @@
     <Input type="search" placeholder="Search people, plans and files" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="hits"
       aria-activedescendant={items.length ? `hit-${active}` : undefined} bind:value={text} onkeydown={keys} autofocus />
     <ul id="hits" role="listbox" aria-label="Results" class="max-h-96 overflow-auto">
-      {#if searched && searched === text && hits.length === 0}<li class="text-muted-foreground p-2" role="presentation">{failed ? "Search didn't work. Change the words to try again." : "No record matches. You can still do one of these."}</li>{/if}
+      {#if searched && searched === text && hits.length === 0}<li class="text-muted-foreground p-2" role="presentation">{failed ? "Search didn't work. Change the words to try again." : "No matching records. You can still run an action below."}</li>{/if}
       {#each items as item, i (item.group + item.key)}
         {#if i === 0 || items[i - 1].group !== item.group}<li role="presentation" class="text-muted-foreground px-3 pt-3 text-sm font-bold">{item.group}</li>{/if}
         <li id="hit-{i}" role="option" aria-selected={i === active}>

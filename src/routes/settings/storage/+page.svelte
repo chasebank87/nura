@@ -45,7 +45,7 @@
         <ul class="mt-2 grid gap-3">
           {#each list as s (s.at)}
             <li class="flex flex-wrap items-center gap-3 border-t pt-3">
-              <p class="min-w-60 flex-1"><b>{s.replaced ? "Records you went back from" : "Before an update"}, {instant(s.at)}</b><br /><span class="text-muted-foreground text-sm">{bytes(s.size)}, removed after {instant(s.delete_after)}</span></p>
+              <p class="min-w-60 flex-1"><b>{s.replaced ? "Before you restored a copy" : "Before an update"}, {instant(s.at)}</b><br /><span class="text-muted-foreground text-sm">{bytes(s.size)}, removed after {instant(s.delete_after)}</span></p>
               <Button size="sm" variant="secondary" onclick={() => { target = s; returning = true; }}>Go back to this copy</Button>
             </li>
           {/each}
@@ -55,5 +55,5 @@
   {/snippet}
 </Section>
 
-<PassphraseAsk bind:open={returning} title="Go back to this copy?" action="Go back" detail="Everything you changed after {target ? instant(target.at) : 'it'} leaves the vault. The records of now are kept for 7 days. Nura locks, and document cleanup waits until then."
+<PassphraseAsk bind:open={returning} title="Go back to this copy?" action="Go back" detail="Your records go back to {target ? instant(target.at) : 'that time'}, and later changes are undone. Nura locks right away. It keeps your current records for 7 days so you can switch back. Trash and document cleanup pause for those 7 days."
   run={async (p) => { if (target) await backups.restoreSnapshot(target.at, p); }} />

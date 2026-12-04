@@ -57,7 +57,7 @@
 <Section from={loaded}>
   {#snippet children(data)}
     {#if !data}
-      <section class="card"><Empty mood="worry" heading="h1" title="This figure is gone" detail="The records it counted have changed."><Button href={back}>Back to the report</Button></Empty></section>
+      <section class="card"><Empty mood="worry" heading="h1" title="This figure is no longer available" detail="The records it counted have changed."><Button href={back}>Back to the report</Button></Empty></section>
     {:else}
       {@const f = data.figure}
       <Hero title={f.label} detail={data.left ? `${data.rows.length.toLocaleString()} left out, ${data.left.label}` : part === "base" ? `The ${records(f.kind, data.rows.length)} it is a share of` : `${show(f)}${f.percent === null ? "" : `, ${percent(f.percent)}`} from ${records(f.kind, data.rows.length)}`}>

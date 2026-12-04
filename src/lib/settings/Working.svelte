@@ -31,5 +31,4 @@
 
 <style>
   .cover { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; display: grid; place-items: center; background: var(--background); color: var(--foreground); }
-  progress { accent-color: var(--primary); }
 </style>

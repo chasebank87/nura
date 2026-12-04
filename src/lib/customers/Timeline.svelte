@@ -27,7 +27,7 @@
   </div>
 {/if}
 <section class="card">
-  {#if brief}<h2>Lately</h2>{/if}
+  {#if brief}<h2>Recent history</h2>{/if}
   {#if found.length === 0}
     {#if entries.length === 0}<p class="text-muted-foreground mt-2">Nothing has happened yet.</p>
     {:else}<Empty mood="happy" title="Nothing matches" detail="Try another type or date."><button type="button" class="pill" onclick={() => { kind = from = to = ""; }}>Clear filters</button></Empty>{/if}
@@ -45,5 +45,7 @@
 </section>
 
 <style>
-  .icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 99px; background: var(--section-soft); color: var(--section); }
+  .icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--pebble-1); background: var(--section-soft); color: var(--section); }
+  li:nth-child(3n + 2) > .icon { border-radius: var(--pebble-3); }
+  li:nth-child(3n) > .icon { border-radius: var(--pebble-4); }
 </style>

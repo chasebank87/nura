@@ -39,7 +39,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={event.record.name} detail="How did it go?">
+  <Hero title={event.record.name} detail="Record the outcome">
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save outcome"}</Button>

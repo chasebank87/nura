@@ -251,7 +251,7 @@
   {#snippet children(rows)}
     <section class="card">
       <h2>On this Mac</h2>
-      {#if rows.length === 0}<Empty mood="happy" title="No plan data yet" detail="Without it, every plan match is unknown." />{/if}
+      {#if rows.length === 0}<Empty mood="happy" title="No plan data yet" detail="Import CMS data so Nura can match plans to customers' counties." />{/if}
       <ul class="mt-2 grid gap-3">
         {#each rows as s (s.plan_year)}
           <li class="flex flex-wrap items-center gap-2">

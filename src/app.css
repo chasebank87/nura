@@ -128,6 +128,50 @@
 	}
 }
 
+/* Pressing a button is pressing a beluga's head: the top gives a little, and it springs back on release.
+   The bottom edge stays put, so the button sinks rather than shrinks. Uses the `scale` property, which
+   adds to any `transform` a component already sets. */
+@layer base {
+	:root {
+		/* A damped spring. Webviews without linear() fall back to an overshooting curve. */
+		--ease-blubber: cubic-bezier(0.3, 1.6, 0.5, 1);
+		/* Pebbles: uneven circles for small round things. Neighbours use different ones, and hover morphs to another. */
+		--pebble-1: 38% 62% 55% 45% / 58% 42% 58% 42%;
+		--pebble-2: 62% 38% 45% 55% / 42% 58% 42% 58%;
+		--pebble-3: 52% 48% 38% 62% / 46% 60% 40% 54%;
+		--pebble-4: 45% 55% 62% 38% / 60% 44% 56% 40%;
+		/* Depth tinted toward the brand, so surfaces lift without looking heavy. */
+		--shadow-rest: 0 1px 2px rgb(53 37 90 / 0.05), 0 6px 20px -10px rgb(83 50 150 / 0.16);
+		--shadow-lift: 0 2px 4px rgb(53 37 90 / 0.06), 0 18px 36px -14px rgb(83 50 150 / 0.28);
+		--shadow-float: 0 4px 10px rgb(53 37 90 / 0.08), 0 28px 60px -18px rgb(60 30 110 / 0.35);
+	}
+	/* Shadows disappear on a dark page, so dusk uses an edge light instead. */
+	@media (prefers-color-scheme: dark) {
+		:root {
+			--shadow-rest: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.03);
+			--shadow-lift: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px color-mix(in srgb, var(--section) 30%, transparent), 0 16px 32px -14px rgb(0 0 0 / 0.5);
+			--shadow-float: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 24px 56px -18px rgb(0 0 0 / 0.6);
+		}
+	}
+	@supports (transition-timing-function: linear(0, 1)) {
+		:root {
+			--ease-blubber: linear(0, 0.199, 0.458, 0.725, 0.961, 1.141, 1.255, 1.304, 1.298, 1.252, 1.183, 1.106, 1.035, 0.977, 0.937, 0.917, 0.913, 0.922, 0.94, 0.961, 0.983, 1.001, 1.014, 1.022, 1.025, 1.023, 1.019, 1.013, 1.007, 1.002, 0.997, 0.994, 0.993, 0.993, 0.994, 0.996, 0.997, 0.999, 1, 1.001, 1);
+		}
+	}
+	:where(button, [role="button"], [role="tab"], [data-slot="button"], nav a, summary) {
+		transform-origin: 50% 100%;
+		transition: scale 0.5s var(--ease-blubber);
+	}
+	:where(button, [role="button"], [role="tab"], [data-slot="button"], nav a, summary):where(:active:not(:disabled, [aria-disabled="true"])) {
+		scale: 1.015 0.93;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		:where(button, [role="button"], [role="tab"], [data-slot="button"], nav a, summary) {
+			transition-duration: 0s;
+		}
+	}
+}
+
 @layer components {
 	h1 {
 		@apply text-3xl font-extrabold tracking-tight text-balance;
@@ -137,9 +181,14 @@
 	}
 	.card {
 		@apply rounded-[1.9rem] bg-card p-5 text-card-foreground;
+		box-shadow: var(--shadow-rest);
 	}
 	.lift {
-		@apply transition-transform hover:-translate-y-1 motion-reduce:transition-none motion-reduce:hover:translate-y-0;
+		@apply hover:-translate-y-1 motion-reduce:hover:translate-y-0;
+		transition: translate 0.35s cubic-bezier(0.3, 1.3, 0.5, 1), box-shadow 0.25s, scale 0.5s var(--ease-blubber);
+	}
+	.lift:hover {
+		box-shadow: var(--shadow-lift);
 	}
 	.note {
 		@apply rounded-3xl px-4 py-3;
@@ -156,8 +205,71 @@
 		@apply text-foreground;
 		background: var(--section-soft);
 	}
+	/* Choices that replace each other (Cards or Table) sit in one track. */
+	.segment {
+		@apply inline-flex gap-0.5 rounded-full p-1;
+		width: fit-content;
+		justify-self: start;
+		background: var(--secondary);
+	}
+	.segment .pill {
+		@apply bg-transparent px-3 py-1;
+	}
+	.segment .pill[aria-pressed="true"] {
+		background: var(--card);
+		box-shadow: var(--shadow-rest), inset 0 0 0 1px color-mix(in srgb, var(--section) 25%, transparent);
+	}
+	/* A placeholder in the shape of what is loading. */
+	.bone {
+		@apply block rounded-[1.9rem];
+		background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--card) 70%, transparent) 50%, transparent 65%) var(--muted);
+		background-size: 250% 100%;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.bone {
+			animation: sheen 1.8s ease-in-out infinite;
+		}
+	}
+	@keyframes sheen {
+		from {
+			background-position: 100% 0;
+		}
+		to {
+			background-position: -50% 0;
+		}
+	}
+	progress {
+		@apply h-2.5 appearance-none overflow-hidden rounded-full;
+	}
+	progress::-webkit-progress-bar {
+		@apply rounded-full;
+		background: var(--muted);
+	}
+	progress::-webkit-progress-value {
+		@apply rounded-full;
+		background: var(--section);
+		transition: inline-size 0.3s;
+	}
+	/* Native selects, drawn to match Input. Without appearance: none, WebKit draws the old macOS popup button.
+	   The open list stays the system menu. */
 	.select {
-		@apply h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-base md:text-sm dark:bg-input/30;
+		@apply h-8 w-full min-w-0 cursor-pointer appearance-none truncate rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-base font-medium outline-none transition-colors md:text-sm dark:bg-input/30;
+		background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%), linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);
+		background-position: calc(100% - 15px) 52%, calc(100% - 10px) 52%;
+		background-size: 5px 5px;
+		background-repeat: no-repeat;
+	}
+	.select:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--section) 40%, var(--input));
+	}
+	.select:focus-visible {
+		@apply border-ring ring-3 ring-ring;
+	}
+	.select[aria-invalid="true"] {
+		@apply border-destructive ring-3 ring-destructive/20;
+	}
+	.select:disabled {
+		@apply cursor-not-allowed opacity-50;
 	}
 	.tick {
 		@apply grid size-6 flex-none appearance-none place-items-center rounded-[9px] border-2 border-muted-foreground bg-card text-sm font-extrabold text-primary-foreground;
@@ -172,23 +284,39 @@
 	.tick:indeterminate::before {
 		content: "-";
 	}
+	/* Columns follow the page column, not the window: the sidebar takes 220px of it. */
 	.two {
-		@apply grid items-start gap-4 sm:grid-cols-2;
+		@apply grid items-start gap-4;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@container page (width >= 40rem) {
+		.two {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
 	}
 	.split {
-		@apply grid items-start gap-3.5 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)];
+		@apply grid items-start gap-3.5;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@container page (width >= 52rem) {
+		.split {
+			grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+		}
 	}
 	.facts {
-		@apply mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2;
+		@apply mt-3 grid gap-x-4 gap-y-2;
+		grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+		max-width: 40rem;
 	}
 	.facts dt {
 		@apply text-muted-foreground;
 	}
 	.facts dd {
-		@apply text-right font-semibold break-words;
+		@apply text-left font-semibold break-words tabular-nums;
 	}
 	.panel {
 		@apply grid w-full max-w-md gap-3 rounded-[2rem] bg-card p-6 text-left text-card-foreground;
+		box-shadow: var(--shadow-rest);
 	}
 	.problem {
 		@apply text-sm font-semibold empty:hidden;
@@ -197,7 +325,13 @@
 		@apply text-destructive;
 	}
 	[data-slot="button"] {
-		@apply rounded-full font-bold transition-transform active:scale-x-[1.03] active:scale-y-95 motion-reduce:transition-none;
+		@apply rounded-full font-bold;
+		transition: scale 0.5s var(--ease-blubber), box-shadow 0.15s, background-color 0.15s, color 0.15s;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		[data-slot="button"] {
+			transition-duration: 0s;
+		}
 	}
 	/* A soft lower edge. A focused button shows its ring instead. */
 	[data-slot="button"]:not([data-variant="ghost"], [data-variant="link"]) {
@@ -223,6 +357,26 @@
 	font-weight: 800;
 }
 
+/* Dialogs match the app's panels and settle in with a light spring. These come from a library, so the rules sit outside layers. */
+[data-slot="dialog-content"] {
+	border-radius: 2rem;
+	padding: 1.5rem;
+	box-shadow: var(--shadow-float);
+}
+[data-slot="dialog-content"][data-open] {
+	--tw-duration: 340ms;
+	--tw-ease: cubic-bezier(0.3, 1.35, 0.5, 1);
+	--tw-enter-scale: 0.94;
+	--tw-enter-translate-y: 10px;
+}
+[data-slot="dialog-content"] > [data-slot="dialog-close"] {
+	top: 0.75rem;
+	right: 0.75rem;
+}
+[data-slot="dialog-overlay"] {
+	background: color-mix(in srgb, #2a1d45 22%, transparent);
+}
+
 /* The "Little animations" setting. Short rather than none, so fade-ins still end visible. */
 :root[data-motion="off"] *,
 :root[data-motion="off"] *::before,
@@ -230,4 +384,36 @@
 	animation-duration: 1ms !important;
 	animation-iteration-count: 1 !important;
 	transition: none !important;
+}
+/* With motion off or reduced, presses don't scale, dialogs don't spring, and no component transition outlasts the setting. */
+:root[data-motion="off"] :active {
+	scale: none !important;
+}
+:root[data-motion="off"] [data-slot="dialog-content"][data-open] {
+	--tw-enter-scale: 1;
+	--tw-enter-translate-y: 0;
+}
+:root[data-motion="off"] [data-slot="dialog-content"],
+:root[data-motion="off"] progress::-webkit-progress-value {
+	--tw-exit-scale: 1;
+	transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		transition-duration: 0s !important;
+	}
+	:active {
+		scale: none !important;
+	}
+	[data-slot="dialog-content"][data-open] {
+		--tw-enter-scale: 1;
+		--tw-enter-translate-y: 0;
+	}
+	[data-slot="dialog-content"],
+	progress::-webkit-progress-value {
+		--tw-exit-scale: 1;
+		transition: none;
+	}
 }

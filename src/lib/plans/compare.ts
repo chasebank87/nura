@@ -153,3 +153,18 @@ export function offerEmpty(o: Offered, year: number): string {
       return `Every CMS plan sold here in ${year} is in your catalog.`;
   }
 }
+
+/** The groups and rows on show. "Only show differences" drops rows that match, and a group left with none. */
+export function shownGroups(groups: Grid["groups"], hideSame: boolean): Grid["groups"] {
+  if (!hideSame) return groups;
+  return groups.map((g) => ({ ...g, rows: g.rows.filter((r) => !r.same) })).filter((g) => g.rows.length > 0);
+}
+
+/** The total monthly premium of the plan in column `i`, or null when the grid has no such row. */
+export function premiumOf(grid: Grid, i: number): Cell | null {
+  for (const g of grid.groups) {
+    const row = g.rows.find((r) => r.figure === "premium_total");
+    if (row) return row.cells[i] ?? null;
+  }
+  return null;
+}

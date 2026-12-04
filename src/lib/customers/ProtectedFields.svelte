@@ -81,9 +81,9 @@
     if (!shown) return;
     try {
       await secrets.copy(shown.value);
-      toast.success("Copied on this Mac only. It clears in 30 seconds.");
+      toast.success("Copied. It won't reach your other devices, and the clipboard clears in 30 seconds.");
     } catch {
-      toast.error("The value was not copied.");
+      toast.error("Couldn't copy the value.");
     }
   }
 

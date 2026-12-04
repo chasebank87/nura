@@ -26,16 +26,18 @@
 </div>
 
 <style>
-  .row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 22px; background: var(--background); }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 22px; background: var(--background); transition: background-color 0.15s; }
+  .row:has(a:hover) { background: color-mix(in srgb, var(--section) 7%, var(--background)); }
   .row + :global(.row) { margin-top: 7px; }
   a { flex: 1; min-width: 0; }
   a b, a span { display: block; overflow-wrap: anywhere; }
-  .closed b { text-decoration: line-through; }
-  .check { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 2.5px solid var(--muted-foreground); border-radius: 50%; transition: transform 0.25s cubic-bezier(0.3, 1.8, 0.5, 1); }
-  .check:hover { border-color: var(--good); transform: scale(1.1); }
+  .closed b { color: var(--muted-foreground); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+  .check { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 2.5px solid var(--muted-foreground); border-radius: var(--pebble-1); transition: background-color 0.2s, border-color 0.2s, border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
+  .check:hover { border-color: var(--good); }
   .check:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
-  .check :global(svg) { opacity: 0; }
-  .check.on { background: var(--good); border-color: var(--good); color: var(--card); }
-  .check.on :global(svg) { opacity: 1; }
-  @media (prefers-reduced-motion: reduce) { .check { transition: none; } .check:hover { transform: none; } }
+  /* The tick draws itself once the task is done. */
+  .check :global(svg path) { stroke-dasharray: 24; stroke-dashoffset: 24; transition: stroke-dashoffset 0.28s 0.08s ease-out; }
+  .check.on { border-radius: var(--pebble-2); background: var(--good); border-color: var(--good); color: var(--card); }
+  .check.on :global(svg path) { stroke-dashoffset: 0; }
+  @media (prefers-reduced-motion: reduce) { .check, .check :global(svg path) { transition: none; } }
 </style>

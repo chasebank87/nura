@@ -32,9 +32,8 @@
     left = data.needs_you.length;
   });
 
-  function react(from: HTMLElement) {
+  function react() {
     if (!prefs.celebrations) return;
-    burst(from, 12);
     reacting = true;
     setTimeout(() => (reacting = false), 1400);
   }
@@ -81,7 +80,7 @@
           <section class="card" aria-labelledby="needs">
             <div class="mb-3 flex items-center gap-3">
               {#if t.done + t.needs_you.length > 0}<Ring done={t.done} total={t.done + t.needs_you.length} />{/if}
-              <h2 id="needs" class="flex-1">Needs you</h2>
+              <h2 id="needs" class="flex-1">Due today and overdue</h2>
               <Button size="sm" variant="secondary" href="/tasks">All tasks</Button>
             </div>
             {#each t.needs_you as task (task.id)}<TaskRow {task} oncomplete={react} />{:else}<p class="text-muted-foreground">Nothing is due today.</p>{/each}
@@ -110,7 +109,7 @@
 
         {#if t.review.length}
           <section class="card" aria-labelledby="tidy">
-            <h2 id="tidy">To tidy</h2>
+            <h2 id="tidy">Needs review</h2>
             {#each t.review as r (r.kind + r.reason)}
               <p class="mt-3 font-semibold">{why(r)}.</p>
               <ul class="mt-1 grid gap-1">{#each r.first as item (item.id)}<li><a class="underline" href="{kinds[r.kind][2]}{item.id}">{item.name}</a></li>{/each}</ul>
@@ -124,5 +123,6 @@
 </Section>
 
 <style>
-  .item { display: grid; justify-items: start; gap: 2px; padding: 10px 12px; border-radius: 22px; background: var(--background); }
+  .item { display: grid; justify-items: start; gap: 2px; padding: 10px 12px; border-radius: 22px; background: var(--background); transition: background-color 0.15s; }
+  .item:hover { background: color-mix(in srgb, var(--section) 7%, var(--background)); }
 </style>

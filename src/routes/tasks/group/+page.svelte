@@ -77,7 +77,7 @@
       return added;
     }, "");
     if (!receipt) return;
-    if (created === 0) toast.info("Nothing was added. Everyone was left out.");
+    if (created === 0) toast.info("No tasks added. Everyone you chose was left out.");
     else await act(async () => receipt, `${plural(created, "task")} added`);
     await goto("/tasks");
   }

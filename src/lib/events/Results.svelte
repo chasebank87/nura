@@ -20,7 +20,7 @@
     </dl>
   </section>
   <section class="card">
-    <h2>What came of it</h2>
+    <h2>Results</h2>
     <dl class="facts">
       <dt>People who came</dt><dd>{came}</dd>
       <dt>Policies linked</dt><dd>{event.policies.length}</dd>

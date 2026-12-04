@@ -39,7 +39,7 @@
 </script>
 
 <Hero title="Reports" detail="{day(request.from, 'long')} to {day(request.to, 'long')}" mood="think" prop="glass">
-  {#snippet actions()}<ExportPdf save={() => reports.pdf(request)} what="The file has the figures of this report, with how each one is made." />{/snippet}
+  {#snippet actions()}<ExportPdf save={() => reports.pdf(request)} what="The PDF has this report's figures and how each is calculated." />{/snippet}
 </Hero>
 
 <nav class="flex flex-wrap gap-1.5" aria-label="Reports">

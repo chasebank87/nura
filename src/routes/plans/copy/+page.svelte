@@ -30,7 +30,7 @@
   }
 </script>
 
-<Hero title="Copy to a new year" detail="Copies need a check. The old plans and their policies don't change.">
+<Hero title="Copy to a new year" detail="Review each copy before you use it. The original plans and their policies stay as they are.">
   {#snippet actions()}
     <Button variant="secondary" href="/plans">Cancel</Button>
     <Button disabled={selected.length === 0 || from === to} onclick={copy}>Copy {plural(selected.length, "plan")}</Button>

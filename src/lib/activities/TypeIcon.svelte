@@ -10,5 +10,5 @@
 <span class="icon" aria-hidden="true" style:background={colors[color] ?? colors.mauve}><Shape size={16} /></span>
 
 <style>
-  .icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; color: #232634; border-radius: 42% 58% 55% 45% / 55% 45% 58% 42%; }
+  .icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; color: #232634; border-radius: var(--pebble-3); }
 </style>

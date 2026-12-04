@@ -20,11 +20,15 @@
     think: "M52 83q8 5 15-2",
   };
 
+  // Small Nuras sit in the app's chrome, so only the big one on a page looks around and moves.
+  const still = $derived(size <= 64);
+  const watching = $derived(size >= 100);
+
   let svg = $state<SVGSVGElement>();
   let look = $state({ x: 0, y: 0 });
 
   function follow(event: PointerEvent) {
-    if (!svg || !prefs.motion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!svg || !watching || !prefs.motion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const box = svg.getBoundingClientRect();
     const x = event.clientX - box.x - box.width / 2;
     const y = event.clientY - box.y - box.height / 2;
@@ -36,7 +40,7 @@
 <svelte:document onpointermove={follow} />
 
 {#if prefs.show_nura}
-<svg bind:this={svg} class="nura" width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
+<svg bind:this={svg} class="nura" class:still width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
   <defs>
     <radialGradient id="{id}-skin" cx=".4" cy=".2" r=".95">
       <stop stop-color="#fffdfa" />
@@ -121,6 +125,7 @@
     .spout { animation: spout 1.8s ease-in-out infinite; }
     .dream { animation: dream 3s infinite; }
   }
+  .still .body, .still .tail, .still .spout, .still .dream { animation: none; }
   @keyframes breathe { 50% { transform: scale(1.02, 0.98); } }
   @keyframes swish { 50% { transform: rotate(-7deg); } }
   @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }

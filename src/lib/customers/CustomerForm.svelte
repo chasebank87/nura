@@ -63,7 +63,7 @@
     {/snippet}
   </Hero>
   <FormStatus {form} />
-  {#if flagged.length}<p class="note" role="status">Please check: {flagged.join(", ")}. A value you don't change stays as it is and stays on your review list.</p>{/if}
+  {#if flagged.length}<p class="note" role="status">Check {flagged.join(", ")}. Anything you leave unchanged stays on your review list.</p>{/if}
   <div class="split">
     <section class="card grid gap-4">
       <div class="two"><Field {form} name="first_name" label="First name" /><Field {form} name="last_name" label="Last name" /></div>
@@ -79,7 +79,7 @@
     <div class="grid gap-3.5">
       {#if likely.length && !dismissed}
         <section class="note grid gap-3" role="status">
-          <div class="flex items-center gap-3"><Nura mood="happy" size={62} /><div><b>Looks familiar</b><ul>{#each likely.slice(0, 3) as l (l.id)}<li>{l.name} has {matchText(l)}. <a class="underline" href="/customers/{l.id}">Open {l.name}</a></li>{/each}</ul>{#if likely.length > 3}<p class="text-sm">{likely.length - 3} more match too.</p>{/if}</div></div>
+          <div class="flex items-center gap-3"><Nura mood="happy" size={62} /><div><b>Possible duplicate</b><ul>{#each likely.slice(0, 3) as l (l.id)}<li>{l.name} has {matchText(l)}. <a class="underline" href="/customers/{l.id}">Open {l.name}</a></li>{/each}</ul>{#if likely.length > 3}<p class="text-sm">{likely.length - 3} more match too.</p>{/if}</div></div>
           <div class="flex flex-wrap gap-2">
             <Button variant="secondary" disabled={form.busy} onclick={() => store((id) => `/customers/merge?keep=${likely[0].id}&other=${id}`)}>Save and compare with {likely[0].name}</Button>
             <Button variant="ghost" onclick={() => (dismissed = true)}>Different person, continue</Button>

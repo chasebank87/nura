@@ -12,7 +12,6 @@
   import { prefs } from "$lib/settings/prefs.svelte";
   import { dues, dueTone, keepFresh, named, priorities, purposes, tasks, when, type Task } from "$lib/tasks/api";
   import TaskRow from "$lib/tasks/TaskRow.svelte";
-  import { burst } from "$lib/today/burst";
 
   const list = new Loaded(() => tasks.list());
   $effect(() => keepFresh(list.reload));
@@ -37,9 +36,8 @@
   ];
   const groups = dues.map(([key, label]) => ({ label, match: (t: Task) => t.due === key }));
 
-  function react(from: HTMLElement) {
+  function react() {
     if (!prefs.celebrations) return;
-    burst(from, 12);
     mood = "joy";
     setTimeout(() => (mood = "happy"), 1200);
   }
@@ -76,7 +74,7 @@
         <Button size="sm" variant="secondary" onclick={() => bulk(act(() => tasks.reschedule(ids, addDays(todayText(), 1)), `${n} moved to tomorrow`))}>Move to tomorrow</Button>
         <Button size="sm" onclick={() => bulk(act(() => tasks.setState(ids, "completed"), `${n} completed`))}>Complete</Button>
       {/snippet}
-      {#snippet empty()}<Empty title="No tasks yet" detail="Add one and it shows up here by due date."><Button href="/tasks/new">New task</Button></Empty>{/snippet}
+      {#snippet empty()}<Empty title="No tasks yet" detail="Tasks you add appear here, sorted by due date."><Button href="/tasks/new">New task</Button></Empty>{/snippet}
     </DataList>
   {/snippet}
 </Section>

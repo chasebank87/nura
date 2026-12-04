@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { addPlan, ageNotice, cellNote, type Cell, type Key, type Listed, type Offered, OFFERED_TITLE, offerEmpty, offerHidden, offerLine, removePlan, replacePlan, searchOffered, showSearch, snpName, sourceText, unknownWhy } from "../src/lib/plans/compare";
+import { addPlan, ageNotice, cellNote, type Cell, type Grid, premiumOf, shownGroups, type Key, type Listed, type Offered, OFFERED_TITLE, offerEmpty, offerHidden, offerLine, removePlan, replacePlan, searchOffered, showSearch, snpName, sourceText, unknownWhy } from "../src/lib/plans/compare";
 
 const cell = (part: Partial<Cell>): Cell => ({ kind: "amount", low: 0, high: null, per: null, days: null, note: null, file: null, columns: null, text: "$0.00", ...part });
 const key = (n: number): Key => [`H000${n}`, "001", "000"];
@@ -90,4 +90,24 @@ test("the search box shows for 8 or more plans, and while it holds a search", ()
   expect(showSearch(7, "")).toBe(false);
   expect(showSearch(8, "")).toBe(true);
   expect(showSearch(7, "gold")).toBe(true);
+});
+
+test("only differences hides matching rows and any group left empty", () => {
+  const row = (figure: string, same: boolean) => ({ figure, label: figure, cost: true, cells: [cell({}), cell({})], same, lowest: [] });
+  const groups: Grid["groups"] = [
+    { key: "costs", label: "Costs", rows: [row("premium_total", false), row("deductible", true)] },
+    { key: "drugs", label: "Drugs", rows: [row("drug_deductible", true)] },
+  ];
+  expect(shownGroups(groups, false)).toBe(groups);
+  const shown = shownGroups(groups, true);
+  expect(shown.map((g) => g.key)).toEqual(["costs"]);
+  expect(shown[0].rows.map((r) => r.figure)).toEqual(["premium_total"]);
+});
+
+test("the replace dialog reads each plan's premium from the grid", () => {
+  const premium = { figure: "premium_total", label: "Premium", cost: true, cells: [cell({ text: "$0.00" }), cell({ low: 2900, text: "$29.00" })], same: false, lowest: [0] };
+  const grid: Grid = { year: 2027, dataset: null, plans: [], same: 0, groups: [{ key: "costs", label: "Costs", rows: [premium] }] };
+  expect(premiumOf(grid, 1)?.text).toBe("$29.00");
+  expect(premiumOf(grid, 5)).toBeNull();
+  expect(premiumOf({ ...grid, groups: [] }, 0)).toBeNull();
 });

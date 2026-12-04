@@ -122,9 +122,9 @@
     <div class="brand"><Nura size={40} /><span>Nura</span></div>
     {#each places as [name, to] (name)}
       {@const Icon = icons[name]}
-      <a href={to} aria-current={current === name ? "page" : undefined} class:bottom={name === "Settings"}><Icon size={19} aria-hidden="true" /><span>{name}</span></a>
+      <a href={to} title={name} aria-current={current === name ? "page" : undefined} class:bottom={name === "Settings"}><Icon size={19} aria-hidden="true" /><span>{name}</span></a>
     {/each}
-    <button type="button" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
+    <button type="button" title="Lock" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
   </nav>
   <div class="page" {@attach scroller.attach}>
     <div class="top">
@@ -139,27 +139,29 @@
 
 <style>
   .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; background: radial-gradient(520px 380px at 92% 0, color-mix(in srgb, var(--section) 11%, transparent), transparent 70%), var(--background); }
-  nav { display: flex; flex-direction: column; gap: 3px; margin: 12px 0 12px 12px; padding: 14px 12px; border-radius: 28px; background: var(--card); overflow: auto; }
+  nav { display: flex; flex-direction: column; gap: 3px; margin: 12px 0 12px 12px; padding: 14px 12px; border-radius: 28px; background: var(--card); box-shadow: var(--shadow-rest); overflow: auto; }
   .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px 12px; font-weight: 800; font-size: 17px; }
-  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1); }
-  nav a:hover, nav button:hover { transform: translateX(4px); }
+  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, color 0.2s, border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
+  nav a:not([aria-current]):hover, nav button:hover { background: color-mix(in srgb, var(--section) 9%, var(--card)); color: var(--foreground); }
   nav a[aria-current] { background: var(--section); color: var(--primary-foreground); }
-  /* The active pill gives like a beluga's melon: hover presses it flat and wide, it wobbles, and it jiggles back taller on release.
-     linear() is a damped spring; webviews without it fall back to the overshooting cubic-bezier. */
-  nav a[aria-current] { transition: background 0.2s, scale 0.6s cubic-bezier(0.3, 1.8, 0.5, 1); transition: background 0.2s, scale 0.9s linear(0, 0.199, 0.458, 0.725, 0.961, 1.141, 1.255, 1.304, 1.298, 1.252, 1.183, 1.106, 1.035, 0.977, 0.937, 0.917, 0.913, 0.922, 0.94, 0.961, 0.983, 1.001, 1.014, 1.022, 1.025, 1.023, 1.019, 1.013, 1.007, 1.002, 0.997, 0.994, 0.993, 0.993, 0.994, 0.996, 0.997, 0.999, 1, 1.001, 1); }
-  nav a[aria-current]:hover { transform: none; scale: 1.06 0.9; }
-  nav a[aria-current]:active { scale: 1.09 0.84; }
   .bottom { margin-top: auto; }
-  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; }
+  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; container: page / inline-size; }
+  .top, main { width: 100%; max-width: 1480px; margin-inline: auto; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
   main:focus { outline: none; }
   .find { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 42px; padding: 9px 16px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 18px; }
-  @media (max-width: 900px) {
+  @media (max-width: 1100px) {
     .shell { grid-template-columns: 78px minmax(0, 1fr); }
-    nav { align-items: center; padding: 14px 8px; border-radius: 99px; }
-    nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    nav { align-items: center; padding: 14px 8px; border-radius: 39px; }
+    .brand { justify-content: center; padding: 0 0 12px; }
+    .brand :global(svg) { width: 34px; height: 34px; }
+    nav a, nav button { justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: var(--pebble-1); }
+    nav a:nth-of-type(3n + 2) { border-radius: var(--pebble-3); }
+    nav a:nth-of-type(3n) { border-radius: var(--pebble-4); }
+    nav a:hover, nav a[aria-current] { border-radius: var(--pebble-2); }
+    nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
-  @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } nav a:hover, nav button:hover { transform: none; } nav a[aria-current]:hover, nav a[aria-current]:active { scale: none; } }
+  @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } }
 </style>
