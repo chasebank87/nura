@@ -219,15 +219,6 @@
 		background: var(--card);
 		box-shadow: var(--shadow-rest), inset 0 0 0 1px color-mix(in srgb, var(--section) 25%, transparent);
 	}
-	.pebble {
-		border-radius: var(--pebble-1);
-	}
-	.pebble:nth-child(3n + 2) {
-		border-radius: var(--pebble-3);
-	}
-	.pebble:nth-child(3n) {
-		border-radius: var(--pebble-4);
-	}
 	/* A placeholder in the shape of what is loading. */
 	.bone {
 		@apply block rounded-[1.9rem];
@@ -307,7 +298,7 @@
 		@apply grid items-start gap-3.5;
 		grid-template-columns: minmax(0, 1fr);
 	}
-	@container page (width >= 60rem) {
+	@container page (width >= 52rem) {
 		.split {
 			grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
 		}

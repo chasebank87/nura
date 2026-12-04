@@ -55,5 +55,5 @@
   {/snippet}
 </Section>
 
-<PassphraseAsk bind:open={returning} title="Go back to this copy?" action="Go back" detail="Your records go back to {target ? instant(target.at) : 'that time'}, and later changes are undone. Nura keeps your current records here for 7 days so you can switch back, then locks. Trash and document cleanup pause for those 7 days."
+<PassphraseAsk bind:open={returning} title="Go back to this copy?" action="Go back" detail="Your records go back to {target ? instant(target.at) : 'that time'}, and later changes are undone. Nura locks right away. It keeps your current records for 7 days so you can switch back. Trash and document cleanup pause for those 7 days."
   run={async (p) => { if (target) await backups.restoreSnapshot(target.at, p); }} />

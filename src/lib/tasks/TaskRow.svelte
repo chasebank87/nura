@@ -32,7 +32,7 @@
   a { flex: 1; min-width: 0; }
   a b, a span { display: block; overflow-wrap: anywhere; }
   .closed b { color: var(--muted-foreground); text-decoration: line-through; text-decoration-thickness: 1.5px; }
-  .check { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 2.5px solid var(--muted-foreground); border-radius: var(--pebble-1); transition: background-color 0.2s, border-color 0.2s, border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); }
+  .check { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 2.5px solid var(--muted-foreground); border-radius: var(--pebble-1); transition: background-color 0.2s, border-color 0.2s, border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .check:hover { border-color: var(--good); }
   .check:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
   /* The tick draws itself once the task is done. */

@@ -141,7 +141,7 @@
   .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; background: radial-gradient(520px 380px at 92% 0, color-mix(in srgb, var(--section) 11%, transparent), transparent 70%), var(--background); }
   nav { display: flex; flex-direction: column; gap: 3px; margin: 12px 0 12px 12px; padding: 14px 12px; border-radius: 28px; background: var(--card); box-shadow: var(--shadow-rest); overflow: auto; }
   .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px 12px; font-weight: 800; font-size: 17px; }
-  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, color 0.2s, border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); }
+  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, color 0.2s, border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   nav a:not([aria-current]):hover, nav button:hover { background: color-mix(in srgb, var(--section) 9%, var(--card)); color: var(--foreground); }
   nav a[aria-current] { background: var(--section); color: var(--primary-foreground); }
   .bottom { margin-top: auto; }

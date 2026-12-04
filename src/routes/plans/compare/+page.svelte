@@ -403,12 +403,15 @@
 
 <Ask bind:open={replacing} title="Replace which plan?" detail="You can compare {MOST} plans at a time. Pick one to swap out." action="Replace" disabled={!replaced} onconfirm={replace}>
   <ul class="grid gap-2">
-    {#each grid.data?.grid?.plans ?? [] as p, i (`${p.contract}${p.plan}${p.segment}`)}
-      {@const premium = grid.data?.grid ? premiumOf(grid.data.grid, i) : null}
+    <!-- From the picked plans, so a grid that is still loading can't leave one out. -->
+    {#each chosen as k (keyText(k))}
+      {@const g = grid.data?.grid}
+      {@const i = g ? g.plans.findIndex((p) => keyText(keyOf(p)) === keyText(k)) : -1}
+      {@const premium = g && i >= 0 ? premiumOf(g, i) : null}
       <li>
         <label class="flex items-center gap-2">
-          <input type="radio" name="replaced" value={keyText(keyOf(p))} bind:group={replaced} />
-          <span class="flex-1">{p.name}</span>
+          <input type="radio" name="replaced" value={keyText(k)} bind:group={replaced} />
+          <span class="flex-1">{nameOf(k)}</span>
           {#if premium}<span class="text-muted-foreground text-sm tabular-nums" title={cellNote(premium)}>{shown(premium)}</span>{/if}
         </label>
       </li>
@@ -433,14 +436,14 @@
   .work { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
   .switch { justify-self: start; }
   .pane { min-width: 0; }
-  @container compare (width >= 1180px) {
-    .work { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); }
+  @container compare (width >= 65rem) {
+    .work { grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); }
     .switch, .tray { display: none; }
-    .pane { position: sticky; top: 0; max-height: calc(100vh - 140px); overflow: auto; overscroll-behavior: contain; }
+    .pane { position: sticky; top: 0; max-height: calc(100vh - 32px); overflow: auto; }
     .matrix { display: flex; flex-direction: column; overflow: hidden; }
     .matrix .frame { flex: 1 1 auto; min-height: 0; max-height: none; }
   }
-  @container compare (width < 1180px) {
+  @container compare (width < 65rem) {
     .work[data-active="plans"] .matrix, .work[data-active="compare"] .picker { display: none; }
   }
 

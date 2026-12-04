@@ -474,7 +474,7 @@
   </section>
 {/if}
 
-<Ask bind:open={asking} title="Approve {plural(clear, 'record')}?" detail="None of these have a flagged value or match a customer you have. The {look.toLocaleString()} that need a look {look === 1 ? 'stays' : 'stay'} in your list. A misread digit can look right and go unflagged, so skim them first." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
+<Ask bind:open={asking} title="Approve {plural(clear, 'record')}?" detail="None of these have a flagged value or match a customer you have. The {look.toLocaleString()} that {look === 1 ? 'needs' : 'need'} a look {look === 1 ? 'stays' : 'stay'} in your list. A misread digit can look right and go unflagged, so skim them first." action="Approve {clear.toLocaleString()}" onconfirm={approveClear} />
 
 <style>
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 18px; border-radius: 99px; background: var(--card); }
@@ -485,7 +485,7 @@
   .left { position: sticky; top: 0; min-width: 0; }
   .panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: none; width: auto; min-width: 0; }
   .panel:focus { outline: none; }
-  .step { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.45s var(--ease-blubber), scale 0.5s var(--ease-blubber); }
+  .step { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .step + .step { border-radius: var(--pebble-3); }
   .step:hover { border-radius: var(--pebble-2); }
   .field { display: grid; gap: 6px; padding: 4px 0; }
@@ -503,6 +503,6 @@
   .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; max-height: 320px; overflow: auto; padding: 4px; }
   .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; width: 100%; min-width: 0; padding: 7px 8px 7px 14px; border-radius: 99px; background: var(--background); text-align: left; }
   .row[aria-current] { box-shadow: 0 0 0 2.5px var(--section); }
-  @container page (width < 960px) { .review { grid-template-columns: minmax(0, 1fr); } .left { position: static; } .left :global(.view) { max-height: 320px; } }
+  @container page (width < 1000px) { .review { grid-template-columns: minmax(0, 1fr); } .left { position: static; } .left :global(.view) { max-height: 320px; } }
   @media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
 </style>
