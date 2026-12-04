@@ -243,8 +243,26 @@
 		background: var(--section);
 		transition: inline-size 0.3s;
 	}
+	/* Native selects, drawn to match Input. Without appearance: none, WebKit draws the old macOS popup button.
+	   The open list stays the system menu. */
 	.select {
-		@apply h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-base md:text-sm dark:bg-input/30;
+		@apply h-8 w-full min-w-0 cursor-pointer appearance-none truncate rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-base font-medium outline-none transition-colors md:text-sm dark:bg-input/30;
+		background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%), linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);
+		background-position: calc(100% - 15px) 52%, calc(100% - 10px) 52%;
+		background-size: 5px 5px;
+		background-repeat: no-repeat;
+	}
+	.select:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--section) 40%, var(--input));
+	}
+	.select:focus-visible {
+		@apply border-ring ring-3 ring-ring;
+	}
+	.select[aria-invalid="true"] {
+		@apply border-destructive ring-3 ring-destructive/20;
+	}
+	.select:disabled {
+		@apply cursor-not-allowed opacity-50;
 	}
 	.tick {
 		@apply grid size-6 flex-none appearance-none place-items-center rounded-[9px] border-2 border-muted-foreground bg-card text-sm font-extrabold text-primary-foreground;
