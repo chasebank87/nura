@@ -1,6 +1,13 @@
-//! Reads CMS plan data from CSV files the user picked. The layout is our own, and docs/cms-data.md describes it.
-//!
-//! A raw CMS file does not have this layout. It is refused by name until an adapter for it exists.
+//! CMS plan data. This file reads three CSV files in Nura's own layout, which docs/cms-data.md describes.
+//! The files CMS publishes, the Landscape and PBP zips, are read by `files`.
+
+pub mod archive;
+pub mod compare;
+pub mod download;
+pub mod figures;
+pub mod files;
+pub mod landscape;
+pub mod text;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -415,13 +422,38 @@ pub fn compare(db: &Connection, year: i64, id: &Id) -> Result<Value> {
     Ok(json!({ "cms": cms, "existing": own, "differences": differences }))
 }
 
-/// Adds a CMS plan to the catalog. Commission and residual stay unknown.
-pub fn add(db: &mut Connection, year: i64, id: &Id) -> Result<Receipt> {
-    let cms = one(db, year, id)?;
-    let batch = Batch::begin(db, "Add plan from CMS data")?;
-    let own = rows(&batch.tx, "SELECT * FROM plan WHERE deleted_at IS NULL AND plan_year = ?1", [year])?;
-    if own.iter().any(|p| same_plan(&batch.tx, p, &cms)) {
-        return Err(AppError::Conflict);
+/// The catalog plan that is this CMS plan, unchanged, or a new one added in `batch` with commission and
+/// residual unknown. True when it was added.
+/// The live catalog plans a CMS plan of `year` can be: those of the year, and those with no year, as the
+/// sale form lists them.
+fn own_plans(db: &Connection, year: i64) -> Result<Vec<Row>> {
+    rows(db, "SELECT * FROM plan WHERE deleted_at IS NULL AND (plan_year = ?1 OR plan_year IS NULL)", [year])
+}
+
+/// The catalog plan that is this CMS plan. One that can still be sold wins over a retired one, and one of
+/// the year wins over one with no year.
+fn own_match<'a>(db: &Connection, own: &'a [Row], cms: &Row) -> Option<&'a Row> {
+    let day = super::today();
+    own.iter()
+        .filter(|p| same_plan(db, p, cms))
+        .min_by_key(|p| (plans::retired(p, day), p["plan_year"].is_null()))
+}
+
+/// The catalog plan a new policy can use for this CMS plan, added when it is not there. A match that is
+/// retired is refused, because the sale form can't choose it.
+fn plan_for_sale(batch: &Batch, year: i64, id: &Id) -> Result<(String, bool)> {
+    let (plan, added) = catalog_plan(batch, year, id)?;
+    if !added && plans::retired(&live(&batch.tx, "plan", &plan)?, super::today()) {
+        return invalid("plan", Reason::NotAllowed);
+    }
+    Ok((plan, added))
+}
+
+fn catalog_plan(batch: &Batch, year: i64, id: &Id) -> Result<(String, bool)> {
+    let cms = one(&batch.tx, year, id)?;
+    let own = own_plans(&batch.tx, year)?;
+    if let Some(found) = own_match(&batch.tx, &own, &cms) {
+        return Ok((found["id"].as_str().ok_or(AppError::Storage)?.to_owned(), false));
     }
     let plan = batch.create(
         "plan",
@@ -431,7 +463,16 @@ pub fn add(db: &mut Connection, year: i64, id: &Id) -> Result<Receipt> {
             "premium" => cms["premium"],
         },
     )?;
-    batch.commit(Some(plan))
+    Ok((plan, true))
+}
+
+/// Adds a CMS plan to the catalog. Commission and residual stay unknown.
+pub fn add(db: &mut Connection, year: i64, id: &Id) -> Result<Receipt> {
+    let batch = Batch::begin(db, "Add plan from CMS data")?;
+    match catalog_plan(&batch, year, id)? {
+        (plan, true) => batch.commit(Some(plan)),
+        (_, false) => Err(AppError::Conflict),
+    }
 }
 
 /// Copies only the chosen fields from CMS data onto a catalog plan.

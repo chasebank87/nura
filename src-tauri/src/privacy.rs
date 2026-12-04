@@ -40,42 +40,108 @@ fn nothing_is_logged() {
     }
 }
 
+/// The one file that may make network requests: the opt-in download of public CMS plan files.
+const NETWORK_FILE: &str = "swift/CmsDownload.swift";
+/// The one host it may name.
+const CMS_HOST: &str = "www.cms.gov";
+
+const NETWORK_WORDS: &[&str] = &[
+    "std::net",
+    "net::Tcp",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "reqwest",
+    "ureq",
+    "hyper::",
+    "rustls",
+    "native_tls",
+    "curl",
+    "libc::socket",
+    "libc::connect",
+    "fetch(",
+    "XMLHttpRequest",
+    "WebSocket",
+    "WebTransport",
+    "EventSource",
+    "RTCPeerConnection",
+    "sendBeacon",
+    "importScripts",
+    "URLSession",
+    "NSURLConnection",
+    "CFNetwork",
+    "CFStream",
+    "NWConnection",
+    "import Network",
+    "contentsOf: URL(string",
+];
+
+/// Each network word in a file other than the allowed one.
+fn connections(files: &[(String, String)]) -> Vec<(String, &'static str)> {
+    let mut out = vec![];
+    for (path, text) in files.iter().filter(|(path, _)| path != NETWORK_FILE) {
+        out.extend(NETWORK_WORDS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), *w)));
+    }
+    out
+}
+
+/// The host names a text contains: words with a dot that end in a common top-level domain.
+fn hosts(text: &str) -> BTreeSet<String> {
+    const ENDINGS: &[&str] =
+        &["gov", "com", "org", "net", "io", "dev", "app", "edu", "info", "ai", "co", "us", "me", "cloud"];
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        .map(|w| w.trim_matches('.').to_ascii_lowercase())
+        .filter(|w| w.contains('.') && w.rsplit('.').next().is_some_and(|end| ENDINGS.contains(&end)))
+        .collect()
+}
+
 #[test]
-fn nothing_connects() {
+fn nothing_connects_but_the_cms_download() {
+    let all = all();
+    assert_eq!(connections(&all), []);
+    let (_, download) =
+        all.iter().find(|(path, _)| path == NETWORK_FILE).expect("the download file is checked");
+    assert!(download.contains("URLSession"), "the check reads the right file");
+    assert_eq!(hosts(download), BTreeSet::from([CMS_HOST.to_owned()]));
+}
+
+/// The Rust file that decides what the download asks for. Only it may reach the Swift request.
+const DOWNLOAD_RUST: &str = "src/records/cms/download.rs";
+
+#[test]
+fn only_the_download_reaches_the_swift_request() {
     for (path, text) in all() {
-        for word in [
-            "std::net",
-            "net::Tcp",
-            "TcpStream",
-            "TcpListener",
-            "UdpSocket",
-            "reqwest",
-            "ureq",
-            "hyper::",
-            "rustls",
-            "native_tls",
-            "curl",
-            "libc::socket",
-            "libc::connect",
-            "fetch(",
-            "XMLHttpRequest",
-            "WebSocket",
-            "WebTransport",
-            "EventSource",
-            "RTCPeerConnection",
-            "sendBeacon",
-            "importScripts",
-            "URLSession",
-            "NSURLConnection",
-            "CFNetwork",
-            "CFStream",
-            "NWConnection",
-            "import Network",
-            "contentsOf: URL(string",
-        ] {
+        if path == NETWORK_FILE || path == DOWNLOAD_RUST {
+            continue;
+        }
+        for word in ["ns_cms_request", "download::Cms", "&Cms", "Cms)", "Cms,", "impl Web"] {
             assert!(!text.contains(word), "{path} uses {word}");
         }
     }
+}
+
+#[test]
+fn a_network_word_anywhere_else_fails_the_check() {
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file("src/records/cms/download.rs", "let session = URLSession::shared;"),
+        file("../src/lib/plans/api.ts", "await fetch(address)"),
+        file("swift/Scan.swift", "import Network"),
+        file("../src/swift/CmsDownload.swift", "WebSocket"),
+        file(NETWORK_FILE, "URLSession.shared"),
+        file("src/records/plans.rs", "fn quiet() {}"),
+    ];
+    assert_eq!(
+        connections(&files),
+        [
+            ("src/records/cms/download.rs".to_owned(), "URLSession"),
+            ("../src/lib/plans/api.ts".to_owned(), "fetch("),
+            ("swift/Scan.swift".to_owned(), "import Network"),
+            ("../src/swift/CmsDownload.swift".to_owned(), "WebSocket"),
+        ]
+    );
+    let named = hosts("parts.host = \"www.cms.gov\" // or https://api.example.com/x, config.urlCache = nil");
+    assert_eq!(named, BTreeSet::from(["www.cms.gov".to_owned(), "api.example.com".to_owned()]));
 }
 
 /// Network crates in the tree, with why each one can't be left out. Everything else is refused.

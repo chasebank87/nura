@@ -846,7 +846,7 @@ pub mod tests {
         let id = sold(&mut db, &ann, &plan, Row::new());
         assert_eq!(live(&db, "policy", &id).unwrap()["unmatched_reason"], "Checked by phone");
         db.execute_batch(
-            "INSERT INTO cms_dataset VALUES (2027, 'f', NULL, unixepoch());
+            "INSERT INTO cms_dataset (plan_year, source, release, imported_at) VALUES (2027, 'f', NULL, unixepoch());
              INSERT INTO cms_plan VALUES (2027, 'H0001', '014', '000', 'P', 'C', 'advantage', 0);
              INSERT INTO cms_area VALUES (2027, 'H0001', '014', '000', '39165');
              UPDATE customer SET county_fips = '39165';",

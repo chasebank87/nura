@@ -3,6 +3,7 @@
 use chrono::{Datelike, Local, Months, NaiveDate, TimeZone};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::{Row, cms, live, plans, rows, today};
 use crate::{
@@ -16,6 +17,12 @@ pub struct Dataset {
     pub source: String,
     pub release: Option<String>,
     pub imported_on: String,
+    /// `csv` for Nura's own layout, `file` for CMS files the user picked, `download` for a download.
+    pub origin: String,
+    /// The CMS files, each with its name, size and download date.
+    pub files: Value,
+    /// Whether PBP benefit files were imported.
+    pub pbp: bool,
     pub months: i32,
     /// More than 12 months since import.
     pub old: bool,
@@ -30,17 +37,22 @@ pub struct Match {
 
 pub fn dataset(db: &Connection, year: i64, today: NaiveDate) -> Result<Option<Dataset>> {
     let found = db
-        .query_row("SELECT source, release, imported_at FROM cms_dataset WHERE plan_year = ?1", [year], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?))
-        })
+        .query_row(
+            "SELECT source, release, imported_at, origin, files, pbp FROM cms_dataset WHERE plan_year = ?1",
+            [year],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get::<_, String>(4)?, r.get(5)?)),
+        )
         .optional()?;
-    Ok(found.map(|(source, release, at)| {
+    Ok(found.map(|(source, release, at, origin, files, pbp)| {
         let on = Local.timestamp_opt(at, 0).single().map_or(today, |t| t.date_naive());
         Dataset {
             plan_year: year,
             source,
             release,
             imported_on: on.to_string(),
+            origin,
+            files: serde_json::from_str(&files).unwrap_or_default(),
+            pbp,
             months: whole_months(on, today),
             old: on.checked_add_months(Months::new(12)).is_some_and(|limit| today > limit),
         }
@@ -189,7 +201,7 @@ mod tests {
     fn data() -> Connection {
         let db = memory();
         db.execute_batch(
-            "INSERT INTO cms_dataset VALUES (2027, 'plans.csv', 'October', unixepoch());
+            "INSERT INTO cms_dataset (plan_year, source, release, imported_at) VALUES (2027, 'plans.csv', 'October', unixepoch());
              INSERT INTO cms_plan VALUES
                 (2027, 'H0001', '014', '001', 'A', 'C', 'advantage', 0),
                 (2027, 'H0001', '014', '002', 'A', 'C', 'advantage', 0),

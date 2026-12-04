@@ -39,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     crate::records::allowance::MIGRATION,
     crate::scan::LINES,
     crate::records::customers::NAME_PARTS,
+    crate::records::cms::files::MIGRATION,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
@@ -641,6 +642,37 @@ mod tests {
             "INSERT INTO plan_type (id, name, version, created_at, updated_at) VALUES (?1, ?2, 1, 0, 0)";
         db.execute(add, ["new", "dental"]).unwrap();
         assert!(db.execute(add, ["other", "DENTAL"]).is_err());
+    }
+
+    #[test]
+    fn an_older_vault_keeps_its_plan_data_when_cms_figure_tables_arrive() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        let before = MIGRATIONS.len() - 1;
+        migrate(&mut db, &MIGRATIONS[..before]).unwrap();
+        db.execute_batch(
+            "INSERT INTO cms_dataset VALUES (2027, 'plans.csv, areas.csv', 'October', 100);
+             INSERT INTO cms_plan VALUES (2027, 'H0001', '001', '000', 'Example Gold', 'Example Health', 'advantage', 1200);
+             INSERT INTO cms_area VALUES (2027, 'H0001', '001', '000', '39165');",
+        )
+        .unwrap();
+        let dump = "SELECT (SELECT group_concat(concat_ws('|', plan_year, source, release, imported_at)) FROM cms_dataset)
+            || (SELECT group_concat(concat_ws('|', contract, plan, segment, name, carrier, kind, premium)) FROM cms_plan)
+            || (SELECT group_concat(county_fips) FROM cms_area)";
+        let old = text(&db, dump);
+        migrate(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(text(&db, dump), old);
+        assert_eq!(text(&db, "SELECT origin || files || pbp FROM cms_dataset"), "csv[]0");
+        assert_eq!(
+            text(&db, "SELECT value FROM setting WHERE name = 'cms_download'"),
+            "0",
+            "the download is off"
+        );
+        for table in ["cms_plan_detail", "cms_figure"] {
+            assert_eq!(text(&db, &format!("SELECT CAST(count(*) AS TEXT) FROM {table}")), "0");
+        }
+        db.execute("DELETE FROM cms_dataset", []).unwrap();
+        assert_eq!(text(&db, "SELECT CAST(count(*) AS TEXT) FROM cms_plan"), "0");
     }
 
     #[test]

@@ -1,9 +1,15 @@
 import { call, type Receipt, type Row } from "$lib/app/call";
 import { day, plural } from "$lib/app/format";
 import type { ListedPolicy } from "$lib/policies/api";
+import type { Chosen, Filters, ForSale, Grid, Key, Listing, Offered } from "./compare";
+import type { DownloadStatus, Outcome } from "./download";
 
 export type PlanType = { id: string; name: string; description: string | null; active: number; version: number; plans: number; interests: number };
-export type Dataset = { plan_year: number; source: string; release: string | null; imported_on: string; months: number; old: boolean };
+export type Dataset = {
+  plan_year: number; source: string; release: string | null; imported_on: string; months: number; old: boolean;
+  /** "csv" for Nura's own layout, "file" for CMS files the user picked, "download" for a download. */
+  origin: "csv" | "file" | "download"; files: { name: string; size: number | null; last_modified: string | null }[]; pbp: boolean;
+};
 export type Match = { state: "available" | "not_available" | "unknown"; reason: string; dataset: Dataset | null };
 export type Plan = {
   id: string; name: string; plan_type_id: string; type_name: string; carrier: string; plan_year: number | null;
@@ -27,6 +33,38 @@ export type Files = { plans: Picked; areas: Picked; regions: Picked | null };
 export type ImportPreview = {
   missing: { file: string; headers: string[] }[]; plans: number; areas: number; counties: number; plans_without_area: number;
   problems: { file: string; reason: string; count: number; lines: number[] }[]; replaces: number; ready: boolean;
+};
+
+/** A zip or folder picked in the native panel. Only Rust knows its path. */
+export type ChosenFiles = { token: string; name: string; folder: boolean };
+export type CmsFilesPreview = {
+  year: number; year_found: number | null; release: string | null;
+  files: { name: string; size: number; last_modified: string | null }[];
+  refused: { file: "landscape" | "pbp"; reason: string; expected: string | null; columns: string[]; year: number | null }[];
+  plans: number; types: { plan_type: string; plans: number }[]; snp_plans: number; drug_plans: number;
+  counties: number; plans_without_area: number;
+  left_out: { file: "landscape" | "pbp"; reason: string; count: number }[];
+  unmatched: { state: string; county: string; rows: number; territory: boolean }[];
+  missing: { figure: string; file: string; columns: string[] }[];
+  windows_1252: string[]; pbp: boolean; pbp_plans: number; replaces: number; ready: boolean;
+};
+
+export const cmsFiles = {
+  pick: (folder: boolean) => call<ChosenFiles | null>("cms_files_pick", { folder }),
+  preview: (year: number, landscape: string, pbp: string | null) => call<CmsFilesPreview>("cms_files_preview", { year, landscape, pbp }),
+  run: (year: number, landscape: string, pbp: string | null) => call<CmsFilesPreview>("cms_files_import", { year, landscape, pbp }),
+};
+
+/** Plain names for the stored comparison figures. */
+export const figureNames: Record<string, string> = {
+  premium_total: "Total monthly premium", premium_c: "Part C premium", premium_d: "Part D premium", part_b_reduction: "Part B premium reduction",
+  deductible: "Medical deductible", moop_in: "In-network out-of-pocket maximum", moop_combined: "Combined out-of-pocket maximum",
+  moop_out: "Out-of-network out-of-pocket maximum", copay_pcp: "Primary care visit", copay_specialist: "Specialist visit",
+  copay_emergency: "Emergency room", copay_urgent: "Urgent care", hospital_stay: "Hospital stay", drugs: "Drug coverage",
+  part_d_deductible: "Part D deductible", drug_deductible: "Drug deductible", tier_1: "Drug tier 1", tier_2: "Drug tier 2",
+  tier_3: "Drug tier 3", tier_4: "Drug tier 4", tier_5: "Drug tier 5", dental_max: "Dental yearly maximum", eyewear: "Eyewear allowance",
+  hearing_aids: "Hearing aids", otc: "Over-the-counter allowance", fitness: "Fitness", stars_overall: "Overall star rating",
+  stars_c: "Part C star rating", stars_d: "Part D star rating",
 };
 
 export const plans = {
@@ -60,6 +98,29 @@ export const cms = {
   compare: (year: number, id: CmsId) => call<Comparison>("cms_compare", { year, id }),
   add: (year: number, id: CmsId) => call<Receipt>("cms_add", { year, id }),
   apply: (plan: string, year: number, id: CmsId, fields: string[], expected: number) => call<Receipt>("cms_apply", { plan, year, id, fields, expected }),
+};
+
+/** Plans sold in one county, side by side. Everything is read from data already on this Mac. */
+export const comparison = {
+  list: (year: number, customer: string | null, county: string | null, filters: Filters) =>
+    call<Listing>("compare_list", { year, customer, county, filters }),
+  grid: (year: number, ids: Key[]) => call<Grid>("compare_grid", { year, ids }),
+  choose: (year: number, customer: string, county: string | null, plan: Key, compared: Key[]) =>
+    call<Chosen>("compare_choose", { choice: { year, customer, county, plan, compared } }),
+  /** CMS plans in the customer's county that are not in the catalog, for the sale form. */
+  salePlans: (year: number, customer: string | null, showSnp: boolean) => call<Offered>("compare_sale_plans", { year, customer, showSnp }),
+  /** The catalog plan for a CMS plan, added when it is not there. Same path as "Choose". */
+  saleAdd: (year: number, id: Key) => call<ForSale>("compare_sale_add", { year, id }),
+};
+
+/** The opt-in download from www.cms.gov. The window only asks; Rust checks and makes every request. */
+export const cmsDownload = {
+  status: () => call<DownloadStatus>("cms_download_status"),
+  turn: (on: boolean) => call<DownloadStatus>("cms_download_turn", { on }),
+  /** `manual` false is the weekly check, which does nothing until a week has passed. */
+  check: (manual: boolean) => call<Outcome>("cms_download_check", { manual }),
+  accept: (year: number) => call<Outcome>("cms_download_accept", { year }),
+  dismiss: (year: number) => call<DownloadStatus>("cms_download_dismiss", { year }),
 };
 
 export const cmsId = (p: Plan) => [p.cms_contract, p.cms_plan, p.cms_segment].filter(Boolean).join("-") || null;

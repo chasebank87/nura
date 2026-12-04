@@ -66,6 +66,8 @@ impl Drop for Staged {
 pub struct Desk {
     pub waiting: HashMap<String, Waiting>,
     pub exports: HashMap<String, Export>,
+    /// CMS zips or folders picked for a plan data import, by token.
+    pub cms_files: HashMap<String, PathBuf>,
 }
 
 pub struct Waiting {
