@@ -40,7 +40,7 @@
 <svelte:document onpointermove={follow} />
 
 {#if prefs.show_nura}
-<svg bind:this={svg} class="nura" class:still style:--edge="{Math.max(1, size / 80)}px" width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
+<svg bind:this={svg} class="nura" class:still style:--edge="{Math.max(1.5, size / 52)}px" width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
   <defs>
     <radialGradient id="{id}-skin" cx=".4" cy=".2" r=".95">
       <stop stop-color="#fffdfa" />
@@ -116,7 +116,7 @@
   .nura { display: block; flex: none; overflow: visible; }
   /* On a light page her white skin needs an edge. Four tight shadows trace one outline round the whole shape, props and spout included. */
   @media (prefers-color-scheme: light) {
-    .nura { --ink: rgb(76 62 112 / 0.6); filter: drop-shadow(var(--edge) 0 0 var(--ink)) drop-shadow(calc(var(--edge) * -1) 0 0 var(--ink)) drop-shadow(0 var(--edge) 0 var(--ink)) drop-shadow(0 calc(var(--edge) * -1) 0 var(--ink)); }
+    .nura { --ink: rgb(76 62 112 / 0.7); filter: drop-shadow(var(--edge) 0 0 var(--ink)) drop-shadow(calc(var(--edge) * -1) 0 0 var(--ink)) drop-shadow(0 var(--edge) 0 var(--ink)) drop-shadow(0 calc(var(--edge) * -1) 0 var(--ink)); }
   }
   .line { fill: none; stroke: #2b2438; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
   .spout { fill: none; stroke: #8fcfe8; stroke-width: 4; stroke-linecap: round; transform-origin: 60px 4px; }
