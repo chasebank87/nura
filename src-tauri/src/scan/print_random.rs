@@ -227,25 +227,33 @@ fn align(found: &[BTreeMap<&str, Option<String>>], made: &[Made]) -> Vec<(Option
 #[ignore = "reads many pages, to measure"]
 fn random_prints() {
     let seeds = std::env::var("SCAN_SEEDS").unwrap_or_else(|_| "1".into());
-    let mut sum = [0usize; 5];
+    let (mut sum, mut silent) = ([0usize; 5], vec![]);
     for seed in seeds.split(',').filter_map(|s| s.parse().ok()) {
-        measure(seed, &mut sum);
+        measure(seed, &mut sum, &mut silent);
+    }
+    say!("all seeds {seeds}: {sum:?}");
+    for s in &silent {
+        say!("  {s}");
+    }
+    if std::env::var("SCAN_STRICT").is_ok() {
+        assert_eq!((sum[3], sum[4]), (0, 0), "silent mistakes and lost lines: {silent:#?}");
     }
 }
 
 /// Once the reader put the emails of this print in a column of its own, and lost all of them without a mark.
 #[test]
 fn a_random_print_has_no_silent_mistake() {
-    let mut sum = [0usize; 5];
-    measure(36, &mut sum);
-    assert_eq!((sum[3], sum[4]), (0, 0), "{sum:?}");
+    let (mut sum, mut silent) = ([0usize; 5], vec![]);
+    measure(36, &mut sum, &mut silent);
+    assert_eq!((sum[3], sum[4]), (0, 0), "{sum:?} {silent:#?}");
     assert!(sum[0] * 10 >= (sum[0] + sum[1] + sum[2]) * 8, "{sum:?}");
 }
 
 /// Adds the values that are right, right and marked, wrong and marked, and wrong without a mark or people put
 /// together or apart without a question, and the lines that were lost without being listed.
-fn measure(seed: u64, sum: &mut [usize; 5]) {
+fn measure(seed: u64, sum: &mut [usize; 5], silent: &mut Vec<String>) {
     {
+        super::vision::test::tape::part(&format!("seed{seed}"));
         let (pdf, made) = print(seed);
         if let Ok(dir) = std::env::var("SCAN_SAVE") {
             std::fs::write(format!("{dir}/{seed}.pdf"), &pdf).unwrap();
@@ -259,6 +267,7 @@ fn measure(seed: u64, sum: &mut [usize; 5]) {
                 groups.iter().map(|g| (g.kind, g.records, &g.headings)).collect::<Vec<_>>()
             );
             sum[3] += 1;
+            silent.push(format!("seed {seed}: the print was not read as one spreadsheet"));
             return;
         }
         say!(
@@ -322,6 +331,10 @@ fn measure(seed: u64, sum: &mut [usize; 5]) {
                     (false, true) => sum[2] += 1,
                     (false, false) => {
                         sum[3] += 1;
+                        silent.push(format!(
+                            "seed {seed}: {field}: read {:?} without a mark, expected {truth:?}, in the line {:?}",
+                            values[a][field], made[b].row.cells
+                        ));
                         say!(
                             "  {:?}",
                             all[a]
@@ -341,14 +354,22 @@ fn measure(seed: u64, sum: &mut [usize; 5]) {
             }
         }
         sum[4] += lost.saturating_sub(t.lines.unread);
+        if lost > t.lines.unread {
+            silent.push(format!(
+                "seed {seed}: {lost} printed lines have no record and {} are listed",
+                t.lines.unread
+            ));
+        }
         for (lead, people) in whose.iter().filter(|w| w.1.len() > 1) {
             say!("  MERGED {people:?} {:?}", list.iter().find(|s| s.id == *lead).map(|s| &s.name));
+            silent.push(format!("seed {seed}: people {people:?} were put together without a question"));
             sum[3] += 1;
         }
         for (person, ids) in leads.iter().filter(|l| l.1.len() > 1) {
             let clear = list.iter().filter(|s| ids.contains(&s.id) && s.clear).count();
             if clear > 1 {
                 say!("  SPLIT {person} {clear}");
+                silent.push(format!("seed {seed}: person {person} was split in {clear} without a question"));
                 sum[3] += 1;
             }
         }

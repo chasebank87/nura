@@ -268,8 +268,8 @@ pub fn rows() -> Vec<Row> {
             65..98 => 2,
             _ => 3,
         };
-        for at in 0..12 {
-            let room = reach(&row.cells, at) - EDGES[at].0 - 4.0;
+        for (at, edge) in EDGES.iter().enumerate() {
+            let room = reach(&row.cells, at) - edge.0 - 4.0;
             row.cut[at] = !right_aligned(at) && width(&row.cells[at]) > room - 1.0;
         }
     }
@@ -442,7 +442,10 @@ pub mod tests {
         let cut: BTreeMap<String, bool> =
             groups[0].products.iter().map(|w| (w.text.clone(), w.cut)).collect();
         for (text, cut) in &cut {
-            assert!(*cut || PRODUCTS.contains(&text.as_str()), "{text}");
+            assert!(
+                *cut || PRODUCTS.contains(&text.as_str()),
+                "product: read {text:?}, not marked as cut off, expected one of {PRODUCTS:?}"
+            );
         }
         confirm(&bench);
         let truth = rows();
@@ -462,7 +465,11 @@ pub mod tests {
                     (true, false) => right += 1,
                     (true, true) => marked_right += 1,
                     (false, true) => marked_wrong += 1,
-                    (false, false) => silent.push(format!("{field} {value:?} for {:?}", want(row, field))),
+                    (false, false) => silent.push(format!(
+                        "{field}: read {value:?} without a mark, expected {:?}, in the line {:?}",
+                        want(row, field),
+                        row.cells
+                    )),
                 }
             }
         }
@@ -477,7 +484,7 @@ pub mod tests {
             use std::io::Write;
             writeln!(std::io::stderr(), "{counts}").unwrap();
         }
-        assert_eq!(silent, Vec::<String>::new());
+        assert_eq!(silent, Vec::<String>::new(), "values that are wrong without a mark. {counts}");
         assert!(right * 10 >= (right + marked_right + marked_wrong) * 8, "{right} of them need no look");
         // Nothing is lost: each printed line is in a record, left out with its reason, or unread. 130 and the heading.
         let l = &t.lines;

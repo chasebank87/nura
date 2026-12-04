@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -28,6 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+      - run: sw_vers && rustc --version && cargo clippy --version
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun run test
@@ -38,3 +40,57 @@ jobs:
         working-directory: src-tauri
       - run: cargo test --locked
         working-directory: src-tauri
+        env:
+          # What Vision read in each test, so a reading of this macOS can be replayed on another Mac.
+          SCAN_RECORD: ${{ runner.temp }}/readings
+      - if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: readings-${{ matrix.runner }}
+          path: ${{ runner.temp }}/readings
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # How often a value of an invented print is wrong without a mark on macOS 15. Started by hand, because it
+  # reads about a hundred pages. Any silent mistake or lost line fails it.
+  measure:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: hard print, test: scan::print::tests::a_hard_spreadsheet_print_is_read_without_a_silent_mistake, seeds: '' }
+          - { name: seeds 1-6, test: scan::print_random::random_prints, seeds: '1,2,3,4,5,6' }
+          - { name: seeds 7-12, test: scan::print_random::random_prints, seeds: '7,8,9,10,11,12' }
+          - { name: seeds 13-18, test: scan::print_random::random_prints, seeds: '13,14,15,16,17,18' }
+          - { name: seeds 19-24, test: scan::print_random::random_prints, seeds: '19,20,21,22,23,24' }
+    name: measure (macos-15, ${{ matrix.part.name }})
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - run: sw_vers
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo test --locked --lib -- --exact '${{ matrix.part.test }}' --include-ignored --nocapture
+        working-directory: src-tauri
+        env:
+          SCAN_SEEDS: ${{ matrix.part.seeds }}
+          SCAN_STRICT: '1'
+          SCAN_COUNTS: '1'
+          SCAN_RECORD: ${{ runner.temp }}/readings
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: measure-readings-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/readings
+          retention-days: 7
+          if-no-files-found: ignore

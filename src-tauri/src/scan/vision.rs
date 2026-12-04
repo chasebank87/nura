@@ -136,12 +136,30 @@ pub fn halt(on: bool) {
 /// Straightens a page picture and reads it in overlapping parts.
 pub fn read(image: &[u8], turn: i32, auto: bool) -> Result<Text> {
     let mut len = 0isize;
+    #[cfg(test)]
+    if let Some(out) = test::tape::replay_read() {
+        return parse(&out);
+    }
     let bytes = unsafe { ns_scan_read(image.as_ptr(), image.len() as isize, turn, auto, &mut len) };
-    parse(&take(bytes, len).ok_or(AppError::Damaged)?)
+    let out = take(bytes, len).ok_or(AppError::Damaged)?;
+    #[cfg(test)]
+    test::tape::record_read(&out);
+    parse(&out)
 }
 
 /// Looks at some places once more. The boxes are measured in page widths.
 pub fn again(image: &[u8], boxes: &[[f64; 4]]) -> Result<Vec<Reading>> {
+    #[cfg(test)]
+    if let Some(found) = test::tape::replay_again(boxes, |rest| again_here(image, rest)) {
+        return Ok(found);
+    }
+    let found = again_here(image, boxes)?;
+    #[cfg(test)]
+    test::tape::record_again(boxes, &found);
+    Ok(found)
+}
+
+fn again_here(image: &[u8], boxes: &[[f64; 4]]) -> Result<Vec<Reading>> {
     let mut len = 0isize;
     let bytes = unsafe {
         ns_scan_again(
@@ -220,6 +238,138 @@ pub fn camera_menu() {
 #[cfg(test)]
 pub mod test {
     use serde_json::json;
+
+    /// Keeps what Vision read in a test, or gives it back, so a reading from another macOS can be looked at
+    /// here. SCAN_RECORD and SCAN_REPLAY name a folder. Each test, or each part a test names, has its own.
+    pub mod tape {
+        use std::{cell::RefCell, path::PathBuf};
+
+        use super::super::Reading;
+        use crate::error::Result;
+
+        thread_local! {
+            static AT: RefCell<(Option<String>, usize)> = const { RefCell::new((None, 0)) };
+        }
+
+        /// Starts a new part, such as one seed of many in a test.
+        pub fn part(name: &str) {
+            AT.with(|at| *at.borrow_mut() = (Some(name.to_owned()), 0));
+        }
+
+        fn folder(var: &str) -> Option<PathBuf> {
+            let root = std::env::var_os(var)?;
+            let name = AT
+                .with(|at| at.borrow().0.clone())
+                .unwrap_or_else(|| std::thread::current().name().unwrap_or("main").to_owned());
+            let name: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+            Some(PathBuf::from(root).join(name))
+        }
+
+        fn next() -> usize {
+            AT.with(|at| {
+                let mut at = at.borrow_mut();
+                at.1 += 1;
+                at.1
+            })
+        }
+
+        pub fn record_read(out: &[u8]) {
+            if let Some(dir) = folder("SCAN_RECORD") {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(format!("{:03}-read.bin", next())), out).unwrap();
+            }
+        }
+
+        pub fn replay_read() -> Option<Vec<u8>> {
+            let dir = folder("SCAN_REPLAY")?;
+            let file = dir.join(format!("{:03}-read.bin", next()));
+            Some(std::fs::read(&file).unwrap_or_else(|e| panic!("no recorded reading {file:?}: {e}")))
+        }
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Again {
+            boxes: Vec<[f64; 4]>,
+            readings: Vec<Kept>,
+        }
+
+        #[derive(serde::Serialize, serde::Deserialize, Clone)]
+        struct Kept {
+            size: u32,
+            left: f64,
+            top: f64,
+            right: f64,
+            bottom: f64,
+            words: Vec<serde_json::Value>,
+        }
+
+        pub fn record_again(boxes: &[[f64; 4]], found: &[Reading]) {
+            let Some(dir) = folder("SCAN_RECORD") else { return };
+            std::fs::create_dir_all(&dir).unwrap();
+            let readings = found
+                .iter()
+                .map(|r| Kept {
+                    size: r.size,
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                    words: r.words.iter().map(|w| serde_json::to_value(w).unwrap()).collect(),
+                })
+                .collect();
+            let kept = Again { boxes: boxes.to_vec(), readings };
+            std::fs::write(dir.join(format!("{:03}-again.json", next())), serde_json::to_vec(&kept).unwrap())
+                .unwrap();
+        }
+
+        /// The recorded readings of each box. A box that was never recorded is read here, and said so.
+        pub fn replay_again(
+            boxes: &[[f64; 4]],
+            here: impl Fn(&[[f64; 4]]) -> Result<Vec<Reading>>,
+        ) -> Option<Vec<Reading>> {
+            let dir = folder("SCAN_REPLAY")?;
+            next();
+            let mut kept: Vec<Kept> = vec![];
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().ends_with("-again.json") {
+                    let again: Again = serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+                    kept.extend(again.readings);
+                }
+            }
+            let (mut out, mut missing) = (vec![], vec![]);
+            for b in boxes {
+                let same: Vec<&Kept> = kept
+                    .iter()
+                    .filter(|k| {
+                        (k.left - b[0].max(0.0)).abs() < 0.001 && (k.top - b[1].max(0.0)).abs() < 0.001
+                    })
+                    .filter(|k| (k.right - (b[0] + b[2])).abs() < 0.001 || k.right > 0.99)
+                    .collect();
+                let mut sizes: Vec<u32> = same.iter().map(|k| k.size).collect();
+                sizes.dedup();
+                if same.is_empty() {
+                    missing.push(*b);
+                }
+                // One recorded look of each size, when a box was asked for more than once.
+                for size in [2, 3] {
+                    if let Some(k) = same.iter().find(|k| k.size == size) {
+                        let value = serde_json::json!({ "size": k.size, "left": k.left, "top": k.top, "right": k.right,
+                            "bottom": k.bottom, "words": k.words });
+                        out.push(serde_json::from_value(value).unwrap());
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "tape: {} boxes were not recorded and are read here",
+                    missing.len()
+                );
+                out.extend(here(&missing).unwrap());
+            }
+            Some(out)
+        }
+    }
 
     unsafe extern "C" {
         fn ns_scan_draw_for_test(bytes: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
