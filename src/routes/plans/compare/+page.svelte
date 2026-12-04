@@ -99,6 +99,21 @@
   let sources = $state(false);
   // In the stacked layout one pane shows at a time.
   let pane = $state<"plans" | "compare">("plans");
+  // True while plan columns are hidden to the right, so the frame shows a fade.
+  let edgeMore = $state(false);
+  function watchEdge(frame: HTMLElement) {
+    const look = () => (edgeMore = frame.scrollWidth - frame.clientWidth - frame.scrollLeft > 4);
+    const watcher = new ResizeObserver(look);
+    watcher.observe(frame);
+    const table = frame.querySelector("table");
+    if (table) watcher.observe(table);
+    frame.addEventListener("scroll", look, { passive: true });
+    look();
+    return () => {
+      watcher.disconnect();
+      frame.removeEventListener("scroll", look);
+    };
+  }
   async function showCompare() {
     pane = "compare";
     await tick();
@@ -153,7 +168,7 @@
   }
 
   const stars = ["1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"];
-  const sorts: [Sort, string][] = [["premium", "Total premium"], ["moop", "In-network out-of-pocket max"], ["stars", "Star rating"]];
+  const sorts: [Sort, string][] = [["premium", "Total premium"], ["moop", "In-network max"], ["stars", "Star rating"]];
   const shown = (cell: Cell) => (cell.kind === "unknown" ? "Unknown" : cell.text);
 </script>
 
@@ -247,7 +262,7 @@
               <label class="grid content-start gap-1.5 text-sm font-semibold">Drug coverage
                 <select class="select" bind:value={drugs}><option value="">Any</option><option value="yes">Covers drugs</option><option value="no">No drug coverage</option></select>
               </label>
-              <label class="grid content-start gap-1.5 text-sm font-semibold">Sort by
+              <label class="wide grid content-start gap-1.5 text-sm font-semibold">Sort by
                 <select class="select" bind:value={sort}>{#each sorts as [value, name] (value)}<option {value}>{name}</option>{/each}</select>
               </label>
             </div>
@@ -257,11 +272,11 @@
                 <label class="grid content-start gap-1.5 text-sm font-semibold">Carrier
                   <select class="select" bind:value={carrier}><option value="">Any</option>{#each l.carriers as c (c)}<option value={c}>{c}</option>{/each}</select>
                 </label>
-                <label class="grid content-start gap-1.5 text-sm font-semibold">Max premium
+                <label class="grid content-start gap-1.5 text-sm font-semibold">Premium, at most
                   <Input inputmode="decimal" placeholder="Any" bind:value={maxPremium} aria-invalid={Number.isNaN(premiumCents)} />
                   {#if Number.isNaN(premiumCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 50 or 49.90.</span>{/if}
                 </label>
-                <label class="grid content-start gap-1.5 text-sm font-semibold">Max in-network out-of-pocket
+                <label class="grid content-start gap-1.5 text-sm font-semibold">In-network max, at most
                   <Input inputmode="decimal" placeholder="Any" bind:value={maxMoop} aria-invalid={Number.isNaN(moopCents)} />
                   {#if Number.isNaN(moopCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 5000.</span>{/if}
                 </label>
@@ -347,8 +362,9 @@
                   {#if g}
                     {@const ghost = g.plans.length === 1}
                     {@const groups = shownGroups(g.groups, hideSame && g.plans.length > 1)}
+                    <div class="edge mt-3" class:more={edgeMore}>
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                    <div class="frame mt-3" class:busy={gridBusy} tabindex="0" role="region" aria-label="Plan comparison" aria-busy={gridBusy}>
+                    <div class="frame" class:busy={gridBusy} tabindex="0" role="region" aria-label="Plan comparison" aria-busy={gridBusy} {@attach watchEdge}>
                       <table style:--n={g.plans.length + (ghost ? 1 : 0)}>
                         <colgroup>
                           <col class="label-col" />
@@ -395,6 +411,7 @@
                           </tbody>
                         {/each}
                       </table>
+                    </div>
                     </div>
                   {:else}
                     <div class="blank busy mt-3" aria-busy="true">
@@ -452,6 +469,8 @@
     /* The list scrolls with the page. The comparison pins once the header has scrolled away, and fits the window. */
     .matrix { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow: hidden; }
     .picker .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .picker .fields > .wide { grid-column: 1 / -1; }
+    .matrix .edge { flex: 1 1 auto; min-height: 0; }
     .matrix .frame { flex: 1 1 auto; min-height: 0; max-height: none; }
   }
   @container compare (width < 65rem) {
@@ -488,8 +507,10 @@
   .prompt { place-self: center; padding: 8px 16px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); font-weight: 600; text-align: center; }
 
   /* The comparison table */
+  .edge { position: relative; min-height: 0; display: flex; flex-direction: column; }
+  .edge.more::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 44px; border-radius: 0 1rem 1rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
   .frame { overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
-  /* Plan columns share the room: at least 13rem each, at most 18rem, scrolling sideways when there is less. */
+  /* Plan columns share the room: at least 11rem each, at most 18rem, scrolling sideways when there is less. */
   table { table-layout: fixed; width: max(calc(10rem + var(--n) * 11rem), min(100%, calc(10rem + var(--n) * 18rem))); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
   .label-col { width: 10rem; }
   th, td { padding: 10px 12px; border-top: 1px solid var(--secondary); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -502,7 +523,7 @@
   tr.same :is(th, td), td.unknown { color: var(--muted-foreground); }
   td.lowest { background: color-mix(in srgb, var(--good) 12%, var(--card)); }
   .low { display: block; font-size: 0.75rem; font-weight: 700; color: var(--good); }
-  .src { margin-top: 2px; font-size: 0.75rem; color: var(--muted-foreground); }
+  .src { display: block; margin-top: 2px; font-size: 0.75rem; color: var(--muted-foreground); }
   .ghost-head span { display: grid; place-items: center; min-height: 6rem; padding: 8px; border: 2px dashed color-mix(in srgb, var(--muted-foreground) 30%, transparent); border-radius: 1rem; color: var(--muted-foreground); font-weight: 600; text-align: center; }
   td.ghost { border-left: 2px dashed color-mix(in srgb, var(--muted-foreground) 20%, transparent); }
   .all-same { color: var(--muted-foreground); text-align: center; padding: 24px 12px; }
