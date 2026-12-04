@@ -362,8 +362,6 @@ pub mod test {
                     })
                     .filter(|k| (k.right - (b[0] + b[2])).abs() < 0.001 || k.right > 0.99)
                     .collect();
-                let mut sizes: Vec<u32> = same.iter().map(|k| k.size).collect();
-                sizes.dedup();
                 if same.is_empty() {
                     missing.push(*b);
                 }
