@@ -223,7 +223,8 @@
   {#snippet children(l)}
     {#if listStale && (l.needs_county || !l.dataset)}
       <!-- The last answer was for another customer or place, so its prompts would point at the wrong counties. -->
-      <section class="card" role="status"><p class="text-muted-foreground">Loading plans{person ? ` for ${person.name}` : ""}.</p></section>
+      <!-- If that load failed, Section's error note above says so, with Try again. -->
+      {#if !list.problem}<section class="card" role="status"><p class="text-muted-foreground">Loading plans{person ? ` for ${person.name}` : ""}.</p></section>{/if}
     {:else if l.needs_county}
       <section class="card">
         {#if person && l.candidates.length > 0}
@@ -511,7 +512,7 @@
 
   /* The comparison table */
   .edge { position: relative; min-height: 0; display: flex; flex-direction: column; }
-  .edge.more::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 44px; border-radius: 0 1rem 1rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
+  .edge.more::after { content: ""; position: absolute; inset: 0 12px 12px auto; width: 44px; border-radius: 0 1rem 1rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
   /* Keyboard focus scrolls clear of the sticky label column. */
   .frame { scroll-padding-inline-start: 10rem; overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
   /* Plan columns share the room: at least 11rem each, at most 18rem, scrolling sideways when there is less. */
