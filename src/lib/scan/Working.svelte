@@ -41,7 +41,6 @@
 
 <style>
   .cover { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; display: grid; place-items: center; background: var(--background); color: var(--foreground); }
-  progress { accent-color: var(--primary); }
   @media (prefers-reduced-motion: no-preference) { .reader { animation: look 2.4s ease-in-out infinite; } }
   @keyframes look { 25% { transform: translateX(-9px) rotate(-3deg); } 75% { transform: translateX(9px) rotate(3deg); } }
 </style>

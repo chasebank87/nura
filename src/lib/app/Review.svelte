@@ -10,6 +10,6 @@
 </script>
 
 {#if open.length}
-  <div class="note flex flex-wrap items-center gap-3"><span class="min-w-40 flex-1">Please check: {open.map((m) => names[m] ?? m.replaceAll("_", " ")).join(", ")}.</span>
+  <div class="note flex flex-wrap items-center gap-3"><span class="min-w-40 flex-1">Check {open.map((m) => names[m] ?? m.replaceAll("_", " ")).join(", ")}.</span>
     <Button variant="secondary" onclick={() => act(() => call<Receipt>("record_reviewed", { table, id }), "Marked as reviewed")}>Mark reviewed</Button></div>
 {/if}

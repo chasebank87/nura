@@ -178,7 +178,9 @@
   .sheet i { position: absolute; border-radius: 2px; background: #352d48; }
   .thumb img { display: block; max-width: 152px; max-height: 174px; border-radius: 6px; background: #fff; box-shadow: 0 4px 14px rgb(0 0 0 / 0.18); }
   .tools { display: flex; gap: 4px; }
-  .tools button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--secondary); }
+  .tools button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
+  .tools button:nth-child(even) { border-radius: var(--pebble-3); }
+  .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); }
   .tools button:hover:not(:disabled) { background: var(--accent); }
   .tools button:disabled { color: var(--muted-foreground); opacity: 0.55; }
 </style>

@@ -99,10 +99,10 @@
 <Section from={list}>
   {#snippet children(everything)}
     {#if everything.length}
-      <section class="card grid gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="More filters">
+      <section class="card grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3" aria-label="More filters">
         <div class="grid gap-1.5"><Label for="{uid}-f">Folder</Label><select id="{uid}-f" class="select" bind:value={() => open, (next) => (folder = next)}>{#each folderChoices(tree, "Any folder") as [id, text] (id)}<option value={id}>{text}</option>{/each}<option value="none">No folder</option></select></div>
         <div class="grid gap-1.5"><Label for="{uid}-c">Category</Label><select id="{uid}-c" class="select" bind:value={category}><option value="">Any category</option>{#each used as c (c)}<option value={c}>{categoryName(c)}</option>{/each}</select></div>
-        <div class="grid gap-1.5"><Label for="{uid}-r">Linked to</Label><select id="{uid}-r" class="select" bind:value={record}><option value="">Anything</option>{#each records as [key, text] (key)}<option value={key}>{text}</option>{/each}</select></div>
+        <div class="grid gap-1.5"><Label for="{uid}-r">Linked to</Label><select id="{uid}-r" class="select" bind:value={record}><option value="">Any record</option>{#each records as [key, text] (key)}<option value={key}>{text}</option>{/each}</select></div>
         <div class="grid gap-1.5"><Label for="{uid}-t">Type</Label><select id="{uid}-t" class="select" bind:value={type}><option value="">Any type</option>{#each ["PDF", "Image", "Text", "Other"] as t (t)}<option value={t}>{t}</option>{/each}</select></div>
         <div class="grid gap-1.5"><Label for="{uid}-a">Added from</Label><Input id="{uid}-a" type="date" bind:value={from} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-b">Added to</Label><Input id="{uid}-b" type="date" bind:value={to} /></div>
@@ -111,7 +111,7 @@
     <DataList name="documents" {extra} onextra={take} rows={matching} {columns} {filters} find={(d) => `${d.name} ${d.description ?? ""}`} href={(d) => `/documents/${d.id}`} bind:selected>
       {#snippet cell(d, key)}
         {#if key === "category"}<Chip tone="accent">{categoryName(d.category)}</Chip>
-        {:else if key === "links"}{d.links.length ? d.links.map((l) => l.title).join(", ") : "Nothing"}
+        {:else if key === "links"}{d.links.length ? d.links.map((l) => l.title).join(", ") : "Not linked"}
         {:else if key === "folder"}{folderPath(d.folder_id, tree) || "None"}
         {:else if key === "type"}{group(d.mime)}
         {:else if key === "size"}{size(d.size)}

@@ -42,7 +42,7 @@
   <div class="two">
     <section class="card">
       <h2 id="look">Look</h2>
-      <div class="my-3 flex flex-wrap gap-1.5" role="group" aria-labelledby="look">
+      <div class="segment my-3" role="group" aria-labelledby="look">
         {#each looks as [value, name] (value)}
           <button type="button" class="pill" aria-pressed={prefs.theme === value} onclick={() => save({ theme: value })}>{name}</button>
         {/each}

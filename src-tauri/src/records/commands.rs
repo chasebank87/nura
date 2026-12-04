@@ -109,6 +109,26 @@ pub async fn draft_load(shared: App<'_>, key: String) -> Result<Option<String>> 
     .await
 }
 
+/// Deletes the draft only while it still holds `expected`, so a newer draft saved meanwhile stays.
+/// Returns whether it deleted the draft.
+#[tauri::command]
+pub async fn draft_delete_if(shared: App<'_>, key: String, expected: String) -> Result<bool> {
+    write(&shared, move |db| draft_delete_matching(db, &key, &expected)).await
+}
+
+pub fn draft_delete_matching(db: &mut rusqlite::Connection, key: &str, expected: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    let tx = db.transaction()?;
+    let body: Option<String> =
+        tx.query_row("SELECT body FROM draft WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+    let matches = body.as_deref() == Some(expected);
+    if matches {
+        tx.execute("DELETE FROM draft WHERE key = ?1", [key])?;
+    }
+    tx.commit()?;
+    Ok(matches)
+}
+
 /// What a deletion takes along and what it leaves without a link.
 #[derive(Serialize, Debug, PartialEq, Eq, Default)]
 pub struct Links {
@@ -188,6 +208,22 @@ pub async fn record_reviewed(shared: App<'_>, table: String, id: String) -> Resu
 mod tests {
     use super::*;
     use crate::vault::db::memory;
+
+    #[test]
+    fn a_draft_is_deleted_only_while_it_holds_the_expected_body() {
+        let mut db = memory();
+        let body = |db: &rusqlite::Connection| -> Option<String> {
+            use rusqlite::OptionalExtension;
+            db.query_row("SELECT body FROM draft WHERE key = 'k'", [], |r| r.get(0)).optional().unwrap()
+        };
+        assert!(!draft_delete_matching(&mut db, "k", "a").unwrap(), "a missing draft");
+        db.execute("INSERT INTO draft VALUES ('k', 'newer', unixepoch())", []).unwrap();
+        assert!(!draft_delete_matching(&mut db, "k", "older").unwrap());
+        assert!(!draft_delete_matching(&mut db, "k", "Newer").unwrap(), "compared byte for byte");
+        assert_eq!(body(&db).as_deref(), Some("newer"));
+        assert!(draft_delete_matching(&mut db, "k", "newer").unwrap());
+        assert_eq!(body(&db), None);
+    }
 
     #[test]
     fn reviewed_clears_marks_except_those_with_their_own_answer() {

@@ -77,7 +77,7 @@
   }
 </script>
 
-<Hero title="Import customers" detail={preview ? `${name}, ${plural(preview.total, "row")}` : "Bring in a CSV list."}>
+<Hero title="Import customers" detail={preview ? `${name}, ${plural(preview.total, "row")}` : "Add customers from a CSV file."}>
   {#snippet actions()}
     <Button variant="secondary" href="/customers">Cancel</Button>
     {#if preview}<Button disabled={busy || count === 0} onclick={run}>Import {plural(count, "row")}</Button>{/if}

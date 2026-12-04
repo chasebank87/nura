@@ -53,7 +53,7 @@
   .near { fill: #86c3ef; }
   .trace { fill: none; stroke: #fff; stroke-width: 3.5; stroke-linecap: round; stroke-dasharray: 7 13; }
   .coral { transform-box: fill-box; transform-origin: 50% 100%; }
-  @media (max-width: 760px) { .copy { max-width: 100%; padding-bottom: 170px; } .nura { right: 24px; } .wide { padding-bottom: 58px; } }
+  @container page (width < 740px) { .copy { max-width: 100%; padding-bottom: 170px; } .nura { right: 24px; } .wide { padding-bottom: 58px; } }
   @media (prefers-color-scheme: dark) {
     .scene { background: linear-gradient(#302f61, #5d5796 60%, #7a6aa3); color: #fff; }
     .night { display: block; }
@@ -64,11 +64,12 @@
     .trace { stroke: #f4b8e4; }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .star { animation: twinkle 2.8s infinite; }
-    .clouds { animation: drift 15s ease-in-out infinite alternate; }
-    .coral { animation: sway 4s ease-in-out infinite; }
-    .bubble { animation: rise 4s ease-in infinite; }
-    .trace { animation: flow 3.5s linear infinite; }
+    /* The scene comes alive on arrival, then rests. Only Nura keeps moving. */
+    .star { animation: twinkle 2.8s 2; }
+    .clouds { animation: drift 15s ease-in-out 2 alternate; }
+    .coral { animation: sway 4s ease-in-out 2; }
+    .bubble { animation: rise 4s ease-in 2; }
+    .trace { animation: flow 3.5s linear 2; }
     .nura { animation: bob 4s ease-in-out infinite; }
   }
   @keyframes twinkle { 50% { opacity: 0.25; } }

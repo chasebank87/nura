@@ -31,5 +31,5 @@
   .text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .stub { padding-left: 22px; border-left: 3px dashed color-mix(in srgb, var(--section) 45%, transparent); }
-  @media (max-width: 1050px) { .stub { display: none; } }
+  @container page (width < 786px) { .stub { display: none; } }
 </style>

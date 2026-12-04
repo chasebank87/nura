@@ -129,24 +129,26 @@
 {#if rows.length === 0}
   <section class="card">{@render empty()}</section>
 {:else}
-  <div class="flex flex-wrap items-center gap-2">
-    <Input class="max-w-64" type="search" placeholder="Search this list" aria-label="Search this list" bind:value={text} />
+  <div class="grid gap-2.5">
+    <div class="flex flex-wrap items-center gap-2">
+      <Input class="min-w-52 max-w-80 flex-1" type="search" placeholder="Search this list" aria-label="Search this list" bind:value={text} />
+      <SavedViews {name} {now} {apply} />
+      <div class="ml-auto flex flex-wrap items-center gap-2">
+        {#if exportable(exports)}<ExportList list={exports} count={found.length} ids={() => found.map((r) => r.id)} />{/if}
+        {#if card}
+          <div class="segment" role="group" aria-label="View">
+            <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
+            <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
+          </div>
+        {/if}
+      </div>
+    </div>
     <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filters">
       {#each choices as c (keyOf(c))}
         <button type="button" class="pill" aria-pressed={choice === c} onclick={() => (filter = keyOf(c))}>
           {c.label} {rows.filter(c.match).length.toLocaleString()}
         </button>
       {/each}
-    </div>
-    <SavedViews {name} {now} {apply} />
-    <div class="ml-auto flex flex-wrap items-center gap-2">
-      {#if exportable(exports)}<ExportList list={exports} count={found.length} ids={() => found.map((r) => r.id)} />{/if}
-      {#if card}
-        <div class="flex gap-1" role="group" aria-label="View">
-          <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
-          <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
-        </div>
-      {/if}
     </div>
   </div>
   {#if view === "cards" && card && found.length}
@@ -247,7 +249,7 @@
   .frame { position: relative; }
   /* A fade over columns that are out of view. */
   .more::after { content: ""; position: absolute; inset: 1px 0 1px auto; width: 44px; border-radius: 0 1.9rem 1.9rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
-  .scroll { max-height: 62vh; overflow: auto; padding: 0 12px; }
+  .scroll { max-height: clamp(360px, calc(100vh - 280px), 78vh); overflow: auto; padding: 0 12px; }
   table { width: 100%; border-collapse: collapse; }
   th { position: sticky; top: 0; z-index: 1; background: var(--card); padding: 10px 8px; text-align: left; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
   td { padding: 0 8px; border-top: 1px solid var(--secondary); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
@@ -259,7 +261,9 @@
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .check { width: 40px; min-width: 40px; }
   th button { min-height: 24px; font-weight: 600; }
-  @media (max-width: 1100px) {
+  /* Tracks the row under the pointer across a wide table, sticky cells included. */
+  .scroll tbody tr:hover > td { background: color-mix(in srgb, var(--section) 6%, var(--card)); }
+  @container page (width < 1000px) {
     th, td { padding-left: 5px; padding-right: 5px; }
     td { max-width: 180px; }
     td:first-child, .picks td:nth-child(2) { max-width: 180px; }

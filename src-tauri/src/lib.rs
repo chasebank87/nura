@@ -6,6 +6,7 @@ mod records;
 mod reminders;
 mod scan;
 mod vault;
+mod window_frame;
 
 use std::{
     path::PathBuf,
@@ -36,6 +37,13 @@ fn lock(app: &AppHandle) {
     // Cover before anything slow. This does not depend on page code.
     for window in app.webview_windows().values() {
         let _ = window.hide();
+    }
+    // The next window opens where this one is. A hidden window still reports its frame, and
+    // off the main thread this is queued behind the hide without waiting for it.
+    if let Ok(dir) = data_dir(app) {
+        for window in app.webview_windows().values() {
+            window_frame::save_now(window, &dir);
+        }
     }
     let app = app.clone();
     thread::spawn(move || {
@@ -79,14 +87,14 @@ fn allowed(url: &tauri::Url) -> bool {
 
 fn open_window(app: &AppHandle) -> tauri::Result<()> {
     let number = app.state::<Arc<Shared>>().window.fetch_add(1, Ordering::SeqCst);
-    WebviewWindowBuilder::new(app, format!("main-{number}"), WebviewUrl::default())
+    let dir = data_dir(app)?;
+    let builder = WebviewWindowBuilder::new(app, format!("main-{number}"), WebviewUrl::default())
         .title("Nura")
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(960.0, 640.0)
         .incognito(true)
         .on_navigation(allowed)
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .build()?;
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    let window = window_frame::restore(app, &dir, builder).build()?;
+    window_frame::follow(&window, dir);
     Ok(())
 }
 
@@ -94,6 +102,8 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
 /// The page decides what each one means there, such as which form to save.
 const COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("new", "New", Some("Cmd+N"), "File"),
+    // A sheet over the page. Lock keeps Ctrl+Cmd+L.
+    ("log", "Log Activity…", Some("Cmd+L"), "File"),
     ("save", "Save", Some("Cmd+S"), "File"),
     // Command-Z stays with text. The page uses it for records when no field is being edited.
     ("undo", "Undo Last Change", None, "Edit"),
@@ -131,15 +141,27 @@ fn tell_page(window: &tauri::WebviewWindow, name: &'static str) {
         .eval(format!("document.dispatchEvent(new CustomEvent('app-command', {{ detail: '{name}' }}))"));
 }
 
-/// Closing asks the page first, so a changed form can ask about its changes. A second try within
-/// this time always closes, so a page that does not answer can't keep the window open.
+/// Closing asks the page first, so a changed form can ask about its changes. The page says it
+/// heard each request with `window_close_heard` before it asks anything. A second try within this
+/// time of a request the page never heard always closes, so a page that does not answer can't keep
+/// the window open. A page that heard it is asking the user, so a second try just asks again.
 const CLOSE_AGAIN: Duration = Duration::from_secs(5);
-static CLOSE_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+/// How many close requests the page was told about, and the newest one it heard.
+static CLOSE_ASKED: AtomicU64 = AtomicU64::new(0);
+static CLOSE_HEARD: AtomicU64 = AtomicU64::new(0);
+/// When the newest request was sent. Its lock also keeps close requests one at a time.
+static CLOSE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn ask_before_close(last: &mut Option<Instant>, open: bool, now: Instant) -> bool {
-    let ask = open && last.is_none_or(|at| now.duration_since(at) > CLOSE_AGAIN);
-    *last = ask.then_some(now);
-    ask
+/// True when the page should be asked, false when the window should close now.
+fn ask_before_close(open: bool, asked: u64, heard: u64, at: Option<Instant>, now: Instant) -> bool {
+    let unanswered = heard < asked && at.is_some_and(|at| now.duration_since(at) <= CLOSE_AGAIN);
+    open && !unanswered
+}
+
+/// The page got the newest close request and is handling it.
+#[tauri::command]
+fn window_close_heard() {
+    CLOSE_HEARD.store(CLOSE_ASKED.load(Ordering::SeqCst), Ordering::SeqCst);
 }
 
 /// The page has no unsaved changes left, or the user decided about them.
@@ -167,10 +189,15 @@ pub fn run() {
                     let shared = window.state::<Arc<Shared>>();
                     // A busy vault counts as open.
                     let open = shared.vault.try_lock().map_or(true, |v| v.require_open().is_ok());
-                    let mut last = CLOSE_ASKED.lock().unwrap_or_else(|e| e.into_inner());
-                    if ask_before_close(&mut last, open, Instant::now())
+                    let mut at = CLOSE_AT.lock().unwrap_or_else(|e| e.into_inner());
+                    let (asked, heard) =
+                        (CLOSE_ASKED.load(Ordering::SeqCst), CLOSE_HEARD.load(Ordering::SeqCst));
+                    let now = Instant::now();
+                    if ask_before_close(open, asked, heard, *at, now)
                         && let Some(page) = window.get_webview_window(window.label())
                     {
+                        CLOSE_ASKED.store(asked + 1, Ordering::SeqCst);
+                        *at = Some(now);
                         api.prevent_close();
                         tell_page(&page, "close");
                     }
@@ -260,19 +287,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closing_asks_once_and_never_traps() {
-        let (mut last, start) = (None, Instant::now());
-        assert!(!ask_before_close(&mut last, false, start), "a locked window closes");
-        assert!(ask_before_close(&mut last, true, start));
-        assert!(!ask_before_close(&mut last, true, start + Duration::from_secs(2)));
-        assert!(ask_before_close(&mut last, true, start + Duration::from_secs(3)), "asks again after that");
-        assert!(ask_before_close(&mut last, true, start + Duration::from_secs(60)));
+    fn closing_asks_and_only_forces_past_a_page_that_never_heard() {
+        let start = Instant::now();
+        let later = |s| start + Duration::from_secs(s);
+        assert!(!ask_before_close(false, 0, 0, None, start), "a locked window closes");
+        assert!(ask_before_close(true, 0, 0, None, start), "the first try asks");
+        // Request 1 went out at `start` and the page never said it heard it.
+        assert!(!ask_before_close(true, 1, 0, Some(start), later(2)), "a page that does not answer");
+        assert!(ask_before_close(true, 1, 0, Some(start), later(6)), "asks again after a while");
+        // The page heard it and is asking the user, such as after Keep editing.
+        assert!(ask_before_close(true, 1, 1, Some(start), later(1)), "never forced past the page");
+        assert!(ask_before_close(true, 3, 3, Some(start), later(60)));
+        assert!(!ask_before_close(false, 1, 1, Some(start), later(1)));
     }
 
     #[test]
     fn menu_shortcuts_are_the_standard_ones() {
         let keys: Vec<_> = COMMANDS.iter().filter_map(|c| c.2).collect();
-        assert_eq!(keys, ["Cmd+N", "Cmd+S", "Cmd+F", "Cmd+,"]);
+        assert_eq!(keys, ["Cmd+N", "Cmd+L", "Cmd+S", "Cmd+F", "Cmd+,"]);
+        let file: Vec<_> = COMMANDS.iter().filter(|c| c.3 == "File").map(|c| c.1).collect();
+        assert_eq!(file, ["New", "Log Activity…", "Save"]);
         // The page gets the id inside a script, so it must be a plain word.
         assert!(COMMANDS.iter().all(|c| c.0.bytes().all(|b| b.is_ascii_lowercase())));
     }

@@ -82,7 +82,7 @@
     </div>
     <figcaption class="mt-2 text-sm"><b>{said(point)}</b> {#if point.ids.length}<a class="underline" href={href(request, point)}>Open the {records(point.kind, point.ids.length)}</a>{/if}
       <LeftOut figure={point} {request} />
-      <button type="button" class="pill mt-2 bg-secondary!" onclick={() => ondetails(point)} aria-label="How {point.label} is made">How it's made</button>
+      <button type="button" class="pill mt-2 bg-secondary!" onclick={() => ondetails(point)} aria-label="How {point.label} is calculated">How it's calculated</button>
     </figcaption>
   </figure>
 {/if}

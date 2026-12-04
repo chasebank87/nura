@@ -8,6 +8,8 @@
   import { instant, plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
+  import PinButton from "$lib/app/PinButton.svelte";
+  import { memory } from "$lib/app/recents.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
   import { categoryName, documents, folderPath, folders, group, kinds, refusals, size, why, type Listed } from "$lib/documents/api";
@@ -26,6 +28,7 @@
     last = id;
     shown = null;
     found.data = undefined;
+    found.code = found.problem = "";
     void found.reload();
   });
 
@@ -35,10 +38,15 @@
   let exportVersion = $state<string | null>(null);
   let working = $state("");
   let problem = $state("");
+  $effect(() => { if (found.code === "not_found") void memory.forget({ kind: "document", id }); });
 
   async function remove() {
     const receipt = await act(() => documents.remove([id]), "Moved to Trash");
-    if (receipt) await goto("/documents");
+    if (receipt) {
+      await goto("/documents");
+      // After leaving, so the page can't record the visit again. Undo brings it back on the next visit.
+      void memory.forget({ kind: "document", id });
+    }
     return receipt !== null;
   }
 
@@ -71,6 +79,7 @@
     {@const version = versions.find((v) => v.id === (shown ?? record.current_version_id)) ?? versions[0]}
     <Hero title={record.name} detail="{size(version.size)}, added {instant(version.added_at)}">
       {#snippet actions()}
+        <PinButton kind="document" {id} name={record.name} />
         <Button variant="secondary" href="/documents/{id}/edit">Edit</Button>
         <Button variant="secondary" disabled={!!working} onclick={() => replace(record)}>{working || "Add new version"}</Button>
         <Button onclick={() => { exportVersion = version.id; exporting = true; }}>Export</Button>

@@ -14,6 +14,7 @@
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
+  import { Input } from "$lib/components/ui/input";
   import { consent, counties, countyText, type Listed } from "$lib/customers/api";
   import { events, linkKinds } from "$lib/events/api";
   import { toCents } from "$lib/plans/amounts";
@@ -195,7 +196,7 @@
           {#if m.plans.length === 0}
             <Empty mood="happy" title="No plans for {year}" detail="Add a plan, or choose another year."><Button href={newPlan}>New plan</Button></Empty>
           {:else if visible.length === 0}
-            <Empty mood="happy" title="No plan is known to be available" detail="{m.plans.length} more can be shown with their match."><Button variant="secondary" onclick={() => (showAll = true)}>Show all</Button></Empty>
+            <Empty mood="happy" title="No confirmed matches" detail="No {year} plan is confirmed for this customer's county. Show all to see each plan and its match."><Button variant="secondary" onclick={() => (showAll = true)}>Show all</Button></Empty>
           {:else}
             <fieldset class="grid max-h-[46vh] gap-3 overflow-auto p-1 sm:grid-cols-2">
               <legend class="sr-only">Choose a plan</legend>
@@ -220,7 +221,7 @@
             <p class="text-muted-foreground text-sm">{offerEmpty(o, year)}{#if o.reason === "no_county" && customer} <a class="underline" href="/customers/{customer}/edit">Edit customer</a>{:else if o.reason === "no_dataset"} <a class="underline" href="/settings/plan-data">Import CMS data</a>{/if}</p>
           {:else}
             <p class="text-muted-foreground text-sm">Sold in {o.county_name}. Choosing one adds it to your catalog with commission unknown.{offerHidden(o) ? ` ${offerHidden(o)}` : ""}</p>
-            {#if searching}<input class="input" type="search" placeholder="Search by name, carrier or CMS ID" aria-label="Search CMS plans" bind:value={search} />{/if}
+            {#if searching}<Input type="search" placeholder="Search by name, carrier or CMS ID" aria-label="Search CMS plans" bind:value={search} />{/if}
             {#if offers.length === 0}<p class="text-muted-foreground text-sm">No CMS plan matches "{search}".</p>
             {:else}
               <ul class="grid max-h-[46vh] gap-3 overflow-auto p-1 sm:grid-cols-2" aria-label={OFFERED_TITLE}>
@@ -248,7 +249,7 @@
   {/if}
   <section class="card grid gap-4">
     <div class="grid items-start gap-4 sm:grid-cols-3"><Field {form} name="sale_date" label="Sale date" type="date" /><Field {form} name="effective_date" label="Effective date" type="date" /><Field {form} name="end_date" label="Last coverage date" type="date" /></div>
-    {#if blank}<p class="note" role="status">This plan has an amount that nobody has checked, so it starts empty here. Check it on the plan to fill it in next time.</p>{/if}
+    {#if blank}<p class="note" role="status">This plan has unchecked amounts, so they start empty here. Check them on the plan page and mark it reviewed to fill them in next time.</p>{/if}
     <div class="grid items-start gap-4 sm:grid-cols-3">
       <Field {form} name="commission" label="Expected commission" hint="Empty is unknown, not $0." />
       <Field {form} name="residual" label="Original monthly residual" hint={record ? "To change it from a month on, use the policy page." : "Empty is unknown, not $0."} />

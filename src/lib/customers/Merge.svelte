@@ -96,10 +96,10 @@
   </table>
 </section>
 {#if moves}
-  <section class="card grid max-w-lg gap-2"><h2>One more check</h2><p>This moves a protected value, so it needs your fingerprint or passphrase.</p>
+  <section class="card grid max-w-lg gap-2"><h2>Confirm it's you</h2><p>This moves a protected value, so it needs your fingerprint or passphrase.</p>
     {#if open.length}<p class="text-muted-foreground">First choose one side for: {open.map((f) => fieldNames[f]).join(", ")}.</p>{:else}<FreshCheck {touch} {busy} problem="" action="Merge" check={merge} />{/if}</section>
 {/if}
-<div class="note flex items-center gap-3"><Nura mood="happy" size={56} /><p>One customer will remain with every linked record. The other goes to Trash.{#if preview.keep.do_not_contact || preview.other.do_not_contact} Do Not Contact stays on.{/if}</p></div>
+<div class="note flex items-center gap-3"><Nura mood="happy" size={56} /><p>{preview.keep.name} keeps every linked record from both. {preview.other.name} goes to Trash.{#if preview.keep.do_not_contact || preview.other.do_not_contact} Do Not Contact stays on.{/if}</p></div>
 
 <style>
   table { width: 100%; border-collapse: collapse; }

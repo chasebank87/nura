@@ -7,19 +7,24 @@
   import { Toaster } from "$lib/components/ui/sonner";
   import { cmsDownload } from "$lib/plans/api";
   import { launchText } from "$lib/plans/download";
+  import QuickLog from "$lib/activities/QuickLog.svelte";
   import Nura from "$lib/nura/Nura.svelte";
   import { vault } from "$lib/vault/api";
   import Notices from "$lib/settings/Notices.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
   import { call, changed, undoLast } from "./call";
+  import { closeWindow } from "./form.svelte";
   import Island from "./Island.svelte";
   import Palette from "./Palette.svelte";
   import { places, sectionOf } from "./places";
+  import { memory } from "./recents.svelte";
   import { scroller } from "./scroll";
-  import { isPlace, keepsPlace, newPage, Once, shortcut, type Command } from "./shortcuts";
+  import { isPlace, keepsPlace, logFor, newPage, Once, shortcut, type Command, type LogFor } from "./shortcuts";
 
   let { children }: { children: Snippet } = $props();
   let palette = $state(false);
+  // The quick log sheet and the links it starts with, while it shows.
+  let quick = $state<LogFor | null>(null);
   // The page shows once the last view is known, so Today doesn't flash first.
   let ready = $state(false);
 
@@ -29,6 +34,7 @@
 
   onMount(() => {
     void prefs.load().catch(() => {});
+    void memory.load();
     // The plan file download, if the user turned it on. Rust does nothing until a week has passed.
     void cmsDownload.check(false).then((done) => {
       const text = launchText(done);
@@ -48,6 +54,8 @@
   $effect(() => void (document.documentElement.dataset.section = current));
 
   afterNavigate(async ({ type, from, to }) => {
+    // The record on screen, for the palette. Its page adds the name and records the visit.
+    if (to?.url) memory.arrive(to.url.pathname);
     if (ready && to?.url) void call("draft_save", { key: "view:last", body: to.url.pathname + to.url.search }).catch(() => {});
     if (keepsPlace(type, from?.url?.pathname, to?.url?.pathname)) return;
     scroller.top();
@@ -72,14 +80,23 @@
     if (!once.allow(command)) return;
     if (command === "palette") {
       if (palette || !dialogOpen()) palette = !palette;
+    } else if (quick && command === "save") {
+      // The sheet's button sits outside its form, and knows whether it may be saved now.
+      const button = document.querySelector<HTMLButtonElement>("button[type=submit][form=quick-log]");
+      if (button && !button.disabled) button.form?.requestSubmit(button);
+    } else if (quick && command === "close") {
+      // The sheet asks about its changes first, then any form under it.
+      closeWindow();
     } else if (dialogOpen()) {
       return;
     } else if (command === "close") {
-      if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+      closeWindow();
     } else if (command === "new") {
       const to = newPage(page.url.pathname);
       if (to) void goto(to);
       else palette = true;
+    } else if (command === "log") {
+      quick = logFor(page.url.pathname, memory.here);
     } else if (command === "settings") {
       void goto("/settings/security");
     } else if (command === "undo") {
@@ -108,9 +125,49 @@
   }
 
   onMount(() => {
-    const menu = (event: Event) => run((event as CustomEvent<Command>).detail);
+    const menu = (event: Event) => {
+      const command = (event as CustomEvent<Command>).detail;
+      // Rust asks the page before the window closes. Saying it arrived lets a second close ask again instead of closing at once.
+      if (command === "close") void call("window_close_heard").catch(() => {});
+      run(command);
+    };
     document.addEventListener("app-command", menu);
     return () => document.removeEventListener("app-command", menu);
+  });
+
+  // The menu in groups, with one pill that slides to the open section.
+  type Place = (typeof places)[number][0];
+  const groups: [string, Place[]][] = [
+    ["Work", ["Today", "Tasks", "Activities", "Events"]],
+    ["Book", ["Customers", "Policies", "Plans"]],
+    ["Files", ["Documents", "Reports"]],
+    ["Vault", ["Settings"]],
+  ];
+  const hrefs = Object.fromEntries(places) as Record<Place, string>;
+  let list = $state<HTMLElement>();
+  let pill = $state<HTMLElement>();
+  let moving = $state(false);
+  $effect(() => {
+    void current;
+    const box = list;
+    const mark = pill;
+    if (!box || !mark) return;
+    const place = () => {
+      const link = box.querySelector<HTMLElement>('a[aria-current="page"]');
+      mark.style.opacity = link ? "1" : "0";
+      if (!link) return;
+      mark.style.transform = `translate3d(${link.offsetLeft}px, ${link.offsetTop}px, 0)`;
+      mark.style.width = `${link.offsetWidth}px`;
+      mark.style.height = `${link.offsetHeight}px`;
+    };
+    // Lands in place first, then slides on later moves.
+    void tick().then(() => {
+      place();
+      if (!moving) requestAnimationFrame(() => (moving = true));
+    });
+    const watcher = new ResizeObserver(place);
+    watcher.observe(box);
+    return () => watcher.disconnect();
   });
 </script>
 
@@ -120,11 +177,17 @@
 <div class="shell">
   <nav aria-label="Main">
     <div class="brand"><Nura size={40} /><span>Nura</span></div>
-    {#each places as [name, to] (name)}
-      {@const Icon = icons[name]}
-      <a href={to} aria-current={current === name ? "page" : undefined} class:bottom={name === "Settings"}><Icon size={19} aria-hidden="true" /><span>{name}</span></a>
-    {/each}
-    <button type="button" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
+    <div class="list" bind:this={list}>
+      <i class="pill" class:moving bind:this={pill} aria-hidden="true"></i>
+      {#each groups as [label, names] (label)}
+        <p class="label">{label}</p>
+        {#each names as name (name)}
+          {@const Icon = icons[name]}
+          <a href={hrefs[name]} title={name} aria-current={current === name ? "page" : undefined}><Icon size={19} aria-hidden="true" /><span>{name}</span></a>
+        {/each}
+      {/each}
+      <button type="button" title="Lock" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
+    </div>
   </nav>
   <div class="page" {@attach scroller.attach}>
     <div class="top">
@@ -135,31 +198,51 @@
   </div>
 </div>
 <Palette bind:open={palette} />
+{#if quick}<QuickLog to={quick} onclose={() => (quick = null)} />{/if}
 <Toaster position="bottom-center" />
 
 <style>
   .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100vh; background: radial-gradient(520px 380px at 92% 0, color-mix(in srgb, var(--section) 11%, transparent), transparent 70%), var(--background); }
-  nav { display: flex; flex-direction: column; gap: 3px; margin: 12px 0 12px 12px; padding: 14px 12px; border-radius: 28px; background: var(--card); overflow: auto; }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px 12px; font-weight: 800; font-size: 17px; }
-  nav a, nav button { position: relative; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1); }
-  nav a:hover, nav button:hover { transform: translateX(4px); }
-  nav a[aria-current] { background: var(--section); color: var(--primary-foreground); }
-  /* The active pill gives like a beluga's melon: hover presses it flat and wide, it wobbles, and it jiggles back taller on release.
-     linear() is a damped spring; webviews without it fall back to the overshooting cubic-bezier. */
-  nav a[aria-current] { transition: background 0.2s, scale 0.6s cubic-bezier(0.3, 1.8, 0.5, 1); transition: background 0.2s, scale 0.9s linear(0, 0.199, 0.458, 0.725, 0.961, 1.141, 1.255, 1.304, 1.298, 1.252, 1.183, 1.106, 1.035, 0.977, 0.937, 0.917, 0.913, 0.922, 0.94, 0.961, 0.983, 1.001, 1.014, 1.022, 1.025, 1.023, 1.019, 1.013, 1.007, 1.002, 0.997, 0.994, 0.993, 0.993, 0.994, 0.996, 0.997, 0.999, 1, 1.001, 1); }
-  nav a[aria-current]:hover { transform: none; scale: 1.06 0.9; }
-  nav a[aria-current]:active { scale: 1.09 0.84; }
-  .bottom { margin-top: auto; }
-  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; }
+  /* A floating glass island that hugs its menu, like the sidebar in Couchy and the Apple TV app. */
+  nav { align-self: center; display: flex; flex-direction: column; max-height: calc(100vh - 24px); margin: 12px 0 12px 12px; padding: 16px 12px 14px; border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent); border-radius: 28px; background: color-mix(in srgb, var(--card) 80%, transparent); backdrop-filter: blur(28px) saturate(1.3); -webkit-backdrop-filter: blur(28px) saturate(1.3); box-shadow: var(--shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.07); overflow: auto; overscroll-behavior: contain; }
+  .brand { display: flex; flex: none; align-items: center; gap: 10px; padding: 0 4px 6px; font-weight: 800; font-size: 17px; }
+  .list { position: relative; display: flex; flex-direction: column; gap: 3px; }
+  .label { margin: 14px 12px 4px; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: color-mix(in srgb, var(--muted-foreground) 85%, transparent); }
+  .label:first-of-type { margin-top: 4px; }
+  /* The one highlight. It slides between links instead of each link lighting up on its own. */
+  .pill { position: absolute; top: 0; left: 0; z-index: 0; border-radius: 99px; background: var(--section); box-shadow: 0 10px 22px -12px color-mix(in srgb, var(--section) 80%, transparent); opacity: 0; pointer-events: none; }
+  .pill.moving { transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), width 0.3s cubic-bezier(0.22, 1, 0.36, 1), height 0.3s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.3s, border-radius 0.4s ease-out; }
+  nav a, nav button { position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 99px; color: var(--muted-foreground); font-weight: 600; transition: background 0.2s, color 0.2s, border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
+  nav a:not([aria-current]):hover, nav button:hover { background: color-mix(in srgb, var(--section) 9%, transparent); color: var(--foreground); }
+  nav a[aria-current] { color: var(--primary-foreground); }
+  @media (max-height: 760px) {
+    nav { padding-block: 10px 8px; }
+    .brand { padding-bottom: 2px; }
+    .label { margin: 8px 12px 2px; }
+    .label:first-of-type { margin-top: 2px; }
+    nav a, nav button { padding-block: 6px; }
+  }
+  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; container: page / inline-size; }
+  .top, main { width: 100%; max-width: 1480px; margin-inline: auto; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
   main:focus { outline: none; }
   .find { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 42px; padding: 9px 16px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 18px; }
-  @media (max-width: 900px) {
+  @media (max-width: 1100px) {
     .shell { grid-template-columns: 78px minmax(0, 1fr); }
-    nav { align-items: center; padding: 14px 8px; border-radius: 99px; }
-    nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    nav { align-items: center; padding: 14px 8px; border-radius: 39px; }
+    .list { align-items: center; }
+    /* The rail keeps the groups as short rules instead of words. */
+    .label, .label:first-of-type { width: 22px; height: 2px; margin: 8px auto; border-radius: 2px; font-size: 0; background: color-mix(in srgb, var(--muted-foreground) 30%, transparent); }
+    .pill { border-radius: var(--pebble-2); }
+    .brand { justify-content: center; padding: 0 0 12px; }
+    .brand :global(svg) { width: 34px; height: 34px; }
+    nav a, nav button { justify-content: center; width: 44px; height: 44px; padding: 0; border-radius: var(--pebble-1); }
+    nav a:nth-of-type(3n + 2) { border-radius: var(--pebble-3); }
+    nav a:nth-of-type(3n) { border-radius: var(--pebble-4); }
+    nav a:hover, nav a[aria-current] { border-radius: var(--pebble-2); }
+    nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
-  @media (prefers-reduced-motion: reduce) { nav a, nav button { transition: none; } nav a:hover, nav button:hover { transform: none; } nav a[aria-current]:hover, nav a[aria-current]:active { scale: none; } }
+  @media (prefers-reduced-motion: reduce) { nav a, nav button, .pill.moving { transition: none; } }
 </style>

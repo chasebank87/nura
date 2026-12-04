@@ -32,7 +32,7 @@
   const standing = standings.find(([key]) => key === (mine.status ?? "in_force"))?.[1].toLowerCase();
 </script>
 
-{#snippet how(f: Figure, from: Request = mine)}<button type="button" class="pill bg-secondary!" onclick={() => open(f, from)} aria-label="How {f.label} is made">How it's made</button>{/snippet}
+{#snippet how(f: Figure, from: Request = mine)}<button type="button" class="pill bg-secondary!" onclick={() => open(f, from)} aria-label="How {f.label} is calculated">How it's calculated</button>{/snippet}
 
 {#snippet mixed(figures: Figure[], from: Request)}
   {@const total = pick(figures, "total")}
