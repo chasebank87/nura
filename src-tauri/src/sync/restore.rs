@@ -232,6 +232,9 @@ pub fn keep(
     } else {
         None
     };
+    if spec.name == PROTECTED {
+        keep_sealed(tx, id, Some(sets), restoring)?;
+    }
     super::apply_remote(tx, remote, || Ok(()))?;
     // The creation clock decides which of two rows keeps a name (spec, "Collisions and repairs"). A new one
     // would change that decision, so it stays iCloud's.
@@ -256,12 +259,87 @@ pub fn keep_removed(
     remote: &Remote,
     restoring: &Restoring,
 ) -> Result<()> {
+    if spec.name == PROTECTED {
+        keep_sealed(tx, id, None, restoring)?;
+    }
     super::apply_remote(tx, remote, || Ok(()))?;
     let mut registers: Vec<&str> =
         spec.columns.iter().filter(|(_, class)| *class != Class::Device).map(|(c, _)| register(c)).collect();
     registers.dedup();
     stamp(tx, spec.name, id, &registers, restoring)?;
     tx.prepare_cached("UPDATE sync_restore SET restamped = restamped + 1 WHERE id = 1")?.execute([])?;
+    Ok(())
+}
+
+const PROTECTED: &str = "protected";
+
+/// Keeps what undo needs to put iCloud's SSN or Medicare ID back over the restored one. History images
+/// never hold protected values, so a protected save keeps the sealed bytes on both sides in
+/// `protected_undo` (`records::protected`), and undo of the batch swaps them back. This does the same for
+/// the restore batch: `sets` holds the values from iCloud's newer copy, or is `None` when iCloud removed
+/// the value. `finish` gives the customer a `change` row if the restore didn't log one, so undo finds it.
+fn keep_sealed(
+    tx: &Connection,
+    id: &str,
+    sets: Option<&[(&'static str, Sql)]>,
+    restoring: &Restoring,
+) -> Result<()> {
+    let Some((customer, field)) = id.split_once('/') else { return Ok(()) };
+    let mine: Option<(Sql, Sql, Sql)> = tx
+        .query_row(
+            "SELECT sealed, last4, match_tag FROM protected WHERE customer_id = ?1 AND field = ?2",
+            [customer, field],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((sealed, last4, tag)) = mine else { return Ok(()) };
+    let theirs = sets.map(|sets| {
+        let (mut theirs_sealed, mut theirs_last4, mut theirs_tag) =
+            (sealed.clone(), last4.clone(), tag.clone());
+        for (column, value) in sets {
+            match *column {
+                "sealed" => theirs_sealed = value.clone(),
+                "last4" => theirs_last4 = value.clone(),
+                "match_tag" => theirs_tag = value.clone(),
+                _ => {}
+            }
+        }
+        (theirs_sealed, theirs_last4, theirs_tag)
+    });
+    let (before_sealed, before_last4, before_tag) = theirs.unwrap_or((Sql::Null, Sql::Null, Sql::Null));
+    // A second keep of the same value in this restore keeps the first before image.
+    tx.execute(
+        "INSERT INTO protected_undo VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT DO UPDATE SET after_sealed = excluded.after_sealed",
+        rusqlite::params![restoring.batch, customer, field, before_sealed, before_last4, before_tag, sealed],
+    )?;
+    Ok(())
+}
+
+/// A customer whose protected value the restore kept, and whose own row it didn't, gets a `change` row
+/// naming the field, with the same values before and after. Undo of the batch needs a row to mark, and
+/// that mark is what puts the sealed values back. Written once at the end, so it never sits beside a
+/// customer row the restore logs later, which undo would refuse.
+fn log_sealed(tx: &Connection, batch: &str, label: &str) -> Result<()> {
+    let customers: Vec<(String, String)> = {
+        let mut query = tx.prepare(
+            "SELECT u.customer_id, json_group_array(u.field) FROM protected_undo u
+             WHERE u.batch = ?1 AND NOT EXISTS (SELECT 1 FROM change c
+                 WHERE c.batch = u.batch AND c.tbl = 'customer' AND c.row_id = u.customer_id)
+             GROUP BY u.customer_id",
+        )?;
+        query.query_map([batch], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (customer, fields) in customers {
+        // The row names the fields and holds neither value, like a protected save's.
+        let image = serde_json::to_string(&records::image(tx, "customer", &customer)?)
+            .map_err(|_| AppError::Storage)?;
+        tx.execute(
+            "INSERT INTO change (batch, at, label, tbl, row_id, action, fields, before, after)
+             VALUES (?1, ?2, ?3, 'customer', ?4, 'update', ?5, ?6, ?6)",
+            rusqlite::params![batch, now() as i64, label, customer, fields, image],
+        )?;
+    }
     Ok(())
 }
 
@@ -279,12 +357,13 @@ pub fn finish(folder: &Folder, db: &mut Connection) -> Result<bool> {
     }
     let Some(mark) = read_mark(folder) else { return Ok(false) };
     let tx = db.transaction()?;
-    let ours: Option<String> = tx
-        .query_row("SELECT swap FROM sync_restore WHERE id = 1 AND done = 0", [], |r| r.get(0))
+    let ours: Option<(String, String, String)> = tx
+        .query_row("SELECT swap, batch, label FROM sync_restore WHERE id = 1 AND done = 0", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?;
-    if ours.as_deref() != Some(mark.swap.as_str()) {
-        return Ok(false);
-    }
+    let Some((_, batch, label)) = ours.filter(|(swap, ..)| *swap == mark.swap) else { return Ok(false) };
+    log_sealed(&tx, &batch, &label)?;
     tx.execute_batch(&super::triggers::seed_all())?;
     tx.execute_batch(
         "UPDATE sync_row SET dirty = 1 WHERE dirty = 0 AND NOT EXISTS (SELECT 1 FROM sync_restore_seen s

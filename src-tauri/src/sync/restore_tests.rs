@@ -351,3 +351,70 @@ fn a_crash_in_the_middle_of_the_restore_loses_nothing_and_still_undoes_as_one_ba
         assert_eq!(value(a.db(), "customer", &cy, "phone"), "555 0600", "{commits}");
     }
 }
+
+/// An SSN changed on another Mac after the backup goes back to the backup's value, like any field, and the
+/// undo of the restore puts the newer one back on both Macs. Protected values sit outside the history's
+/// images, so the restore keeps their sealed bytes for the undo, as a protected save does.
+#[test]
+fn undoing_a_restore_brings_back_an_ssn_changed_on_the_other_mac() {
+    use crate::records::protected::{self, Field};
+    const OLD: &str = "234-56-7890";
+    const NEW: &str = "345-67-8901";
+    let ssn = |mac: &mut Mac, customer: &str| -> String {
+        let key = mac.vault.field_from_passphrase(GOOD).unwrap();
+        let sealer = mac.vault.sealer().unwrap();
+        protected::open(mac.db(), &sealer, &key, customer, Field::Ssn).unwrap().to_string()
+    };
+    let (_cloud, mut a, mut b) = two(|_| {});
+    let ann = a.customer("Ann");
+    let sealer = a.vault.sealer().unwrap();
+    protected::save(a.db(), &sealer, &ann, Field::Ssn, Some(OLD)).unwrap();
+    settle(&mut a, &mut b);
+    let sealer = b.vault.sealer().unwrap();
+    // Bo's SSN changes alone. Ann's changes with her phone, in either order, so her customer row is kept by
+    // the restore too and undo meets both.
+    let bo = b.customer("Bo");
+    protected::save(b.db(), &sealer, &bo, Field::Ssn, Some(OLD)).unwrap();
+    settle(&mut a, &mut b);
+    let backup = a.backup();
+    edit(b.db(), "customer", &ann, row! { "phone" => "555 0700" });
+    protected::save(b.db(), &sealer, &ann, Field::Ssn, Some(NEW)).unwrap();
+    protected::save(b.db(), &sealer, &bo, Field::Ssn, Some(NEW)).unwrap();
+    settle(&mut a, &mut b);
+    assert_eq!(ssn(&mut a, &ann), NEW.replace('-', ""));
+
+    a.restore(&backup);
+    assert!(a.round());
+    settle(&mut a, &mut b);
+    for mac in [&mut a, &mut b] {
+        assert_eq!(ssn(mac, &ann), OLD.replace('-', ""), "the restore went back to the backup's SSN");
+        assert_eq!(ssn(mac, &bo), OLD.replace('-', ""));
+        assert_eq!(value(mac.db(), "customer", &ann, "phone"), serde_json::Value::Null);
+    }
+    let shown = restore::take(a.db()).unwrap().unwrap();
+    assert!(shown.undoable);
+    // One history row per customer: Ann's names the phone she got back, Bo's names his SSN.
+    let rows: Vec<(String, String)> = {
+        let db = a.db();
+        let mut query = db
+            .prepare(
+                "SELECT row_id, fields FROM change WHERE batch = ?1 AND tbl = 'customer' ORDER BY row_id",
+            )
+            .unwrap();
+        query
+            .query_map([&shown.batch], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let mut expected = vec![(ann.clone(), r#"["phone"]"#.to_owned()), (bo.clone(), r#"["ssn"]"#.to_owned())];
+    expected.sort();
+    assert_eq!(rows, expected);
+    records::undo(a.db(), &shown.batch).unwrap();
+    settle(&mut a, &mut b);
+    for mac in [&mut a, &mut b] {
+        assert_eq!(ssn(mac, &ann), NEW.replace('-', ""), "undo brings back the SSN from the other Mac");
+        assert_eq!(ssn(mac, &bo), NEW.replace('-', ""));
+        assert_eq!(value(mac.db(), "customer", &ann, "phone"), "555 0700");
+    }
+}
