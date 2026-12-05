@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use super::{ink::Gray, pieces::Reading};
 use crate::error::{AppError, Reason, Result, invalid};
 
-// SAFETY: these match swift/Scan.swift. Swift copies the bytes it is given before returning.
+// SAFETY: these match swift/macos/Scan.swift and swift/ios/Scan.swift. Swift copies the bytes it is given before returning.
 unsafe extern "C" {
     fn ns_scan_free(bytes: *mut u8);
     fn ns_scan_open(bytes: *const u8, len: isize, count: *mut isize) -> *mut c_void;

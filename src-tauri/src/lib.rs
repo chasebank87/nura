@@ -6,6 +6,7 @@ mod records;
 mod reminders;
 mod scan;
 mod vault;
+#[cfg(desktop)]
 mod window_frame;
 
 use std::{
@@ -19,15 +20,15 @@ use std::{
 };
 
 use app::{LongWork, Shared};
-use tauri::{
-    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
-    menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu},
-};
+#[cfg(desktop)]
+use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 use vault::Vault;
 
 static HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
+#[cfg(desktop)]
 fn lock(app: &AppHandle) {
     let shared = Arc::clone(&app.state::<Arc<Shared>>());
     shared.epoch.fetch_add(1, Ordering::SeqCst);
@@ -64,6 +65,30 @@ fn lock(app: &AppHandle) {
     });
 }
 
+/// iOS has one webview that must stay, so locking covers it and reloads the page in place.
+/// TODO(ticket 13): a native cover during the reload, and the cover on `willResignActive`.
+#[cfg(mobile)]
+fn lock(app: &AppHandle) {
+    let shared = Arc::clone(&app.state::<Arc<Shared>>());
+    shared.epoch.fetch_add(1, Ordering::SeqCst);
+    records::protected::on_lock();
+    scan::on_lock();
+    records::documents::dropped(None);
+    // Cover before anything slow. This is fixed script, not page code.
+    for window in app.webview_windows().values() {
+        let _ = window.eval("document.documentElement.style.visibility = 'hidden'");
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        shared.vault().lock();
+        records::protected::on_lock();
+        scan::on_lock();
+        for window in app.webview_windows().values() {
+            let _ = window.eval("location.replace('/')");
+        }
+    });
+}
+
 extern "C" fn on_session_end() {
     let Some(app) = HANDLE.get() else { return };
     let shared = Arc::clone(&app.state::<Arc<Shared>>());
@@ -93,13 +118,22 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         .incognito(true)
         .on_navigation(allowed)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
-    let window = window_frame::restore(app, &dir, builder).build()?;
-    window_frame::follow(&window, dir);
+    #[cfg(desktop)]
+    {
+        let window = window_frame::restore(app, &dir, builder).build()?;
+        window_frame::follow(&window, dir);
+    }
+    #[cfg(mobile)]
+    {
+        let _ = dir;
+        builder.build()?;
+    }
     Ok(())
 }
 
 /// Menu commands that the page carries out: id, label, shortcut and the menu they are in.
 /// The page decides what each one means there, such as which form to save.
+#[cfg(desktop)]
 const COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("new", "New", Some("Cmd+N"), "File"),
     // A sheet over the page. Lock keeps Ctrl+Cmd+L.
@@ -111,6 +145,7 @@ const COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("settings", "Settings…", Some("Cmd+,"), "Nura"),
 ];
 
+#[cfg(desktop)]
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let name = &app.package_info().name;
@@ -136,6 +171,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 /// Tells the page about a menu command. `name` is one of our own fixed words.
+#[cfg(desktop)]
 fn tell_page(window: &tauri::WebviewWindow, name: &'static str) {
     let _ = window
         .eval(format!("document.dispatchEvent(new CustomEvent('app-command', {{ detail: '{name}' }}))"));
@@ -150,9 +186,11 @@ const CLOSE_AGAIN: Duration = Duration::from_secs(5);
 static CLOSE_ASKED: AtomicU64 = AtomicU64::new(0);
 static CLOSE_HEARD: AtomicU64 = AtomicU64::new(0);
 /// When the newest request was sent. Its lock also keeps close requests one at a time.
+#[cfg_attr(mobile, allow(dead_code))]
 static CLOSE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// True when the page should be asked, false when the window should close now.
+#[cfg_attr(mobile, allow(dead_code))]
 fn ask_before_close(open: bool, asked: u64, heard: u64, at: Option<Instant>, now: Instant) -> bool {
     let unanswered = heard < asked && at.is_some_and(|at| now.duration_since(at) <= CLOSE_AGAIN);
     open && !unanswered
@@ -178,6 +216,7 @@ fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_data_dir()
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         // For Rust only. The capability file grants pages none of its commands.
@@ -185,6 +224,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             match event {
                 tauri::WindowEvent::DragDrop(event) => records::documents::on_drag(window, event),
+                // Closing is a desktop event. iOS never sends it.
+                #[cfg(desktop)]
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let shared = window.state::<Arc<Shared>>();
                     // A busy vault counts as open.
@@ -229,7 +270,9 @@ pub fn run() {
             });
             app.manage(Arc::clone(&shared));
             let _ = HANDLE.set(handle.clone());
+            #[cfg(desktop)]
             app.set_menu(build_menu(&handle)?)?;
+            #[cfg(desktop)]
             app.on_menu_event(|app, event| {
                 if let Some((id, ..)) = COMMANDS.iter().find(|c| event.id() == c.0) {
                     for window in app.webview_windows().values() {
@@ -302,6 +345,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(desktop)]
     fn menu_shortcuts_are_the_standard_ones() {
         let keys: Vec<_> = COMMANDS.iter().filter_map(|c| c.2).collect();
         assert_eq!(keys, ["Cmd+N", "Cmd+L", "Cmd+S", "Cmd+F", "Cmd+,"]);

@@ -711,7 +711,11 @@ pub async fn cms_files_pick(app: tauri::AppHandle, shared: App<'_>, folder: bool
         let (send, receive) = std::sync::mpsc::channel();
         let panel = app.dialog().file();
         if folder {
+            // iOS has no folder panel, so it imports a zip only (spec, Mac-only feature replacements).
+            #[cfg(desktop)]
             panel.pick_folder(move |p| drop(send.send(p)));
+            #[cfg(mobile)]
+            drop((panel, send.send(None)));
         } else {
             panel.add_filter("CMS files", &["zip", "csv"]).pick_file(move |p| drop(send.send(p)));
         }

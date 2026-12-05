@@ -41,7 +41,7 @@ fn nothing_is_logged() {
 }
 
 /// The one file that may make network requests: the opt-in download of public CMS plan files.
-const NETWORK_FILE: &str = "swift/CmsDownload.swift";
+const NETWORK_FILE: &str = "swift/shared/CmsDownload.swift";
 /// The one host it may name.
 const CMS_HOST: &str = "www.cms.gov";
 

@@ -26,7 +26,7 @@ pub const MIGRATION: &str = "CREATE TABLE consent_history (
 ) STRICT;
 CREATE INDEX consent_history_customer ON consent_history (customer_id);";
 
-// SAFETY: these match swift/Customers.swift. Swift keeps no pointer after returning.
+// SAFETY: these match swift/macos/Customers.swift and swift/ios/Customers.swift. Swift keeps no pointer after returning.
 unsafe extern "C" {
     fn ns_open_contact(url: *const c_char) -> bool;
     pub fn ns_choose_save(name: *const c_char, out: *mut u8, cap: isize) -> isize;

@@ -237,7 +237,7 @@ test("every mark, doubt, refusal and left-out line of a scan is put in words", (
   for (const doubt of variants("layout.rs", "Doubt")) expect(doubtText[doubt]).toBeTruthy();
   for (const why of variants("layout.rs", "Why")) expect(whyLeft[why as "title"]).toBeTruthy();
   for (const [, code] of read("src-tauri/src/scan/commands.rs").matchAll(/refused\("(\w+)"\)/g)) expect(refused[code]).toBeTruthy();
-  for (const [, code] of read("src-tauri/swift/Scan.swift").matchAll(/(?:end\(|problem = )"(\w+)"/g)) expect(deviceProblem[code]).toBeTruthy();
+  for (const [, code] of read("src-tauri/swift/macos/Scan.swift").matchAll(/(?:end\(|problem = )"(\w+)"/g)) expect(deviceProblem[code]).toBeTruthy();
 });
 
 test("the allowance is never in an export that nobody chose it for", () => {

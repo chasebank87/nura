@@ -21,7 +21,7 @@ use crate::{
     records::{parse_date, rows, tasks},
 };
 
-// SAFETY: these match the `@_cdecl` functions in swift/Reminders.swift. The text is copied before return.
+// SAFETY: these match the `@_cdecl` functions in swift/shared/Reminders.swift. The text is copied before return.
 unsafe extern "C" {
     fn ns_notify_start();
     fn ns_notify_state() -> i32;

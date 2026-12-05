@@ -648,7 +648,11 @@ fn choose(app: &AppHandle, what: Choose) -> Result<Vec<PathBuf>> {
     match what {
         Choose::File => panel.pick_file(move |p| drop(send.send(p.into_iter().collect()))),
         Choose::Files => panel.pick_files(move |p| drop(send.send(p.unwrap_or_default()))),
+        #[cfg(desktop)]
         Choose::Folder => panel.pick_folder(move |p| drop(send.send(p.into_iter().collect()))),
+        // iOS has no folder panel. Export moves to the share sheet (spec, Mac-only feature replacements).
+        #[cfg(mobile)]
+        Choose::Folder => drop((panel, send.send(Vec::new()))),
     }
     let chosen = receive.recv().unwrap_or_default();
     chosen.into_iter().map(|p| p.into_path().map_err(|_| AppError::Storage)).collect()

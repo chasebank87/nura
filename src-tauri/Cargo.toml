@@ -41,6 +41,10 @@ tauri-plugin-dialog = "2"
 libc = "0.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
+# On macOS a desktop dependency turns on flate2's default backend. Nothing does on iOS.
+[target.'cfg(target_os = "ios")'.dependencies]
+flate2 = { version = "1", features = ["rust_backend"] }
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

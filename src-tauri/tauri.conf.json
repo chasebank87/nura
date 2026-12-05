@@ -34,6 +34,10 @@
       "hardenedRuntime": true,
       "infoPlist": "Info.plist",
       "bundleVersion": "4"
+    },
+    "iOS": {
+      "minimumSystemVersion": "17.0",
+      "bundleVersion": "4"
     }
   }
 }

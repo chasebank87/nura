@@ -9,8 +9,9 @@ use zeroize::Zeroizing;
 use super::crypto::{Key, Sealed};
 use crate::error::{AppError, Result};
 
-// SAFETY: these match the `@_cdecl` functions in swift/Bridge.swift. Each buffer is passed with
-// its length, Swift keeps no pointer after returning, and `isize` is Swift's `Int`.
+// SAFETY: these match the `@_cdecl` functions in swift/macos/Bridge.swift and their iOS stand-ins in
+// swift/ios. Each buffer is passed with its length, Swift keeps no pointer after returning, and
+// `isize` is Swift's `Int`.
 unsafe extern "C" {
     fn ns_se_available() -> bool;
     fn ns_se_create(

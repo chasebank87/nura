@@ -1,6 +1,6 @@
 //! The opt-in download of the public CMS plan files from www.cms.gov. It is off until the user turns it on.
 //!
-//! Rust decides what to ask for and checks every path. `swift/CmsDownload.swift` makes the request and
+//! Rust decides what to ask for and checks every path. `swift/shared/CmsDownload.swift` makes the request and
 //! nothing else. Its only input is a checked path, so no customer value can reach it. The zips go to a
 //! temporary folder that is removed once the import ends, and then the same importer as for picked
 //! files reads them.
@@ -131,7 +131,7 @@ pub trait Web {
     fn request(&self, path: &Checked, head: bool) -> std::result::Result<Reply, Failure>;
 }
 
-// SAFETY: these match swift/CmsDownload.swift. The body is allocated there and freed with `ns_cms_free`.
+// SAFETY: these match swift/shared/CmsDownload.swift. The body is allocated there and freed with `ns_cms_free`.
 unsafe extern "C" {
     fn ns_cms_free(bytes: *mut u8);
     fn ns_cms_request(
@@ -145,7 +145,7 @@ unsafe extern "C" {
     ) -> *mut u8;
 }
 
-/// www.cms.gov through `swift/CmsDownload.swift`.
+/// www.cms.gov through `swift/shared/CmsDownload.swift`.
 pub struct Cms;
 
 impl Web for Cms {
