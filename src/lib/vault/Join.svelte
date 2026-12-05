@@ -6,8 +6,7 @@
   import Passphrase from "$lib/settings/Passphrase.svelte";
   import { sayPairing, sayScan, sync, type Join } from "$lib/settings/api";
 
-  // Joins this device to a vault on another device with a pairing code: scanned with the camera on iOS, or
-  // pasted, or read from a text file.
+  // Joins this device to a vault on another device with a pairing code: scanned with the camera on iOS, or pasted.
   let { done, cancel }: { done: () => void; cancel: () => void } = $props();
 
   let step = $state<"enter" | "code" | "passphrase">("enter");
@@ -18,8 +17,6 @@
   let busy = $state(false);
   let timer: ReturnType<typeof setInterval> | undefined;
   let heading: HTMLElement;
-  let picker = $state<HTMLInputElement>();
-  let fileName = $state("");
   onMount(() => heading.focus());
 
   const until = (at: number) => new Date(at * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -29,15 +26,6 @@
     timer = undefined;
   }
   onDestroy(stop);
-
-  async function read(event: Event) {
-    const file = (event.currentTarget as HTMLInputElement).files?.[0];
-    if (!file) return;
-    fileName = file.name;
-    // A pairing code is about 190 characters. Anything much larger isn't one.
-    text = file.size > 4096 ? "" : (await file.text()).trim();
-    if (!text) problem = "That file doesn't hold a pairing code.";
-  }
 
   async function scan() {
     busy = true;
@@ -122,11 +110,6 @@
       {#if ios}<div><Button type="button" disabled={busy} onclick={scan}>Scan the code</Button></div>{/if}
       <Label for="pairing">{ios ? "Or paste the pairing code" : "Paste the pairing code"}</Label>
       <textarea id="pairing" class="code-text" rows="3" bind:value={text} autocomplete="off" spellcheck="false" required></textarea>
-      <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" onclick={() => picker?.click()}>Open a text file</Button>
-        <span class="text-muted-foreground min-w-0 truncate text-sm">{fileName || "if the code was saved to one"}</span>
-      </div>
-      <input bind:this={picker} id="pairing-file" class="sr-only" type="file" accept=".txt,text/plain" tabindex="-1" aria-hidden="true" onchange={read} />
       <p class="problem" role="alert">{problem}</p>
       <div class="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !text.trim()}>{busy ? "Connecting" : "Continue"}</Button>
