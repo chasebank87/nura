@@ -577,3 +577,38 @@ fn live_vault() {
     std::fs::write(root.join("live.json"), report.to_string()).unwrap();
     vault.lock();
 }
+
+/// Ticket 13, with the fake cloud: an iPad edits a customer and leaves for another app. The lifecycle
+/// locks the vault (`lifecycle.rs`), whose lock flush seals the edit, and the engine sends it while the
+/// vault stays locked in the background. Then the Mac's edit arrives while the iPad is still locked: it
+/// waits in the inbox, untouched, and applies at the next unlock.
+#[test]
+fn an_ipad_edit_made_just_before_leaving_goes_out_locked_and_a_mac_edit_waits_for_the_unlock() {
+    let (_cloud, mut ipad, mut mac) = two();
+    let ann = customer(&mut ipad.db, "Ann");
+    settle(&mut ipad, &mut mac);
+
+    edit(&mut ipad.db, "customer", &ann, row! { "phone" => "555 0131" });
+    // Leaving: `Vault::lock` runs the lock flush with the open vault, and from here the iPad is locked.
+    assert_eq!(ipad.link.flush(&ipad.db, &ipad.keys).unwrap(), 1);
+    ipad.engine.queue(&ipad.link);
+    assert_eq!(ipad.engine.send(&ipad.link), 1, "sent from the background with no keys in memory");
+    mac.round();
+    assert_eq!(value(&mac.db, "customer", &ann, "phone"), "555 0131");
+
+    edit(&mut mac.db, "customer", &ann, row! { "email" => "ann@example.org" });
+    mac.round();
+    // Still locked: a push or a pull fills the inbox, and nothing touches the vault.
+    assert_eq!(ipad.engine.pull(&ipad.link), 1);
+    assert_eq!(std::fs::read_dir(ipad.link.folder.inbox()).unwrap().count(), 1, "one record waits");
+    assert_eq!(value(&ipad.db, "customer", &ann, "email"), serde_json::Value::Null);
+    // Unlock: the worker's first pass marks the send and applies the Mac's edit.
+    let stepped = ipad.link.step(&mut ipad.db, &ipad.keys, true).unwrap();
+    assert!(stepped.applied.changed > 0, "the page hears about it");
+    assert_eq!(value(&ipad.db, "customer", &ann, "email"), "ann@example.org");
+    assert_eq!(value(&ipad.db, "customer", &ann, "phone"), "555 0131");
+    ipad.engine.queue(&ipad.link);
+    ipad.engine.send(&ipad.link);
+    mac.round();
+    assert_eq!(synced(&ipad.db), synced(&mac.db));
+}

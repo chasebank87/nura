@@ -2,6 +2,7 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
+  import { bio } from "$lib/vault/api";
   // Asks for a fingerprint or the passphrase. Every use is a new check.
   let { touch, busy, problem, action, check, cancel }: {
     touch: boolean; busy: boolean; problem: string; action: string; check: (passphrase: string | null) => unknown; cancel?: () => void;
@@ -18,7 +19,7 @@
 </script>
 
 <form class="grid gap-2" onsubmit={submit}>
-  {#if touch}<Button disabled={busy} onclick={() => check(null)}>{action} with Touch ID</Button>{/if}
+  {#if touch}<Button disabled={busy} onclick={() => check(null)}>{action} with {bio.name}</Button>{/if}
   <Label for={uid}>{touch ? "Or use your passphrase" : "Passphrase"}</Label>
   <Input id={uid} type="password" autocomplete="off" bind:value={passphrase} aria-invalid={!!problem} aria-describedby="{uid}-note" />
   <p id="{uid}-note" class="problem text-destructive" role="alert">{problem}</p>

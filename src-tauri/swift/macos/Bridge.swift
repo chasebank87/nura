@@ -87,14 +87,15 @@ public func nsSeAgree(
 
 private var observers: [NSObjectProtocol] = []
 
-/// Calls back when the Mac sleeps, locks its screen or switches user.
+/// Calls back when the Mac sleeps, locks its screen or switches user. The event is always 0, "lock now"
+/// (`lifecycle::Event` in src-tauri/src/lifecycle.rs).
 @_cdecl("ns_watch_session")
-public func nsWatchSession(_ callback: @escaping @convention(c) () -> Void) {
+public func nsWatchSession(_ callback: @escaping @convention(c) (Int32) -> Void) {
     let workspace = NSWorkspace.shared.notificationCenter
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
                  NSWorkspace.sessionDidResignActiveNotification] {
-        observers.append(workspace.addObserver(forName: name, object: nil, queue: nil) { _ in callback() })
+        observers.append(workspace.addObserver(forName: name, object: nil, queue: nil) { _ in callback(0) })
     }
     observers.append(DistributedNotificationCenter.default().addObserver(
-        forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil) { _ in callback() })
+        forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: nil) { _ in callback(0) })
 }

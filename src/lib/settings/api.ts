@@ -5,7 +5,7 @@ import type { Restored as Restored_ } from "./restored";
 
 export type Prefs = {
   show_nura: boolean; celebrations: boolean; motion: boolean; cards: boolean;
-  theme: "system" | "dusk" | "daylight"; idle_minutes: number;
+  theme: "system" | "dusk" | "daylight"; idle_minutes: number; lock_grace: number;
   passphrase_confirmed: number | null; passphrase_due: boolean;
 };
 
@@ -91,12 +91,29 @@ export const sync = {
   offerPoll: () => call<OfferStage>("sync_pair_offer_poll"),
   offerConfirm: (code: string) => call<OfferStage>("sync_pair_offer_confirm", { code }),
   cancel: () => call<void>("sync_pair_cancel"),
+  /** Opens the camera to read a pairing code (iOS). */
+  scan: () => call<Scanned>("sync_pair_scan"),
   join: (text: string) => call<Join>("sync_pair_join", { text }),
   joinPoll: () => call<boolean>("sync_pair_join_poll"),
   joinFinish: (passphrase: string) => call<void>("sync_pair_join_finish", { passphrase }),
 };
 
 /** Plain words for pairing problems. */
+/** What the camera read for joining. */
+export type Scanned = { kind: "found"; text: string } | { kind: "cancelled" | "no_camera" | "denied" };
+
+/** Words for a scan that read no code. Empty when the user cancelled. */
+export function sayScan(scanned: Scanned): string {
+  switch (scanned.kind) {
+    case "no_camera":
+      return "This device has no camera Nura can use. Paste the pairing code instead.";
+    case "denied":
+      return "Nura isn't allowed to use the camera. Allow it in the Settings app under Nura, or paste the pairing code instead.";
+    default:
+      return "";
+  }
+}
+
 export function sayPairing(raw: unknown): string {
   const error = asError(raw) as AppError & { problem?: string };
   switch (error.code) {

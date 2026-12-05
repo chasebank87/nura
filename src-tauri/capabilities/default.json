@@ -199,6 +199,7 @@
     "allow-sync-pair-offer",
     "allow-sync-pair-offer-confirm",
     "allow-sync-pair-offer-poll",
+    "allow-sync-pair-scan",
     "allow-sync-restored",
     "allow-sync-status",
     "allow-sync-turn-on",

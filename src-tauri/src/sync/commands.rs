@@ -324,6 +324,25 @@ pub async fn sync_pair_cancel(shared: App<'_>) -> Result<()> {
     .await
 }
 
+/// What the camera read when the user scans a pairing code to join a vault.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+// Only the iOS scanner finds a code or meets a refusal.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub enum Scanned {
+    Found { text: String },
+    Cancelled,
+    NoCamera,
+    Denied,
+}
+
+/// Opens the camera to scan a pairing code (iOS). It touches no vault and no iCloud: the page passes the
+/// text to `sync_pair_join`, as if it were pasted.
+#[tauri::command]
+pub async fn sync_pair_scan() -> Scanned {
+    tauri::async_runtime::spawn_blocking(bridge::scan_pairing_code).await.unwrap_or(Scanned::Cancelled)
+}
+
 #[tauri::command]
 pub async fn sync_pair_join(shared: App<'_>, text: String) -> Result<JoinView> {
     let text = Zeroizing::new(text);

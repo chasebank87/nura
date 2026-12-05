@@ -1,6 +1,7 @@
 import { beforeNavigate, goto } from "$app/navigation";
 import { onDestroy, onMount } from "svelte";
 import { asError, call, changed, explain, offerUndo, type Receipt, type Row } from "./call";
+import { ios } from "./device";
 import { Pace } from "./pace";
 import { rebase, type Clash, type Values } from "./rebase";
 import { firstToAsk } from "./shortcuts";
@@ -21,9 +22,15 @@ const answered = new Set<() => void>();
 // A navigation that carries page state, which a form that stops it passes on once the user decides.
 let carrying: { url: string; state: App.PageState } | null = null;
 
-/** Closes the window once every guard with changes has had its say. A guard that asks stops it, and closes again after its answer. */
+/**
+ * Closes the window once every guard with changes has had its say. A guard that asks stops it, and closes again after its answer.
+ * iOS has one window that must stay, so there it goes back instead, or to Today when there is nothing to go back to.
+ */
 export function closeWindow() {
-  if (document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) void call("window_close");
+  if (!document.dispatchEvent(new CustomEvent("app-close", { cancelable: true }))) return;
+  if (!ios) void call("window_close");
+  else if (history.length > 1) history.back();
+  else void goto("/");
 }
 
 /** Puts `guard` in line to ask before the window closes. Call it from onMount; it returns the cleanup. */
@@ -120,7 +127,28 @@ export class Form {
     });
     // The window is about to close. Shell closes it unless a guard has a question first. One asks at a time.
     onMount(() => askBeforeClose({ asks: () => this.#asks(), ask: () => (this.leaving = "close"), reopen: this.#reopen }));
+    // iOS can stop the app in the background without warning, so what is typed goes into the draft as the app
+    // leaves the screen (`app-leaving` from lib.rs) or the page goes away, not only after a pause in typing.
+    onMount(() => {
+      const flush = () => this.#flush();
+      const hidden = () => document.visibilityState === "hidden" && this.#flush();
+      document.addEventListener("app-leaving", flush);
+      document.addEventListener("visibilitychange", hidden);
+      window.addEventListener("pagehide", flush);
+      return () => {
+        document.removeEventListener("app-leaving", flush);
+        document.removeEventListener("visibilitychange", hidden);
+        window.removeEventListener("pagehide", flush);
+      };
+    });
     onDestroy(() => this.#pace.stop());
+  }
+
+  /** Saves the draft now instead of after the pause in typing. */
+  #flush() {
+    if (!this.#ready || this.#done || !this.dirty) return;
+    this.#pace.stop();
+    void this.#save();
   }
 
   #reopen = () => {

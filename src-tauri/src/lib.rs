@@ -1,12 +1,13 @@
 mod app;
 mod error;
+mod lifecycle;
 #[cfg(test)]
 mod privacy;
 mod records;
 mod reminders;
 mod scan;
-// The Mac runs the iCloud transport once the user turns sync on. The iOS build has no caller for most of
-// it until ticket 13.
+// The Mac and iOS run the iCloud transport once the user turns sync on. Parts of it only tests and the
+// two-Mac check (`live`) call.
 #[cfg_attr(not(test), allow(dead_code))]
 mod sync;
 mod vault;
@@ -35,7 +36,12 @@ static HANDLE: OnceLock<AppHandle> = OnceLock::new();
 #[cfg(target_os = "ios")]
 unsafe extern "C" {
     fn ns_key_commands();
+    // SAFETY: matches swift/ios/Session.swift. Takes a number and keeps nothing.
+    fn ns_cover(state: i32);
 }
+
+/// The time away from the foreground, for the lock's grace period.
+static AWAY: Mutex<lifecycle::Away> = Mutex::new(lifecycle::Away::new());
 
 #[cfg(desktop)]
 fn lock(app: &AppHandle) {
@@ -74,33 +80,76 @@ fn lock(app: &AppHandle) {
     });
 }
 
-/// iOS has one webview that must stay, so locking covers it and reloads the page in place.
-/// TODO(ticket 13): a native cover during the reload, and the cover on `willResignActive`.
+/// iOS has one webview that must stay, so locking covers it with a native view, locks the vault and reloads
+/// the page in place. The cover comes off once the reload finished (`open_window`).
 #[cfg(mobile)]
 fn lock(app: &AppHandle) {
-    let shared = Arc::clone(&app.state::<Arc<Shared>>());
+    begin_lock(app);
+    let app = app.clone();
+    thread::spawn(move || {
+        let shared = Arc::clone(&app.state::<Arc<Shared>>());
+        finish_lock(&app, shared.vault());
+    });
+}
+
+/// The steps of a lock that must not wait for the vault.
+#[cfg(mobile)]
+fn begin_lock(app: &AppHandle) {
+    let shared = app.state::<Arc<Shared>>();
     shared.epoch.fetch_add(1, Ordering::SeqCst);
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);
-    // Cover before anything slow. This is fixed script, not page code.
+    // Cover before anything slow. Neither depends on page code.
+    #[cfg(target_os = "ios")]
+    // SAFETY: see the declaration.
+    unsafe {
+        ns_cover(1)
+    };
     for window in app.webview_windows().values() {
         let _ = window.eval("document.documentElement.style.visibility = 'hidden'");
     }
-    let app = app.clone();
-    thread::spawn(move || {
-        shared.vault().lock();
-        records::protected::on_lock();
-        scan::on_lock();
-        records::handoff::clear();
-        for window in app.webview_windows().values() {
-            let _ = window.eval("location.replace('/')");
-        }
-    });
 }
 
-extern "C" fn on_session_end() {
-    let Some(app) = HANDLE.get() else { return };
+#[cfg(mobile)]
+fn finish_lock(app: &AppHandle, mut vault: std::sync::MutexGuard<'_, Vault>) {
+    vault.lock();
+    drop(vault);
+    // Again, because a copy that had already started can finish before the vault closes.
+    records::protected::on_lock();
+    scan::on_lock();
+    records::handoff::clear();
+    for window in app.webview_windows().values() {
+        let _ = window.eval("location.replace('/')");
+    }
+}
+
+/// iOS is about to suspend the app, so the vault locks before this returns. A call that holds the vault
+/// gets a moment to finish; after that the lock happens as soon as it lets go.
+#[cfg(mobile)]
+fn lock_before_suspend(app: &AppHandle) {
+    let shared = Arc::clone(&app.state::<Arc<Shared>>());
+    if shared.vault.try_lock().is_ok_and(|vault| vault.require_open().is_err()) {
+        return;
+    }
+    begin_lock(app);
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        match shared.vault.try_lock() {
+            Ok(vault) => return finish_lock(app, vault),
+            Err(std::sync::TryLockError::Poisoned(vault)) => return finish_lock(app, vault.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => break,
+        }
+    }
+    let app = app.clone();
+    thread::spawn(move || finish_lock(&app, shared.vault()));
+}
+
+/// Locks unless the vault is already locked.
+fn lock_if_open(app: &AppHandle) {
     let shared = Arc::clone(&app.state::<Arc<Shared>>());
     // Raise this first, so an unlock that is about to take the vault undoes itself.
     shared.epoch.fetch_add(1, Ordering::SeqCst);
@@ -109,6 +158,35 @@ extern "C" fn on_session_end() {
         return;
     }
     lock(app);
+}
+
+/// The platform's lifecycle events (`lifecycle::Event`). The Mac sends only "lock now".
+extern "C" fn on_session_end(code: i32) {
+    let Some(app) = HANDLE.get() else { return };
+    let Some(event) = lifecycle::Event::from_code(code) else { return };
+    if event == lifecycle::Event::Leaving {
+        // Forms save their drafts now (`form.svelte.ts`), while the page still runs. Fixed script.
+        for window in app.webview_windows().values() {
+            let _ = window.eval("document.dispatchEvent(new CustomEvent('app-leaving'))");
+        }
+    }
+    let grace = records::settings::lock_grace();
+    let action = AWAY.lock().unwrap_or_else(|e| e.into_inner()).on(event, grace, Instant::now());
+    match action {
+        lifecycle::Action::Nothing => {}
+        #[cfg(mobile)]
+        lifecycle::Action::Lock if event == lifecycle::Event::Expiring => lock_before_suspend(app),
+        lifecycle::Action::Lock => lock_if_open(app),
+        lifecycle::Action::LockAfter { away, after } => {
+            let app = app.clone();
+            thread::spawn(move || {
+                thread::sleep(after);
+                if AWAY.lock().unwrap_or_else(|e| e.into_inner()).due(away) {
+                    lock_if_open(&app);
+                }
+            });
+        }
+    }
 }
 
 // SAFETY: this matches swift/ios/Drop.swift. Swift keeps the callback for the life of the app.
@@ -161,7 +239,18 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(mobile)]
     {
         let _ = dir;
-        builder.build()?;
+        // A lock reloads the page under a native cover, which comes off once the lock screen loaded.
+        builder
+            .on_page_load(|_, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                    #[cfg(target_os = "ios")]
+                    // SAFETY: see the declaration.
+                    unsafe {
+                        ns_cover(0)
+                    };
+                }
+            })
+            .build()?;
     }
     Ok(())
 }
@@ -303,6 +392,10 @@ pub fn run() {
                 epoch: AtomicU64::new(0),
                 window: AtomicU64::new(0),
             });
+            // The vault can't be read while the device is locked; `sync/` can (iOS only). It visits every
+            // file once, so it runs beside the launch.
+            let root = data_dir(&handle)?;
+            thread::spawn(move || vault::protect::app_folder(&root));
             app.manage(Arc::clone(&shared));
             let _ = HANDLE.set(handle.clone());
             #[cfg(desktop)]
@@ -322,7 +415,7 @@ pub fn run() {
             });
             reminders::start();
             // Nothing runs here until the user turns sync on in Settings.
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             {
                 let pages = handle.clone();
                 sync::bridge::launch(&data_dir(&handle)?, Arc::clone(&shared), move || {
@@ -331,7 +424,7 @@ pub fn run() {
                         let _ = window.eval("document.dispatchEvent(new CustomEvent('nura-sync'))");
                     }
                 });
-                #[cfg(feature = "live")]
+                #[cfg(all(feature = "live", target_os = "macos"))]
                 sync::live::start(Arc::clone(&shared), data_dir(&handle)?);
             }
             vault::touch::watch_session(on_session_end);

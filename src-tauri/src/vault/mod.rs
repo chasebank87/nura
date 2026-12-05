@@ -4,6 +4,7 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod files;
+pub mod protect;
 pub mod seal;
 pub mod store;
 pub mod touch;
@@ -99,7 +100,10 @@ impl KeyFile {
     }
 
     fn set_passphrase(&mut self, passphrase: &str, keys: &Wraps<Key>) -> Result<()> {
-        let kdf = Kdf::new();
+        self.set_passphrase_with(Kdf::new(), passphrase, keys)
+    }
+
+    fn set_passphrase_with(&mut self, kdf: Kdf, passphrase: &str, keys: &Wraps<Key>) -> Result<()> {
         let key = kdf.derive(passphrase)?;
         self.passphrase = Wraps {
             vault: Sealed::new(&key, &self.aad("vault"), &keys.vault),
@@ -116,6 +120,9 @@ pub struct Status {
     pub touch_available: bool,
     pub touch_enabled: bool,
     pub touch_stale: bool,
+    /// What the device calls its biometric unlock: "Touch ID" or "Face ID". The page uses it in every
+    /// sentence about it.
+    pub biometry: &'static str,
     pub wait_seconds: u64,
 }
 
@@ -213,6 +220,7 @@ impl Vault {
             touch_available: touch::available(),
             touch_enabled: !stale && keys.is_some_and(|k| k.touch.is_some()),
             touch_stale: stale,
+            biometry: touch::name(),
             wait_seconds: Attempts::load(&self.attempts_path()).wait(now()),
         }
     }
@@ -308,9 +316,28 @@ impl Vault {
     pub fn unlock_passphrase(&mut self, passphrase: &str) -> Result<()> {
         let file = self.load_keys()?;
         let keys = self.verify(&file, passphrase)?;
+        let capped = file.kdf.capped().map(|kdf| (kdf, keys.clone()));
         self.open_with(&file, keys.vault)?;
         self.note_passphrase();
+        if let Some((kdf, keys)) = capped {
+            self.cap_wrap(file, kdf, passphrase, &keys);
+        }
         Ok(())
+    }
+
+    /// With sync on, a passphrase wrap that needs more memory than an iPhone can spare is made again at
+    /// `crypto::SYNC_MEMORY_KIB` with more iterations, and shared with the other devices. A failure keeps the
+    /// old wrap, which still opens the vault here.
+    fn cap_wrap(&self, mut file: KeyFile, kdf: Kdf, passphrase: &str, keys: &Wraps<Key>) {
+        let on = self.require_open().ok().and_then(|db| crate::sync::enabled(db).ok());
+        if on != Some(true) {
+            return;
+        }
+        if file.set_passphrase_with(kdf, passphrase, keys).is_ok()
+            && Self::save_keys(&self.dir(), &file).is_ok()
+        {
+            self.share_wrap(&file);
+        }
     }
 
     /// Returns what a fingerprint check needs, so the prompt can run without holding the vault.
@@ -588,6 +615,27 @@ mod tests {
         let mut vault = Vault::new(dir.path().to_owned()).unwrap();
         vault.create(GOOD).unwrap();
         (dir, vault)
+    }
+
+    #[test]
+    fn with_sync_on_an_unlock_makes_a_wrap_an_iphone_can_open() {
+        let (_dir, mut vault) = made();
+        let mut file = vault.load_keys().unwrap();
+        let keys = vault.verify(&file, GOOD).unwrap();
+        file.set_passphrase_with(Kdf::with_memory(512 * 1024, 3), GOOD, &keys).unwrap();
+        Vault::save_keys(&vault.dir(), &file).unwrap();
+        vault.lock();
+        vault.unlock_passphrase(GOOD).unwrap();
+        assert_eq!(vault.load_keys().unwrap().kdf.memory_kib(), 512 * 1024, "sync off: nothing changes");
+        crate::sync::enable_joined(vault.require_open_mut().unwrap()).unwrap();
+        vault.lock();
+        vault.unlock_passphrase(GOOD).unwrap();
+        let capped = vault.load_keys().unwrap();
+        assert_eq!(capped.kdf.memory_kib(), crypto::SYNC_MEMORY_KIB);
+        let (_, waiting) = crate::sync::keyring::load(vault.require_open().unwrap()).unwrap();
+        assert!(waiting, "the new wrap goes to the other devices");
+        vault.lock();
+        vault.unlock_passphrase(GOOD).unwrap();
     }
 
     #[test]

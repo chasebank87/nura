@@ -1,8 +1,7 @@
 //! The calls between Rust and `swift/shared/Sync.swift`, which runs the CloudKit sync engine.
 //!
 //! Swift moves sealed bytes and nothing else. Its callbacks into Rust write the inbox or mark what was sent,
-//! and return. They never take the vault. Only the Mac runs the transport for now; the iOS build of the
-//! same Swift file is wired up in ticket 13.
+//! and return. They never take the vault. The Mac and iOS run the same Swift file.
 
 use std::{
     ffi::{CStr, CString, c_char, c_void},
@@ -29,7 +28,7 @@ type Bytes = extern "C" fn(*mut c_void, *const u8, isize);
 
 // SAFETY: these match the `@_cdecl` functions in swift/shared/Sync.swift. Strings are C strings that
 // Swift copies before it returns. The callbacks live as long as the app.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 unsafe extern "C" {
     fn ns_sync_available() -> bool;
     fn ns_sync_start(
@@ -67,10 +66,10 @@ pub fn blob_count(zone: &str) -> Option<u64> {
         return None;
     }
     let zone = CString::new(zone).ok()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     // SAFETY: the string outlives the call, and Swift copies it.
     let count = unsafe { ns_blob_count(zone.as_ptr()) };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     let count = {
         let _ = zone;
         -1
@@ -79,7 +78,7 @@ pub fn blob_count(zone: &str) -> Option<u64> {
 }
 
 /// Copies bytes from Swift into the `Vec<u8>` behind `context`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 extern "C" fn take_bytes(context: *mut c_void, data: *const u8, len: isize) {
     if context.is_null() {
         return;
@@ -152,10 +151,10 @@ extern "C" fn fits(records: isize, size: isize, next: isize) -> bool {
 pub fn available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         // SAFETY: takes nothing and reads the app's own signature.
         return unsafe { ns_sync_available() };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         false
     })
 }
@@ -168,7 +167,7 @@ pub fn start(folder: &Folder, config: &Config) -> Result<()> {
     let c = |s: &str| CString::new(s).map_err(|_| AppError::Storage);
     let (path, data, blobs) =
         (c(&folder.root().to_string_lossy())?, c(&config.data_zone)?, c(&config.blob_zone)?);
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         // SAFETY: the strings outlive the call, and Swift copies them. The callbacks are plain functions.
         let started = unsafe {
@@ -186,7 +185,7 @@ pub fn start(folder: &Folder, config: &Config) -> Result<()> {
         };
         if started { Ok(()) } else { Err(AppError::Storage) }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (path, data, blobs, on_fetched as Fetched, on_sent as Sent, on_conflict as Conflict);
         let _ = (on_event as Event, fits as Fits, on_blob as Blob);
@@ -196,7 +195,7 @@ pub fn start(folder: &Folder, config: &Config) -> Result<()> {
 
 /// Stops the engine. Nothing is sent or fetched until `start`.
 pub fn stop() {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if available() {
         // SAFETY: takes nothing.
         unsafe { ns_sync_stop() };
@@ -205,7 +204,7 @@ pub fn stop() {
 
 /// Sends what is queued, then asks CloudKit for changes.
 pub fn now() {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if available() {
         // SAFETY: takes nothing.
         unsafe { ns_sync_now() };
@@ -214,7 +213,7 @@ pub fn now() {
 
 /// Tells the engine that the outbox has new records.
 pub fn queue() {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if available() {
         // SAFETY: takes nothing.
         unsafe { ns_sync_queue() };
@@ -223,7 +222,7 @@ pub fn queue() {
 
 /// Tells Swift that document file pieces wait to go up, come down or be deleted.
 pub fn blobs() {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     if available() {
         // SAFETY: takes nothing.
         unsafe { ns_sync_blobs() };
@@ -231,33 +230,33 @@ pub fn blobs() {
 }
 
 /// The name the system gives this device, such as "Studio". `None` in a build without iCloud.
-// The early return is the macOS branch; other platforms fall through to the end.
+// The early return is the Apple branch; other platforms fall through to the end.
 #[allow(clippy::needless_return)]
 pub fn device_name() -> Option<String> {
     if !available() {
         return None;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         let mut out: Vec<u8> = vec![];
         // SAFETY: `take_bytes` copies into `out`, which outlives the call.
         let found = unsafe { ns_device_name(&mut out as *mut Vec<u8> as *mut c_void, take_bytes) };
         return found.then(|| String::from_utf8(out).ok()).flatten();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     None
 }
 
 #[cfg_attr(test, allow(dead_code))]
 /// The device nonce kept in this device's Keychain for a vault. `None` when the Keychain can't be used,
 /// `Some(None)` when there is no item.
-// The early return is the macOS branch; other platforms fall through to the end.
+// The early return is the Apple branch; other platforms fall through to the end.
 #[allow(clippy::needless_return)]
 pub fn nonce_get(account: &str) -> Option<Option<String>> {
     if !available() {
         return None;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         let account = CString::new(account).ok()?;
         let mut out: Vec<u8> = vec![];
@@ -270,7 +269,7 @@ pub fn nonce_get(account: &str) -> Option<Option<String>> {
             _ => None,
         };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = account;
         None
@@ -279,23 +278,63 @@ pub fn nonce_get(account: &str) -> Option<Option<String>> {
 
 #[cfg_attr(test, allow(dead_code))]
 /// Keeps the device nonce in this device's Keychain, as an item that never leaves it.
-// The early return is the macOS branch; other platforms fall through to the end.
+// The early return is the Apple branch; other platforms fall through to the end.
 #[allow(clippy::needless_return)]
 pub fn nonce_set(account: &str, value: &str) -> bool {
     if !available() {
         return false;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         let (Ok(account), Ok(value)) = (CString::new(account), CString::new(value)) else { return false };
         // SAFETY: both strings outlive the call, and Swift copies them.
         return unsafe { ns_nonce_set(account.as_ptr(), value.as_ptr()) };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (account, value);
         false
     }
+}
+
+// SAFETY: matches swift/ios/PairingScan.swift. Swift calls `done` once, with a C string valid for that call.
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn ns_pairing_scan(done: extern "C" fn(i32, *const c_char));
+}
+
+/// The scan that waits for the camera. Only one runs at a time; a new one ends the old one's wait.
+#[cfg(target_os = "ios")]
+static SCAN: std::sync::Mutex<Option<std::sync::mpsc::Sender<super::commands::Scanned>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+extern "C" fn scan_done(status: i32, found: *const c_char) {
+    use super::commands::Scanned;
+    let answer = match (status, text(found)) {
+        (0, Some(found)) => Scanned::Found { text: found.to_owned() },
+        (2, _) => Scanned::NoCamera,
+        (3, _) => Scanned::Denied,
+        _ => Scanned::Cancelled,
+    };
+    if let Some(sender) = SCAN.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = sender.send(answer);
+    }
+}
+
+/// Shows the camera until it reads a pairing code or the user cancels, and waits for that. Call it off the
+/// main thread. Only iOS has the scanner.
+pub fn scan_pairing_code() -> super::commands::Scanned {
+    #[cfg(target_os = "ios")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *SCAN.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+        // SAFETY: see the declaration. `scan_done` is a plain function.
+        unsafe { ns_pairing_scan(scan_done) };
+        receiver.recv().unwrap_or(super::commands::Scanned::Cancelled)
+    }
+    #[cfg(not(target_os = "ios"))]
+    super::commands::Scanned::NoCamera
 }
 
 /// The pairing rendezvous in the user's private iCloud database. Each call waits for CloudKit, for 30
@@ -315,7 +354,7 @@ impl Cloud {
     /// Deletes rendezvous records older than a pairing code's lifetime, left by a pairing that didn't end.
     /// Doesn't wait.
     pub fn sweep(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         // SAFETY: the string outlives the call, and Swift copies it.
         unsafe {
             ns_pair_sweep(self.zone.as_ptr(), (super::pairing::LIFETIME_MS / 1000) as i64)
@@ -340,11 +379,11 @@ fn answer(code: i32) -> Result<i32> {
 impl super::pairing::Rendezvous for Cloud {
     fn put(&self, name: &str, bytes: &[u8]) -> Result<bool> {
         let name = CString::new(name).map_err(|_| AppError::Storage)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         // SAFETY: the strings and bytes outlive the call, and Swift copies them.
         let code =
             unsafe { ns_pair_put(self.zone.as_ptr(), name.as_ptr(), bytes.as_ptr(), bytes.len() as isize) };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let code = {
             let _ = (name, bytes);
             -1
@@ -355,7 +394,7 @@ impl super::pairing::Rendezvous for Cloud {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let name = CString::new(name).map_err(|_| AppError::Storage)?;
         let mut out: Vec<u8> = vec![];
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         // SAFETY: the strings outlive the call, and `take_bytes` copies into `out`, which does too.
         let code = unsafe {
             ns_pair_get(
@@ -365,7 +404,7 @@ impl super::pairing::Rendezvous for Cloud {
                 take_bytes,
             )
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let code = {
             let _ = name;
             -1
@@ -375,10 +414,10 @@ impl super::pairing::Rendezvous for Cloud {
 
     fn delete(&self, name: &str) -> Result<()> {
         let name = CString::new(name).map_err(|_| AppError::Storage)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         // SAFETY: the strings outlive the call, and Swift copies them.
         let code = unsafe { ns_pair_delete(self.zone.as_ptr(), name.as_ptr()) };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let code = {
             let _ = name;
             -1

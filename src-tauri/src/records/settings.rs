@@ -19,10 +19,16 @@ use crate::{
 const SWITCHES: &[&str] = &["show_nura", "celebrations", "motion", "cards"];
 const THEMES: &[&str] = &["system", "dusk", "daylight"];
 const DEFAULT_IDLE: u64 = 5;
+/// How long the vault stays open after the app goes to the background on iOS (owner decision 6), in seconds.
+/// It stays on this device. iOS suspends the app after about 30 seconds, and the vault locks then anyway.
+const GRACES: &[u64] = &[0, 30, 60];
+const DEFAULT_GRACE: u64 = 60;
 const CONFIRM_DAYS: u64 = 30;
 
 /// The idle limit of the open vault. The lock timer reads it every second.
 static IDLE_MINUTES: AtomicU64 = AtomicU64::new(DEFAULT_IDLE);
+/// The grace period of the open vault. The lifecycle reads it when the app goes to the background.
+static LOCK_GRACE: AtomicU64 = AtomicU64::new(DEFAULT_GRACE);
 
 pub fn get(db: &Connection, name: &str) -> Result<Option<String>> {
     Ok(db.query_row("SELECT value FROM setting WHERE name = ?1", [name], |r| r.get(0)).optional()?)
@@ -45,6 +51,15 @@ pub fn idle_limit() -> Duration {
     Duration::from_secs(IDLE_MINUTES.load(Ordering::Relaxed) * 60)
 }
 
+pub fn lock_grace() -> Duration {
+    Duration::from_secs(LOCK_GRACE.load(Ordering::Relaxed))
+}
+
+fn lock_grace_seconds(db: &Connection) -> Result<u64> {
+    let saved = get(db, "lock_grace")?.and_then(|v| v.parse().ok());
+    Ok(saved.filter(|n| GRACES.contains(n)).unwrap_or(DEFAULT_GRACE))
+}
+
 fn idle_minutes(db: &Connection) -> Result<u64> {
     let saved = get(db, "idle_minutes")?.and_then(|v| v.parse().ok());
     Ok(saved.filter(|n| (1..=30).contains(n)).unwrap_or(DEFAULT_IDLE))
@@ -53,6 +68,7 @@ fn idle_minutes(db: &Connection) -> Result<u64> {
 /// Runs when the vault opens.
 pub fn load(db: &Connection) -> Result<()> {
     IDLE_MINUTES.store(idle_minutes(db)?, Ordering::Relaxed);
+    LOCK_GRACE.store(lock_grace_seconds(db)?, Ordering::Relaxed);
     Ok(())
 }
 
@@ -69,6 +85,7 @@ pub struct Prefs {
     cards: bool,
     theme: String,
     idle_minutes: u64,
+    lock_grace: u64,
     passphrase_confirmed: Option<u64>,
     passphrase_due: bool,
 }
@@ -84,6 +101,7 @@ pub fn prefs(db: &Connection, now: u64) -> Result<Prefs> {
         cards: on("cards")?,
         theme: theme.unwrap_or_else(|| "system".into()),
         idle_minutes: idle_minutes(db)?,
+        lock_grace: lock_grace_seconds(db)?,
         passphrase_confirmed: confirmed,
         // A time in the future means the clock moved, so it proves nothing.
         passphrase_due: confirmed.is_none_or(|at| at > now || now - at >= CONFIRM_DAYS * 86_400),
@@ -91,7 +109,7 @@ pub fn prefs(db: &Connection, now: u64) -> Result<Prefs> {
 }
 
 pub fn save(db: &mut Connection, patch: &Row) -> Result<()> {
-    only(patch, &["show_nura", "celebrations", "motion", "cards", "theme", "idle_minutes"])?;
+    only(patch, &["show_nura", "celebrations", "motion", "cards", "theme", "idle_minutes", "lock_grace"])?;
     let tx = db.transaction()?;
     for name in SWITCHES {
         match patch.get(*name) {
@@ -111,6 +129,11 @@ pub fn save(db: &mut Connection, patch: &Row) -> Result<()> {
             set(&tx, "idle_minutes", &minutes.to_string())?;
         }
         Some(_) => return invalid("idle_minutes", Reason::NotAllowed),
+    }
+    match patch.get("lock_grace").map(Value::as_u64) {
+        None => {}
+        Some(Some(seconds)) if GRACES.contains(&seconds) => set(&tx, "lock_grace", &seconds.to_string())?,
+        Some(_) => return invalid("lock_grace", Reason::NotAllowed),
     }
     tx.commit()?;
     load(db)
@@ -176,6 +199,21 @@ mod tests {
             save(&mut db, &row! { "idle_minutes" => minutes }).unwrap();
             assert_eq!(idle_minutes(&db).unwrap(), minutes);
         }
+    }
+
+    #[test]
+    fn the_lock_grace_period_takes_only_its_choices_and_stays_on_this_device() {
+        let mut db = memory();
+        assert_eq!(prefs(&db, 100).unwrap().lock_grace, 60, "owner decision 6: one minute");
+        for bad in [row! { "lock_grace" => 45 }, row! { "lock_grace" => -1 }, row! { "lock_grace" => "60" }] {
+            assert!(save(&mut db, &bad).is_err(), "{bad:?}");
+        }
+        for seconds in [0, 30, 60] {
+            save(&mut db, &row! { "lock_grace" => seconds }).unwrap();
+            assert_eq!(lock_grace_seconds(&db).unwrap(), seconds);
+            assert_eq!(prefs(&db, 100).unwrap().lock_grace, seconds);
+        }
+        assert!(!crate::sync::classes::table("setting").unwrap().syncs_key("lock_grace"));
     }
 
     #[test]

@@ -97,6 +97,8 @@ impl Folder {
         for part in super::blobs::Part::ALL {
             builder.create(self.blobs().join(part.dir()))?;
         }
+        // On iOS, CloudKit must reach this folder while the device is locked. New files take its class.
+        crate::vault::protect::sync_folder(&self.root);
         Ok(())
     }
 

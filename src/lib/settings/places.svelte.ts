@@ -2,7 +2,7 @@ import { here, ios } from "$lib/app/device";
 
 /** Every settings page: its name, address and what it is for. */
 export const places = [
-  ["Security", "/settings/security", "Touch ID, passphrase and idle lock"],
+  ["Security", "/settings/security", ios ? "Unlock, passphrase and lock" : "Touch ID, passphrase and idle lock"],
   ["Sync", "/settings/sync", "iCloud sync between your devices"],
   ["Backup", "/settings/backup", ios ? "Restore from a backup file" : "Make, schedule and restore backups"],
   ["Appearance", "/settings/appearance", "Look, Nura and motion"],

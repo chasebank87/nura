@@ -5,7 +5,7 @@
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
   import { ago, backups, say, type BackupStatus } from "./api";
-  import { vault } from "$lib/vault/api";
+  import { enrolledChanged, vault } from "$lib/vault/api";
   import Passphrase from "./Passphrase.svelte";
   import { prefs } from "./prefs.svelte";
   import { settings } from "./api";
@@ -54,12 +54,12 @@
   </section>
 {/if}
 {#if action && locks.data?.touch_stale && locks.data.touch_available}
-  <section class="note flex flex-wrap items-center gap-4" aria-label="Touch ID">
+  <section class="note flex flex-wrap items-center gap-4" aria-label={locks.data.biometry}>
     <div class="min-w-52 flex-1">
-      <b>Touch ID must be set up again.</b>
-      <p>Your fingerprints changed, or this vault came from a backup. Until then only your passphrase opens it.</p>
+      <b>{locks.data.biometry} must be set up again.</b>
+      <p>{enrolledChanged(locks.data.biometry).replace(/^y/, "Y")}, or this vault came from a backup. Until then only your passphrase opens it.</p>
     </div>
-    <Button href="/settings/security">Set up Touch ID</Button>
+    <Button href="/settings/security">Set up {locks.data.biometry}</Button>
   </section>
 {/if}
 {#if prefs.loaded && prefs.passphrase_due}

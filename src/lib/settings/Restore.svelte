@@ -4,6 +4,7 @@
   import { here } from "$lib/app/device";
   import { instant } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
+  import { bio } from "$lib/vault/api";
   import { backups, bytes, say, type Chosen } from "./api";
   import Passphrase from "./Passphrase.svelte";
   import Working from "./Working.svelte";
@@ -52,7 +53,7 @@
     <p class="text-muted-foreground text-sm">
       The whole backup is checked before anything changes.
       {#if hasVault}The vault on {here} is kept for 30 days.{/if}
-      Nura locks when it finishes. Unlock it with this passphrase, then turn on Touch ID again.
+      Nura locks when it finishes. Unlock it with this passphrase, then turn on {bio.name} again.
     </p>
   {:else}
     <p>Choose a file that ends in .nurabackup.</p>

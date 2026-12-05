@@ -8,6 +8,7 @@ class Store {
   cards = $state(true);
   theme = $state<Prefs["theme"]>("system");
   idle_minutes = $state(5);
+  lock_grace = $state(60);
   passphrase_confirmed = $state<number | null>(null);
   passphrase_due = $state(false);
   loaded = $state(false);

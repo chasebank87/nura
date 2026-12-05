@@ -4,10 +4,10 @@
   import { Button } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
   import Passphrase from "$lib/settings/Passphrase.svelte";
-  import { sayPairing, sync, type Join } from "$lib/settings/api";
+  import { sayPairing, sayScan, sync, type Join } from "$lib/settings/api";
 
-  // Joins this device to a vault on another device with a pairing code. The camera comes with iOS, so for
-  // now the code arrives as pasted text or a text file.
+  // Joins this device to a vault on another device with a pairing code: scanned with the camera on iOS, or
+  // pasted, or read from a text file.
   let { done, cancel }: { done: () => void; cancel: () => void } = $props();
 
   let step = $state<"enter" | "code" | "passphrase">("enter");
@@ -36,8 +36,31 @@
     if (!text) problem = "That file doesn't hold a pairing code.";
   }
 
-  async function start(event: SubmitEvent) {
+  async function scan() {
+    busy = true;
+    problem = "";
+    try {
+      const scanned = await sync.scan();
+      busy = false;
+      if (scanned.kind === "found") {
+        text = scanned.text;
+        await begin();
+      } else {
+        problem = sayScan(scanned);
+      }
+    } catch (raw) {
+      problem = sayPairing(raw);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function start(event: SubmitEvent) {
     event.preventDefault();
+    void begin();
+  }
+
+  async function begin() {
     busy = true;
     problem = "";
     try {
@@ -93,7 +116,8 @@
   {#if step === "enter"}
     <form class="grid gap-3" onsubmit={start}>
       <p>On a device that has your vault, open Settings, then Sync, then <b>Add a device</b>. Both devices need the same iCloud account.</p>
-      <Label for="pairing">{ios ? "Pairing code" : "Paste the pairing code"}</Label>
+      {#if ios}<div><Button type="button" disabled={busy} onclick={scan}>Scan the code</Button></div>{/if}
+      <Label for="pairing">{ios ? "Or paste the pairing code" : "Paste the pairing code"}</Label>
       <textarea id="pairing" class="code-text" rows="3" bind:value={text} autocomplete="off" spellcheck="false" required></textarea>
       <Label for="pairing-file" class="text-muted-foreground text-sm">Or open a text file that holds it</Label>
       <input id="pairing-file" type="file" accept=".txt,text/plain" onchange={read} />

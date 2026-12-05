@@ -68,8 +68,21 @@ targets:
         # Apple wants numbers here: tauri.conf.json's version without its pre-release part.
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "5"
+        # CloudKit pushes start a fetch (ticket 02). Background modes must live here: `tauri ios init`
+        # regenerates Info.plist from this file.
+        UIBackgroundModes: [remote-notification]
+        NSFaceIDUsageDescription: Nura uses Face ID to unlock your vault on this device.
+        NSCameraUsageDescription: Nura uses the camera to scan printouts and pairing codes. Pictures stay encrypted on this device.
+        # Sync.swift touches CloudKit only when this is true. It belongs with the entitlements below.
+        NuraCloudKit: true
+    # `tauri ios init` reruns xcodegen, which rewrites the entitlements file from these properties.
+    # Edits made only in the .entitlements file are lost (ticket 02).
     entitlements:
       path: nura_iOS/nura_iOS.entitlements
+      properties:
+        aps-environment: development
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.chasebank87.nura]
+        com.apple.developer.icloud-services: [CloudKit]
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full

@@ -767,8 +767,9 @@ public func nsSyncAvailable() -> Bool {
     let cloudKit = (services as? [String])?.contains("CloudKit") ?? false
     return cloudKit && ((containers as? [String])?.contains(containerID) ?? false)
     #else
-    // The iOS build gets its entitlements and this check in ticket 13.
-    return false
+    // iOS has no public way to read the app's own entitlements. gen/apple/project.yml sets `NuraCloudKit`
+    // in Info.plist next to the CloudKit entitlements, so the two come and go together.
+    return Bundle.main.object(forInfoDictionaryKey: "NuraCloudKit") as? Bool ?? false
     #endif
 }
 
@@ -1053,7 +1054,9 @@ public func nsNonceSet(_ account: UnsafePointer<CChar>, _ value: UnsafePointer<C
 @_cdecl("ns_device_name")
 public func nsDeviceName(_ context: UnsafeMutableRawPointer?, _ out: SyncBytes) -> Bool {
     #if os(iOS)
-    let name = Thread.isMainThread ? UIDevice.current.name : DispatchQueue.main.sync { UIDevice.current.name }
+    // Read on the main thread at launch (swift/ios/Session.swift). Waiting for the main thread here could
+    // deadlock: callers hold the vault, and the main thread may be waiting for it to lock.
+    guard let name = cachedDeviceName() else { return false }
     #else
     guard let name = Host.current().localizedName else { return false }
     #endif

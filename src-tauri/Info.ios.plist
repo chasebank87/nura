@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- iOS wording for keys that Info.plist words for the Mac. Tauri merges this file over Info.plist on iOS. -->
+<plist version="1.0">
+<dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Nura uses the camera to scan printouts and pairing codes. Pictures stay encrypted on this device.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Nura uses Face ID to unlock your vault on this device.</string>
+</dict>
+</plist>
