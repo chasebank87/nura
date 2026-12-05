@@ -20,7 +20,7 @@ use crate::{
     vault::{crypto::Key as VaultKey, db},
 };
 
-fn pair(cloud: &FakeCloud) -> (Replica, Replica) {
+pub(super) fn pair(cloud: &FakeCloud) -> (Replica, Replica) {
     let identity = shared_keys();
     let mut a = Replica::new("Mac", cloud, &identity);
     let mut b = Replica::new("iPhone", cloud, &identity);
@@ -29,26 +29,26 @@ fn pair(cloud: &FakeCloud) -> (Replica, Replica) {
     (a, b)
 }
 
-fn add(db: &mut Connection, table: &str, row: records::Row) -> String {
+pub(super) fn add(db: &mut Connection, table: &str, row: records::Row) -> String {
     let batch = Batch::begin(db, "Add").unwrap();
     let id = batch.create(table, row).unwrap();
     batch.commit(None).unwrap();
     id
 }
 
-fn edit(db: &mut Connection, table: &str, id: &str, patch: records::Row) -> String {
+pub(super) fn edit(db: &mut Connection, table: &str, id: &str, patch: records::Row) -> String {
     let batch = Batch::begin(db, "Edit customer").unwrap();
     assert!(batch.update(table, id, &patch, None).unwrap());
     batch.commit(None).unwrap().batch
 }
 
-fn value(db: &Connection, table: &str, id: &str, column: &str) -> serde_json::Value {
+pub(super) fn value(db: &Connection, table: &str, id: &str, column: &str) -> serde_json::Value {
     records::image(db, table, id).unwrap()[column].clone()
 }
 
 /// Every synced value of every synced row, and the clocks, which must match on every replica.
 /// Device-only columns (`version`) and derived ones that aren't pinned are each device's own.
-fn synced(db: &Connection) -> BTreeMap<String, (BTreeMap<String, Sql>, String)> {
+pub(super) fn synced(db: &Connection) -> BTreeMap<String, (BTreeMap<String, Sql>, String)> {
     let mut out = BTreeMap::new();
     for table in classes::SYNCED {
         let columns: Vec<&str> = table
@@ -81,7 +81,7 @@ fn synced(db: &Connection) -> BTreeMap<String, (BTreeMap<String, Sql>, String)> 
     out
 }
 
-fn assert_same(a: &Replica, b: &Replica) {
+pub(super) fn assert_same(a: &Replica, b: &Replica) {
     let (left, right) = (synced(&a.db), synced(&b.db));
     for key in left.keys().chain(right.keys()) {
         assert_eq!(left.get(key), right.get(key), "{key} differs between {} and {}", a.name, b.name);
@@ -89,7 +89,7 @@ fn assert_same(a: &Replica, b: &Replica) {
 }
 
 /// A customer added as the app adds one, with the first status in the history.
-fn customer(replica: &mut Replica) -> String {
+pub(super) fn customer(replica: &mut Replica) -> String {
     let patch = row! { "name" => "Ada Lark", "phone" => "555 0100" };
     customers::save(&mut replica.db, None, patch, None, None).unwrap().id.unwrap()
 }
@@ -162,7 +162,7 @@ fn the_higher_clock_wins_an_edit_of_the_same_field_in_any_fetch_order() {
 }
 
 /// Everything in the vault apart from this device's clock, which moves past every clock it sees.
-fn everything(db: &Connection) -> Vec<String> {
+pub(super) fn everything(db: &Connection) -> Vec<String> {
     let tables: Vec<String> = db
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT IN ('sync_meta') ORDER BY name",

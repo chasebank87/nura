@@ -182,30 +182,69 @@ impl<'a> Batch<'a> {
     }
 
     fn log(&self, table: &str, id: &str, action: &str, before: Option<Row>) -> Result<()> {
-        let after = image(&self.tx, table, id)?;
-        let fields: Vec<&String> = after
-            .iter()
-            .filter(|(k, v)| !is_system(k) && before.as_ref().is_none_or(|b| b.get(*k) != Some(v)))
-            .map(|(k, _)| k)
-            .collect();
-        let json = |row: &Row| serde_json::to_string(row).map_err(|_| AppError::Storage);
-        self.tx.execute(
-            "INSERT INTO change (batch, at, label, tbl, row_id, action, fields, before, after)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![
-                self.id,
-                self.now,
-                self.label,
-                table,
-                id,
-                action,
-                serde_json::to_string(&fields).map_err(|_| AppError::Storage)?,
-                before.as_ref().map(json).transpose()?,
-                json(&after)?,
-            ],
-        )?;
-        Ok(())
+        log(&self.tx, (&self.id, &self.label, self.now), table, id, action, before)
     }
+}
+
+/// Writes the `change` row of one record: batch id, label and time, with the images for undo.
+fn log(
+    tx: &Connection,
+    (batch, label, at): (&str, &str, i64),
+    table: &str,
+    id: &str,
+    action: &str,
+    before: Option<Row>,
+) -> Result<()> {
+    let after = image(tx, table, id)?;
+    let fields: Vec<&String> = after
+        .iter()
+        .filter(|(k, v)| !is_system(k) && before.as_ref().is_none_or(|b| b.get(*k) != Some(v)))
+        .map(|(k, _)| k)
+        .collect();
+    let json = |row: &Row| serde_json::to_string(row).map_err(|_| AppError::Storage);
+    tx.execute(
+        "INSERT INTO change (batch, at, label, tbl, row_id, action, fields, before, after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            batch,
+            at,
+            label,
+            table,
+            id,
+            action,
+            serde_json::to_string(&fields).map_err(|_| AppError::Storage)?,
+            before.as_ref().map(json).transpose()?,
+            json(&after)?,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Puts a live row into the Trash batch of another record, with `deleted_at` as that record has it.
+/// Sync does this with a child that a merge left live under a trashed owner (spec, "Trash and purge"):
+/// the child joins the owner's batch, so restoring the batch brings both back, and undo of the batch on
+/// the device that made it takes the child back too. Returns false when the row is already in Trash.
+pub fn trash_into(
+    tx: &Connection,
+    table: &str,
+    id: &str,
+    batch: &str,
+    deleted_at: i64,
+    label: &str,
+) -> Result<bool> {
+    let before = image(tx, table, id)?;
+    if !before["deleted_at"].is_null() {
+        return Ok(false);
+    }
+    let at = now() as i64;
+    let mut patch = Row::new();
+    patch.insert("deleted_at".into(), deleted_at.into());
+    patch.insert("deleted_batch".into(), batch.into());
+    patch.insert("version".into(), (before["version"].as_i64().unwrap_or(0) + 1).into());
+    patch.insert("updated_at".into(), at.into());
+    assign(tx, table, id, &patch)?;
+    log(tx, (batch, label, at), table, id, "trash", Some(before))?;
+    Ok(true)
 }
 
 /// Puts every record in a batch back as it was. Refuses if any of them changed later.
@@ -342,10 +381,19 @@ pub fn restore(db: &mut Connection, batch: &str) -> Result<(Receipt, Vec<trash::
     Ok((restored.commit(None)?, taken))
 }
 
-/// Removes trashed rows for good and returns the encrypted files that nothing uses any more.
-/// Call `Store::finish_purges` next to remove those files. An unlock does it too.
+/// Removes trashed rows for good and returns the encrypted files that nothing uses any more, as the expiry
+/// purge does. Call `Store::finish_purges` next to remove those files. An unlock does it too.
+#[cfg(test)]
 pub fn purge(db: &mut Connection, batch: &str) -> Result<Vec<String>> {
+    purge_as(db, batch, false)
+}
+
+/// Removes trashed rows for good, saying whether the passphrase purge asked for it. With sync on, each removed row leaves a
+/// tombstone that says so, because a passphrase purge wins over a restore on another device and an
+/// expiry purge doesn't (spec, "Trash and purge").
+pub fn purge_as(db: &mut Connection, batch: &str, passphrase: bool) -> Result<Vec<String>> {
     let tx = db.transaction()?;
+    let syncing = crate::sync::enabled(&tx)?;
     let files = {
         let mut query = tx.prepare(
             "SELECT v.file FROM document_version v JOIN document d ON d.id = v.document_id
@@ -371,6 +419,9 @@ pub fn purge(db: &mut Connection, batch: &str) -> Result<Vec<String>> {
             trash::forget_row(&tx, table, &id, batch)?;
             tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [&id])
                 .map_err(|_| AppError::InUse { count: 1 })?;
+            if syncing {
+                crate::sync::note_tombstone(&tx, table, &id, passphrase)?;
+            }
         }
     }
     tx.execute(
@@ -457,7 +508,7 @@ pub fn ids(db: &Connection, table: &str, column: &str, value: &str) -> Result<Ve
     Ok(db.prepare(&sql)?.query_map([value], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
-fn ids_any(db: &Connection, table: &str, column: &str, value: &str) -> Result<Vec<String>> {
+pub(crate) fn ids_any(db: &Connection, table: &str, column: &str, value: &str) -> Result<Vec<String>> {
     let sql = format!("SELECT id FROM {} WHERE {} = ?1", known(table)?, plain(column)?);
     Ok(db.prepare(&sql)?.query_map([value], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }

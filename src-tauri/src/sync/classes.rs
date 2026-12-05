@@ -306,6 +306,8 @@ pub const DEVICE_ONLY: &[&str] = &[
     "sync_meta",
     "sync_parked",
     "sync_skew",
+    "sync_tombstone",
+    "sync_notice",
 ];
 
 /// The clock that a column's changes go under. The two trash columns form one register.

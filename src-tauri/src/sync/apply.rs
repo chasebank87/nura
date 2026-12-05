@@ -19,10 +19,11 @@ use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, types::Value as Sql};
 
 use super::{
-    Remote, apply_remote,
+    Remote, Stone, apply_remote,
     classes::{self, Class, Key, PURGED, Table, register},
     hlc::{self, Hlc},
-    record::Record,
+    record::{Record, Tombstone},
+    repair,
 };
 use crate::{
     error::{AppError, Result},
@@ -50,8 +51,8 @@ pub struct Applied {
     pub parked: usize,
     /// Records applied with a clock 1 to 24 hours ahead.
     pub skewed: usize,
-    /// Tombstones of record tables, which ticket 06 applies.
-    pub deferred: usize,
+    /// Tombstones that removed a row here.
+    pub purged: usize,
     /// Records of a table or row this build doesn't sync.
     pub ignored: usize,
 }
@@ -83,10 +84,6 @@ pub fn apply_at(
                 if let Some(id) = parked_id {
                     unpark(db, id)?;
                 }
-                continue;
-            }
-            Kind::Defer => {
-                out.deferred += 1;
                 continue;
             }
             Kind::Apply => {}
@@ -185,7 +182,6 @@ fn clamp(ms: u64) -> i64 {
 
 enum Kind {
     Apply,
-    Defer,
     Ignore,
 }
 
@@ -193,9 +189,6 @@ fn kind(record: &Record) -> Kind {
     let Some(spec) = classes::table(&record.table) else { return Kind::Ignore };
     if !spec.syncs_key(&record.id) || key_values(spec, &record.id).is_none() {
         return Kind::Ignore;
-    }
-    if record.tombstone.is_some() && records::TABLES.contains(&spec.name) {
-        return Kind::Defer;
     }
     Kind::Apply
 }
@@ -205,8 +198,12 @@ pub fn newest(record: &Record) -> Option<Hlc> {
     record.clocks.values().copied().chain(record.tombstone.as_ref().map(|t| t.purged)).max()
 }
 
+/// Parent tables first. Purges of record rows come after every live row of the batch, children first, so
+/// a purge finds the rows that arrived with it and a parent's purge rarely has children left to remove.
 fn order(record: &Record) -> (usize, &str) {
-    (classes::SYNCED.iter().position(|t| t.name == record.table).unwrap_or(usize::MAX), &record.id)
+    let at = classes::SYNCED.iter().position(|t| t.name == record.table).unwrap_or(usize::MAX / 4);
+    let purge = record.tombstone.is_some() && records::TABLES.contains(&record.table.as_str());
+    (if purge { usize::MAX / 2 - at } else { at }, &record.id)
 }
 
 fn key_values<'a>(spec: &Table, id: &'a str) -> Option<Vec<&'a str>> {
@@ -230,6 +227,7 @@ fn apply_group(
         Ok(done) => {
             out.changed += done.changed;
             out.unchanged += done.unchanged;
+            out.purged += done.purged;
             touched.extend(done.customers);
             Ok(())
         }
@@ -263,6 +261,7 @@ fn apply_group(
 struct Group {
     changed: usize,
     unchanged: usize,
+    purged: usize,
     customers: BTreeSet<String>,
 }
 
@@ -277,6 +276,7 @@ fn write_group(
     // A child may come before its parent inside one batch. The keys are checked at commit.
     applying.tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut done = Group::default();
+    let mut touched = vec![];
     for (parked_id, record) in records {
         let change = merge(&applying.tx, record, applying.now())?;
         if let Some(id) = parked_id {
@@ -286,15 +286,27 @@ fn write_group(
             done.unchanged += 1;
             continue;
         };
+        if change.action == PURGE {
+            done.purged += 1;
+            continue;
+        }
         done.changed += 1;
         done.customers.extend(change.customers.iter().cloned());
         if records::TABLES.contains(&record.table.as_str()) {
             receipt(&applying, record, &change, devices)?;
+            if change.action == "trash" && record.label.as_deref() == Some(repair::WITH_OWNER) {
+                repair::received_with_owner(&applying.tx, &record.table, &record.id)?;
+            }
+            touched.push((record.table.clone(), record.id.clone()));
         }
     }
+    repair::adopt(&applying.tx, &touched)?;
     applying.commit(None)?;
     Ok(done)
 }
+
+/// The action of a record that removed a row for good. It has no receipt: a purge leaves no history.
+const PURGE: &str = "purge";
 
 /// What applying one record changed.
 struct Change {
@@ -371,13 +383,26 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
     let newest_local = local.iter().filter(|(n, _)| *n != PURGED).map(|(_, at)| *at).max();
     let newest_remote = record.clocks.iter().filter(|(n, _)| *n != PURGED).map(|(_, at)| *at).max();
 
-    // Only rows without history get here: settings, pins, saved views and protected values. These are often
+    if let Some(stone) = &record.tombstone
+        && records::TABLES.contains(&spec.name)
+    {
+        return purge(tx, spec, record, stone, row.is_some(), &local, &remote);
+    }
+    // Rows without history get here: settings, pins, saved views and protected values. These are often
     // removed and made again, so whether one exists is last-writer-wins too (ticket 03's review).
     if let Some(stone) = &record.tombstone {
         let gone = row.is_some() && newest_local.is_none_or(|at| at < stone.purged);
         let sql = format!("DELETE FROM main.{} WHERE {}", spec.name, where_key(spec));
         apply_remote(tx, &remote, || {
             if gone {
+                // A document's file goes with its version, as in a local purge.
+                if spec.name == "document_version" {
+                    let file: String =
+                        tx.query_row("SELECT file FROM document_version WHERE id = ?1", [&record.id], |r| {
+                            r.get(0)
+                        })?;
+                    crate::vault::store::note_purge(tx, &file)?;
+                }
                 tx.execute(&sql, rusqlite::params_from_iter(&keys))?;
             }
             Ok(())
@@ -387,12 +412,23 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
 
     let wins = |name: &str| record.clocks.get(name).is_some_and(|at| local.get(name).is_none_or(|l| at > l));
     let Some(row) = row else {
-        if let Some(purged) = local.get(PURGED) {
-            // A record table's purge and a later restore are ticket 06's. Other rows come back when made later.
-            if records::TABLES.contains(&spec.name) || newest_remote.is_none_or(|at| at <= *purged) {
+        if records::TABLES.contains(&spec.name) {
+            // A record row purged here comes back only when another device restored it after the trash
+            // the purge saw, and the purge wasn't the passphrase purge. Otherwise the tombstone goes out
+            // again, over the row that came back.
+            if let Some(mine) = super::tombstone(tx, spec.name, &record.id)?
+                && !restored(&mine, record.clocks.get("trash"))
+            {
                 apply_remote(tx, &remote, || Ok(()))?;
+                super::set_dirty(tx, spec.name, &record.id, true)?;
                 return Ok(None);
             }
+        } else if let Some(purged) = local.get(PURGED)
+            && newest_remote.is_none_or(|at| at <= *purged)
+        {
+            // Other rows come back when made later.
+            apply_remote(tx, &remote, || Ok(()))?;
+            return Ok(None);
         }
         return insert(tx, spec, record, &keys, &remote, now).map(Some);
     };
@@ -458,6 +494,52 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
         fields: sets.iter().map(|(c, _)| *c).filter(|c| !is_system(c)).collect(),
         customers,
     }))
+}
+
+/// Whether a restore after the purge beats it: only an expiry purge loses, and only to a trash register
+/// newer than the one the purge saw.
+fn restored(stone: &Stone, trash: Option<&Hlc>) -> bool {
+    !stone.passphrase && trash.is_some_and(|at| stone.base_trash.is_none_or(|base| *at > base))
+}
+
+/// Applies the tombstone of a record row (spec, "Trash and purge").
+///
+/// A row this device never had: nothing happens and nothing is kept. A row purged here too: the stronger
+/// tombstone is kept. A row this device has: the local purge path runs, unless this device restored the
+/// row after the trash the expiry purge saw. Then the restore wins and the whole row goes out again.
+fn purge(
+    tx: &Connection,
+    spec: &Table,
+    record: &Record,
+    stone: &Tombstone,
+    exists: bool,
+    local: &BTreeMap<String, Hlc>,
+    remote: &Remote,
+) -> Result<Option<Change>> {
+    let theirs = Stone { purged: stone.purged, base_trash: stone.base_trash, passphrase: stone.passphrase };
+    // Older copies of the row waiting here are out of date now.
+    tx.execute("DELETE FROM sync_parked WHERE tbl = ?1 AND row_id = ?2", [spec.name, record.id.as_str()])?;
+    if !exists {
+        if super::tombstone(tx, spec.name, &record.id)?.is_some() {
+            apply_remote(tx, remote, || Ok(()))?;
+            super::keep_tombstone(tx, spec.name, &record.id, &theirs)?;
+        }
+        return Ok(None);
+    }
+    if restored(&theirs, local.get("trash")) {
+        // The purge clock is kept beside this device's own, and the row is sent again over the tombstone.
+        apply_remote(tx, remote, || Ok(()))?;
+        super::set_dirty(tx, spec.name, &record.id, true)?;
+        return Ok(None);
+    }
+    apply_remote(tx, remote, || {
+        records::trash::purge_row(tx, spec.name, &record.id, stone.passphrase)?;
+        Ok(())
+    })?;
+    super::keep_tombstone(tx, spec.name, &record.id, &theirs)?;
+    // This device now holds what the cloud holds, even if it had an edit waiting to go.
+    super::set_dirty(tx, spec.name, &record.id, false)?;
+    Ok(Some(Change { action: PURGE, fields: vec![], customers: vec![] }))
 }
 
 /// Makes a row this device doesn't have, from every value the record carries.

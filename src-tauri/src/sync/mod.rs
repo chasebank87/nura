@@ -15,6 +15,7 @@ pub mod commands;
 pub mod hlc;
 pub mod keys;
 pub mod record;
+pub mod repair;
 pub mod triggers;
 
 #[cfg(test)]
@@ -27,6 +28,8 @@ mod format_tests;
 mod merge_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trash_tests;
 
 use std::sync::{Arc, Mutex};
 
@@ -72,6 +75,26 @@ CREATE TABLE IF NOT EXISTS sync_skew (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     ahead_ms INTEGER NOT NULL,
     at INTEGER NOT NULL
+) STRICT;";
+
+/// `sync_tombstone` keeps, for each purged record row, the purge clock, the trash clock the purge saw and
+/// whether the passphrase purge did it. Nura never deletes these (spec, "Trash and purge"). `sync_notice`
+/// holds what sync did on its own that the user should hear about, by table and row id only. Both only
+/// add to the schema, and running this twice changes nothing.
+pub const TRASH: &str = "
+CREATE TABLE IF NOT EXISTS sync_tombstone (
+    tbl TEXT NOT NULL, row_id TEXT NOT NULL,
+    purged TEXT NOT NULL, base_trash TEXT,
+    passphrase INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tbl, row_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_notice (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    tbl TEXT NOT NULL, row_id TEXT NOT NULL,
+    other TEXT,
+    at INTEGER NOT NULL,
+    UNIQUE (kind, tbl, row_id)
 ) STRICT;";
 
 /// Sets up a migrated connection: the clock functions, the batch context, and the triggers when sync is on.
@@ -294,4 +317,99 @@ pub fn stamps(db: &Connection, table: &str, row_id: &str) -> Result<Option<Stamp
             })
         })
         .transpose()
+}
+
+/// What a purge left of a record row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stone {
+    pub purged: Hlc,
+    pub base_trash: Option<Hlc>,
+    pub passphrase: bool,
+}
+
+/// Keeps the tombstone of a record row that this device just removed, from the clocks its delete stamped.
+/// Does nothing when the delete stamped nothing, which is the case while sync is off.
+pub fn note_tombstone(tx: &Connection, table: &str, row_id: &str, passphrase: bool) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_tombstone (tbl, row_id, purged, base_trash, passphrase)
+         SELECT tbl, row_id, json_extract(clocks, '$._purged'), json_extract(clocks, '$.trash'), ?3
+         FROM sync_row WHERE tbl = ?1 AND row_id = ?2 AND json_extract(clocks, '$._purged') IS NOT NULL
+         ON CONFLICT (tbl, row_id) DO UPDATE SET purged = excluded.purged, base_trash = excluded.base_trash,
+             passphrase = max(passphrase, excluded.passphrase)",
+        rusqlite::params![table, row_id, passphrase],
+    )?;
+    Ok(())
+}
+
+/// Keeps a tombstone that came from another device. A passphrase purge stays one, and the later purge
+/// gives the clocks.
+pub fn keep_tombstone(tx: &Connection, table: &str, row_id: &str, stone: &Stone) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_tombstone (tbl, row_id, purged, base_trash, passphrase) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (tbl, row_id) DO UPDATE SET
+             base_trash = CASE WHEN excluded.purged > purged THEN excluded.base_trash ELSE base_trash END,
+             purged = max(purged, excluded.purged),
+             passphrase = max(passphrase, excluded.passphrase)",
+        rusqlite::params![
+            table,
+            row_id,
+            stone.purged.encode(),
+            stone.base_trash.map(|b| b.encode()),
+            stone.passphrase
+        ],
+    )?;
+    Ok(())
+}
+
+/// The tombstone of a record row this device purged, or `None` when the row was never purged here.
+/// A purge stamped before tombstones were kept counts as an expiry purge.
+pub fn tombstone(db: &Connection, table: &str, row_id: &str) -> Result<Option<Stone>> {
+    let kept: Option<(String, Option<String>, bool)> = db
+        .prepare_cached(
+            "SELECT purged, base_trash, passphrase FROM sync_tombstone WHERE tbl = ?1 AND row_id = ?2",
+        )?
+        .query_row([table, row_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let clock = |text: &str| Hlc::parse(text).ok_or(AppError::Damaged);
+    if let Some((purged, base, passphrase)) = kept {
+        return Ok(Some(Stone {
+            purged: clock(&purged)?,
+            base_trash: base.as_deref().map(clock).transpose()?,
+            passphrase,
+        }));
+    }
+    let Some(stamps) = stamps(db, table, row_id)? else { return Ok(None) };
+    let named = |name: &str| stamps.clocks.get(name).and_then(|v| v.as_str()).map(clock).transpose();
+    let Some(purged) = named(classes::PURGED)? else { return Ok(None) };
+    Ok(Some(Stone { purged, base_trash: named("trash")?, passphrase: false }))
+}
+
+/// Marks a row to be sent again, or as agreeing with the cloud.
+pub fn set_dirty(tx: &Connection, table: &str, row_id: &str, dirty: bool) -> Result<()> {
+    tx.prepare_cached("UPDATE sync_row SET dirty = ?3 WHERE tbl = ?1 AND row_id = ?2")?
+        .execute(rusqlite::params![table, row_id, dirty])?;
+    Ok(())
+}
+
+/// Runs `write` with another batch shown to the triggers, then shows the earlier one again.
+pub fn in_batch<T>(tx: &Connection, id: &str, label: &str, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    let (batch, was): (Option<String>, Option<String>) =
+        tx.query_row("SELECT batch, label FROM temp.sync_ctx", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    begin_remote_batch(tx, Some(id), Some(label))?;
+    let out = write();
+    let back = begin_remote_batch(tx, batch.as_deref(), was.as_deref());
+    let out = out?;
+    back?;
+    Ok(out)
+}
+
+/// Something sync did on its own that Settings shows: what, the row it did it to, and another row it
+/// names, such as the owner a child went to Trash with. Ids only, never contents.
+pub fn notice(tx: &Connection, kind: &str, table: &str, row_id: &str, other: Option<&str>) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO sync_notice (kind, tbl, row_id, other, at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (kind, tbl, row_id) DO UPDATE SET other = excluded.other, at = excluded.at",
+    )?
+    .execute(rusqlite::params![kind, table, row_id, other, crate::vault::attempts::now() as i64])?;
+    Ok(())
 }

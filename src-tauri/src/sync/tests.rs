@@ -1,6 +1,6 @@
 //! Capture rules, one write path at a time. `coverage.rs` runs every command.
 
-use std::{path::Path, process::Command, time::Instant};
+use std::{path::Path, process::Command};
 
 use rusqlite::Connection;
 
@@ -387,34 +387,47 @@ fn a_batch_committed_just_before_a_crash_stays_dirty() {
     assert!(stamps.clocks.contains_key("name"));
 }
 
-/// Best of three runs of 1,000 added customers and 1,000 edits, each its own batch.
-fn timed(db: &mut Connection) -> (u128, u128) {
-    let mut best = (u128::MAX, u128::MAX);
-    for round in 0..3 {
-        let start = Instant::now();
-        let mut ids = vec![];
-        for n in 0..1_000 {
-            let batch = Batch::begin(db, "Add").unwrap();
-            ids.push(batch.create("customer", row! { "name" => format!("Person {round} {n}") }).unwrap());
-            batch.commit(None).unwrap();
-        }
-        let created = start.elapsed().as_micros();
-        let start = Instant::now();
-        for id in &ids {
-            let batch = Batch::begin(db, "Edit").unwrap();
-            batch.update("customer", id, &row! { "phone" => "555" }, None).unwrap();
-            batch.commit(None).unwrap();
-        }
-        best = (best.0.min(created), best.1.min(start.elapsed().as_micros()));
+/// This thread's CPU time in microseconds. Tests that run beside this one don't count in it, as they do in
+/// wall-clock time.
+fn cpu_us() -> u128 {
+    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `at` is a valid, writable timespec for the length of the call.
+    let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
+    assert_eq!(done, 0, "no thread CPU clock");
+    u128::try_from(at.tv_sec).unwrap() * 1_000_000 + u128::try_from(at.tv_nsec).unwrap() / 1_000
+}
+
+/// One run of 1,000 added customers and 1,000 edits, each its own batch: the CPU microseconds each took.
+fn timed_round(db: &mut Connection, round: usize) -> (u128, u128) {
+    let start = cpu_us();
+    let mut ids = vec![];
+    for n in 0..1_000 {
+        let batch = Batch::begin(db, "Add").unwrap();
+        ids.push(batch.create("customer", row! { "name" => format!("Person {round} {n}") }).unwrap());
+        batch.commit(None).unwrap();
     }
-    best
+    let created = cpu_us() - start;
+    let start = cpu_us();
+    for id in &ids {
+        let batch = Batch::begin(db, "Edit").unwrap();
+        batch.update("customer", id, &row! { "phone" => "555" }, None).unwrap();
+        batch.commit(None).unwrap();
+    }
+    (created, cpu_us() - start)
 }
 
 /// With sync off a write does one more statement than before, on an in-memory table. The before and
-/// after numbers are in ticket 03. This keeps the cost of capture itself in bounds.
+/// after numbers are in ticket 03. This keeps the cost of capture itself in bounds. It counts CPU time, and
+/// the two vaults take turns, best of three each, so tests running beside it don't decide the result.
 #[test]
 fn capture_keeps_writes_fast() {
-    let off = timed(&mut memory());
-    let on = timed(&mut on());
+    let (mut plain, mut syncing) = (memory(), on());
+    let (mut off, mut on) = ((u128::MAX, u128::MAX), (u128::MAX, u128::MAX));
+    for round in 0..3 {
+        let (a, b) = timed_round(&mut plain, round);
+        off = (off.0.min(a), off.1.min(b));
+        let (a, b) = timed_round(&mut syncing, round);
+        on = (on.0.min(a), on.1.min(b));
+    }
     assert!(on.0 < off.0 * 3 && on.1 < off.1 * 3, "1,000 writes: off {off:?} us, on {on:?} us");
 }

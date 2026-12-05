@@ -237,6 +237,106 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
     Ok(())
 }
 
+/// Removes one row for good because another device purged it, whether or not it is in Trash here. This
+/// is the local purge path for one row: the traces `forget_row` clears, the encrypted files of a document,
+/// and the row itself. A passphrase purge always wins, so records that can't be without this one go too,
+/// each leaving its own tombstone, and records that only point at it lose the link. Returns the files to
+/// remove, which are noted for `Store::finish_purges` as a local purge notes them.
+pub fn purge_row(db: &Connection, table: &str, id: &str, passphrase: bool) -> Result<Vec<String>> {
+    let table = super::known(table)?;
+    let batch: Option<String> =
+        db.query_row(&format!("SELECT deleted_batch FROM {table} WHERE id = ?1"), [id], |r| r.get(0))?;
+    forget_row(db, table, id, batch.as_deref().unwrap_or_default())?;
+    let mut files = vec![];
+    for (child, column, parent, needed) in PARENTS {
+        if *parent != table {
+            continue;
+        }
+        // A link that may not be empty can't be cleared, so that record goes too.
+        let required = *needed
+            || count(
+                db,
+                "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2 AND \"notnull\" = 1",
+                [child, column],
+            )? > 0;
+        for kid in super::ids_any(db, child, column, id)? {
+            if required {
+                files.extend(purge_row(db, child, &kid, passphrase)?);
+            } else {
+                db.execute(
+                    &format!("UPDATE {child} SET {column} = NULL, version = version + 1 WHERE id = ?1"),
+                    [&kid],
+                )?;
+            }
+        }
+    }
+    if table == "document" {
+        let mut query = db.prepare("SELECT file FROM document_version WHERE document_id = ?1")?;
+        let found = query.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        for file in &found {
+            crate::vault::store::note_purge(db, file)?;
+        }
+        files.extend(found);
+    }
+    db.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
+    crate::sync::note_tombstone(db, table, id, passphrase)?;
+    Ok(files)
+}
+
+/// The record that a live row can't be without, when that record is in Trash: its table, id, batch and
+/// `deleted_at`. `None` when the row is in Trash itself, or every such record is live.
+pub fn owner_in_trash(
+    db: &Connection,
+    table: &str,
+    id: &str,
+) -> Result<Option<(&'static str, String, String, i64)>> {
+    for (child, column, parent, needed) in PARENTS {
+        if !needed || *child != table {
+            continue;
+        }
+        let found = rows(
+            db,
+            &format!(
+                "SELECT p.id, p.deleted_batch, p.deleted_at FROM {child} c JOIN {parent} p ON p.id = c.{column}
+                 WHERE c.id = ?1 AND c.deleted_at IS NULL AND p.deleted_at IS NOT NULL AND p.deleted_batch IS NOT NULL"
+            ),
+            [id],
+        )?;
+        if let Some(owner) = found.first()
+            && let (Some(owner_id), Some(batch), Some(at)) =
+                (owner["id"].as_str(), owner["deleted_batch"].as_str(), owner["deleted_at"].as_i64())
+        {
+            return Ok(Some((parent, owner_id.to_owned(), batch.to_owned(), at)));
+        }
+    }
+    Ok(None)
+}
+
+/// The first record this row can't be without, as (table, id), in any state.
+pub fn owner_of(db: &Connection, table: &str, id: &str) -> Result<Option<(&'static str, String)>> {
+    for (child, column, parent, needed) in PARENTS {
+        if !needed || *child != table {
+            continue;
+        }
+        let found = rows(db, &format!("SELECT {column} AS owner FROM {child} WHERE id = ?1"), [id])?;
+        if let Some(owner) = found.first().and_then(|r| r["owner"].as_str()) {
+            return Ok(Some((parent, owner.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// The live records that can't be without this one, as (table, id).
+pub fn dependents(db: &Connection, table: &str, id: &str) -> Result<Vec<(&'static str, String)>> {
+    let mut out = vec![];
+    for (child, column, parent, needed) in PARENTS {
+        if *needed && *parent == table {
+            out.extend(super::ids(db, child, column, id)?.into_iter().map(|kid| (*child, kid)));
+        }
+    }
+    Ok(out)
+}
+
 /// Takes a purged record out of the pinned and recent lists, since they hold its name.
 fn forget_visits(db: &Connection, kind: &str, id: &str) -> Result<()> {
     use rusqlite::OptionalExtension;
@@ -416,17 +516,17 @@ pub fn purge_expired(db: &mut Connection, now: i64) -> Result<Vec<String>> {
         .prepare(&format!("SELECT b FROM ({union}) GROUP BY b HAVING max(at) <= ?1 ORDER BY max(at)"))?
         .query_map([now - DAYS * 86_400], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    purge_all(db, due).map(|(files, _)| files)
+    purge_all(db, due, false).map(|(files, _)| files)
 }
 
 /// Purges in rounds, since one batch can be held by another. Returns files and what is left.
-fn purge_all(db: &mut Connection, mut batches: Vec<String>) -> Result<(Vec<String>, u64)> {
+fn purge_all(db: &mut Connection, mut batches: Vec<String>, passphrase: bool) -> Result<(Vec<String>, u64)> {
     let mut files = vec![];
     loop {
         let before = batches.len();
         let mut left = vec![];
         for batch in batches {
-            match super::purge(db, &batch) {
+            match super::purge_as(db, &batch, passphrase) {
                 Ok(found) => files.extend(found),
                 Err(AppError::InUse { .. }) => left.push(batch),
                 Err(error) => return Err(error),
@@ -463,7 +563,7 @@ impl crate::vault::Vault {
     pub fn purge(&mut self, batches: Vec<String>, passphrase: &str) -> Result<u64> {
         self.confirm_passphrase(passphrase)?;
         let (db, store, _) = self.workspace()?;
-        let (_, left) = purge_all(db, batches)?;
+        let (_, left) = purge_all(db, batches, true)?;
         let removed = store.finish_purges(db);
         // Without this the WAL can still hold the deleted rows.
         let _ = vault_db::checkpoint(db);

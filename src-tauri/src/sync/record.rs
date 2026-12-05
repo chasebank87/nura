@@ -410,7 +410,20 @@ impl Record {
             None => {
                 let Some(purged) = record.clocks.get(PURGED).copied() else { return Ok(None) };
                 let base_trash = record.clocks.get(classes::register("deleted_at")).copied();
-                record.tombstone = Some(Tombstone { purged, base_trash, passphrase: false, extra: vec![] });
+                // A record row keeps the tombstone its purge wrote, with the passphrase flag.
+                let kept = match crate::records::TABLES.contains(&spec.name) {
+                    true => super::tombstone(db, spec.name, row_id)?,
+                    false => None,
+                };
+                record.tombstone = Some(match kept {
+                    Some(stone) => Tombstone {
+                        purged: stone.purged,
+                        base_trash: stone.base_trash,
+                        passphrase: stone.passphrase,
+                        extra: vec![],
+                    },
+                    None => Tombstone { purged, base_trash, passphrase: false, extra: vec![] },
+                });
             }
         }
         Ok(Some(record))

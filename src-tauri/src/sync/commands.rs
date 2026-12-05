@@ -27,6 +27,18 @@ pub struct Skew {
     pub at: i64,
 }
 
+/// Something sync did on its own, such as moving a child to Trash with its owner. Ids only: the page
+/// names the rows from the vault.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: String,
+    pub table: String,
+    pub row_id: String,
+    /// Another row the notice names, as `table/id`, or an id for kinds that say which table.
+    pub other: Option<String>,
+    pub at: i64,
+}
+
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub enabled: bool,
@@ -34,6 +46,7 @@ pub struct Status {
     pub pending: u64,
     pub parked: Vec<Parked>,
     pub skew: Option<Skew>,
+    pub notices: Vec<Notice>,
 }
 
 pub fn status(db: &Connection) -> Result<Status> {
@@ -52,6 +65,21 @@ pub fn status(db: &Connection) -> Result<Status> {
             })?
             .collect::<rusqlite::Result<_>>()?
     };
+    let notices = {
+        let mut query =
+            db.prepare_cached("SELECT kind, tbl, row_id, other, at FROM sync_notice ORDER BY id")?;
+        query
+            .query_map([], |r| {
+                Ok(Notice {
+                    kind: r.get(0)?,
+                    table: r.get(1)?,
+                    row_id: r.get(2)?,
+                    other: r.get(3)?,
+                    at: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?
+    };
     Ok(Status {
         enabled: super::enabled(db)?,
         pending: crate::records::count(db, "SELECT count(*) FROM sync_row WHERE dirty = 1", [])?,
@@ -61,6 +89,7 @@ pub fn status(db: &Connection) -> Result<Status> {
                 Ok(Skew { ahead_ms: r.get(0)?, at: r.get(1)? })
             })
             .optional()?,
+        notices,
     })
 }
 
