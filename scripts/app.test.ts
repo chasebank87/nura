@@ -202,12 +202,6 @@ test("Nura's head stays smooth", () => {
   expect(read("packaging/icon.svg")).not.toContain("M62 18Q60 25");
 });
 
-test("every place agrees on the version that a tag releases", () => {
-  const version = JSON.parse(read("src-tauri/tauri.conf.json")).version;
-  expect(JSON.parse(read("package.json")).version).toBe(version);
-  expect(read("src-tauri/Cargo.toml")).toMatch(new RegExp(`^\\[package\\][^\\[]*^version = "${version.replace(/\./g, "\\.")}"$`, "m"));
-});
-
 test("every place agrees on the oldest macOS", () => {
   const oldest = JSON.parse(read("src-tauri/tauri.conf.json")).bundle.macOS.minimumSystemVersion;
   expect(read("src-tauri/.cargo/config.toml")).toContain(`MACOSX_DEPLOYMENT_TARGET = { value = "${oldest}"`);
@@ -262,9 +256,3 @@ test("a person's open questions come in order and lead to the next one", () => {
   expect(firm(value("email", ["cut_off"]))).toBe(false);
 });
 
-test("the version macOS shows is the release version without its pre-release part", () => {
-  const version: string = JSON.parse(read("src-tauri/tauri.conf.json")).version;
-  const shown = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(read("src-tauri/Info.plist"))?.[1];
-  expect(shown).toBe(version.split("-")[0]);
-  expect(shown).toMatch(/^\d+\.\d+\.\d+$/);
-});

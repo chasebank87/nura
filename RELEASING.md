@@ -7,7 +7,37 @@ draft GitHub release. `.github/workflows/release.yml` does the work, using
 
 The iOS app goes to TestFlight and the App Store from this Mac with
 `scripts/ios-release.sh` (see "iOS"). Before either release, go through
-"Keeping versions compatible".
+"Linked versions" and "Keeping versions compatible".
+
+## Linked versions
+
+The Mac and iOS apps release together under one version, and you bump it with
+one command:
+
+```sh
+scripts/bump-version.sh 7   # 0.1.0-beta.7, macOS build 7, iOS build 7
+```
+
+The rule:
+
+- `version` in `src-tauri/tauri.conf.json` is `x.y.z-beta.N`. It is the one
+  source of truth.
+- `bundle.macOS.bundleVersion` and `bundle.iOS.bundleVersion` are both `N`.
+- `CFBundleShortVersionString` is `x.y.z` (Apple wants numbers only) in
+  `src-tauri/Info.plist`, `src-tauri/gen/apple/project.yml` and
+  `src-tauri/gen/apple/nura_iOS/Info.plist`. `CFBundleVersion` in the two iOS
+  files is `N`.
+- `package.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock` carry the
+  same `x.y.z-beta.N`.
+
+The script writes all of these. `scripts/version.test.ts`, which CI runs with
+`bun test scripts`, fails when any of them disagree. Settings shows the version
+as "Nura 0.1.0 beta 6" on the Mac, iPhone and iPad, so you can check that your
+devices run the same release.
+
+A build number can be used only once in App Store Connect. If an iOS upload of
+build `N` fails after App Store Connect has seen it, bump to `N+1` and release
+both platforms again.
 
 ## Secrets
 
@@ -81,8 +111,8 @@ Protect `v*` tags in a tag ruleset too, so only you can push them.
 
 ## Tag flow
 
-1. Set the same version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
-   and `package.json`, and merge that to `main` with CI green.
+1. Run `scripts/bump-version.sh <N>` (see "Linked versions"), commit, and
+   merge that to `main` with CI green.
 2. Tag and push:
 
    ```sh
@@ -121,17 +151,14 @@ git commit -am "nura $version" && git push
 
 Users install with `brew install --cask chasebank87/nura/nura`.
 
-When you change the version, also set `CFBundleShortVersionString` in `src-tauri/Info.plist` to the same version without its pre-release part, such as `0.1.0` for `0.1.0-beta.1`, and raise `bundle.macOS.bundleVersion` in `tauri.conf.json` by one. A test checks the first.
-
 ## iOS
 
 The App Store Connect app is "NuraSure" (Nura was taken), id 6843207242,
 bundle id `com.chasebank87.nura`. The name on the home screen is Nura.
 
 ```sh
-scripts/ios-release.sh                   # next build number, archive, sign, check, upload, wait
-scripts/ios-release.sh --build-number 7  # a given build number
-scripts/ios-release.sh --no-upload       # stop after the checks
+scripts/ios-release.sh              # archive, sign, check, upload, wait
+scripts/ios-release.sh --no-upload  # stop after the checks
 ```
 
 The script needs, on this Mac:
@@ -152,14 +179,12 @@ The API key can't use cloud-managed certificates, so the export always signs
 manually with that profile and certificate. The archive itself is signed by
 Xcode's automatic signing with Apple Development.
 
-The script picks one more than the highest build number App Store Connect has,
-and writes it to `bundle.iOS.bundleVersion` in `src-tauri/tauri.conf.json`,
-`CFBundleVersion` in `src-tauri/gen/apple/project.yml` and
-`src-tauri/gen/apple/nura_iOS/Info.plist`. Commit those three files after an
-upload. A build number can be used only once, even when processing fails.
-`CFBundleShortVersionString` is `tauri.conf.json`'s version without its
-pre-release part, and the script refuses to go on when `project.yml` says
-otherwise.
+The script takes its build number from `bundle.iOS.bundleVersion` in
+`src-tauri/tauri.conf.json` and changes no files. It refuses to go on when that
+number isn't the beta number in the version, when the macOS build number
+differs, when `project.yml` or `nura_iOS/Info.plist` say otherwise, or when App
+Store Connect already has the build. A build number can be used only once, even
+when processing fails, so bump first with `scripts/bump-version.sh`.
 
 Before uploading, the script checks the `.ipa`: the bundle id, display name
 Nura, build number and version, the mascot icon, `ITSAppUsesNonExemptEncryption`

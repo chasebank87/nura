@@ -2,13 +2,14 @@
 # Builds the iOS app for the App Store, checks the signed .ipa, and uploads it to App Store Connect, where it
 # goes to TestFlight. It never submits for review, adds testers or changes the App Store listing.
 #
-#   scripts/ios-release.sh [--build-number N] [--no-upload] [--repo PATH]
+#   scripts/ios-release.sh [--no-upload] [--repo PATH]
 #
 # Steps:
-#   1. Build number: N from --build-number, or one more than the highest of the builds App Store Connect
-#      has for the app and bundle.iOS.bundleVersion. A number App Store Connect already has is refused.
-#      It is written to src-tauri/tauri.conf.json, src-tauri/gen/apple/project.yml and
-#      src-tauri/gen/apple/nura_iOS/Info.plist. Commit that change.
+#   1. Build number: bundle.iOS.bundleVersion in src-tauri/tauri.conf.json, which scripts/bump-version.sh
+#      sets together with the beta number and the macOS build number. The script refuses to go on when
+#      that number isn't the beta number in the version, when the macOS build number differs, when
+#      src-tauri/gen/apple/project.yml or src-tauri/gen/apple/nura_iOS/Info.plist say otherwise, or when App
+#      Store Connect already has the build. It never picks a number or changes a file.
 #   2. `tauri ios build --archive-only` makes the archive (Xcode's automatic signing, Apple Development).
 #   3. `xcodebuild -exportArchive` signs it for the App Store with manual signing: the profile in
 #      PROFILE_NAME and the Apple Distribution certificate whose key is only in the release keychain. That
@@ -34,11 +35,9 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-build_number=""
 upload=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --build-number) build_number="${2:?--build-number needs a number}"; shift 2 ;;
     --no-upload) upload=0; shift ;;
     --repo) repo="$(cd "${2:?--repo needs a path}" && pwd)"; shift 2 ;;
     -h | --help) sed -n '2,34p' "$0"; exit 0 ;;
@@ -113,35 +112,25 @@ api() {
 
 version="$(plutil -extract version raw -o - "$conf")"
 short="${version%%-*}"
-current="$(plutil -extract bundle.iOS.bundleVersion raw -o - "$conf")"
+build_number="$(plutil -extract bundle.iOS.bundleVersion raw -o - "$conf")"
+mac_build="$(plutil -extract bundle.macOS.bundleVersion raw -o - "$conf")"
+bump="Set it with scripts/bump-version.sh <N> and commit."
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.([1-9][0-9]*)$ ]] || fail "the version '$version' isn't x.y.z-beta.N. $bump"
+[[ "$build_number" == "${BASH_REMATCH[1]}" ]] ||
+  fail "the iOS build number $build_number isn't the beta number in $version. $bump"
+[[ "$mac_build" == "$build_number" ]] || fail "the macOS build number $mac_build isn't the iOS one, $build_number. $bump"
+grep -qE "^ *CFBundleVersion: \"$build_number\"$" "$yml" || fail "project.yml's CFBundleVersion isn't $build_number. $bump"
+grep -qE "^ *CFBundleShortVersionString: $short$" "$yml" || fail "project.yml's CFBundleShortVersionString isn't $short. $bump"
+[[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" == "$build_number" ]] ||
+  fail "nura_iOS/Info.plist's CFBundleVersion isn't $build_number. $bump"
+[[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" == "$short" ]] ||
+  fail "nura_iOS/Info.plist's CFBundleShortVersionString isn't $short. $bump"
 # Every build number App Store Connect has for the app, one per line. A number can be used only once.
 used="$(api "builds?filter%5Bapp%5D=$app_id&fields%5Bbuilds%5D=version&limit=200" |
   python3 -c 'import json, sys; print("\n".join(b["attributes"]["version"] for b in json.load(sys.stdin)["data"]))')"
-if [[ -z "$build_number" ]]; then
-  uploaded="$(grep -E '^[0-9]+$' <<< "$used" | sort -n | tail -n 1)"
-  uploaded="${uploaded:-0}"
-  build_number=$(( (uploaded > current ? uploaded : current) + 1 ))
-fi
-[[ "$build_number" =~ ^[1-9][0-9]*$ ]] || fail "the build number must be a whole number"
-! grep -qxF "$build_number" <<< "$used" || fail "App Store Connect already has build $build_number"
+! grep -qxF "$build_number" <<< "$used" ||
+  fail "App Store Connect already has build $build_number. Raise the beta number with scripts/bump-version.sh."
 say "Nura $short ($build_number), from version $version"
-
-# The same number in all three places that hold it. `tauri ios init` makes Info.plist from project.yml.
-python3 - "$conf" "$build_number" << 'EOF'
-import json, sys
-path, number = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    conf = json.load(f)
-conf["bundle"]["iOS"]["bundleVersion"] = number
-with open(path, "w") as f:
-    json.dump(conf, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-EOF
-sed -i '' -E "s/^( *CFBundleVersion: )\"[0-9]+\"$/\1\"$build_number\"/" "$yml"
-grep -qE "^ *CFBundleVersion: \"$build_number\"$" "$yml" || fail "project.yml has no CFBundleVersion line to set"
-grep -qE "^ *CFBundleShortVersionString: $short$" "$yml" || fail "project.yml's CFBundleShortVersionString isn't $short"
-plutil -replace CFBundleVersion -string "$build_number" "$plist"
-plutil -replace CFBundleShortVersionString -string "$short" "$plist"
 
 # --- 2. Archive -------------------------------------------------------------------------------------------
 
