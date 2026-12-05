@@ -159,6 +159,7 @@ public func nsScanDevicesState(_ len: UnsafeMutablePointer<Int>) -> UnsafeMutabl
     openLock.unlock()
     let state: [String: Any] = [
         "state": open ? "scanning" : "idle", "problem": problem.map { $0 as Any } ?? NSNull(), "scanners": [], "waiting": waitingPages(),
+        "camera": open,
     ]
     guard let json = try? JSONSerialization.data(withJSONObject: state) else { return nil }
     return give(json, len)

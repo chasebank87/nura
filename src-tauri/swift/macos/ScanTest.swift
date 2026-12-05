@@ -226,3 +226,27 @@ public func nsScanSheetForTest(_ bytes: UnsafePointer<UInt8>, _ len: Int, _ outL
     outLen.pointee = out.length
     return copy
 }
+
+/// Runs the page queue through two document camera captures, the second made before the first one's
+/// pages were all taken, on a queue of its own. Gives back the first byte of each page taken, in order.
+@_cdecl("ns_scan_queue_for_test")
+public func nsScanQueueForTest(_ outLen: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {
+    let queue = PageQueue()
+    var out: [UInt8] = []
+    func take() { while let page = queue.take() { out.append(page.first ?? 0) } }
+    guard !queue.arriveLater(1, { _ in Data([255]) }) else { return nil }
+    _ = queue.setTaking(true)
+    _ = queue.arriveLater(3) { Data([UInt8($0)]) }
+    if let first = queue.take() { out.append(first.first ?? 0) }
+    // A second capture, and a page from a device, while two pages of the first wait.
+    _ = queue.arriveLater(3) { $0 == 1 ? nil : Data([UInt8(10 + $0)]) }
+    queue.arrive(Data([99]))
+    out.append(UInt8(queue.waiting()))
+    take()
+    // A lock drops what waits.
+    _ = queue.arriveLater(2) { Data([UInt8(20 + $0)]) }
+    _ = queue.setTaking(false)
+    out.append(UInt8(queue.waiting()))
+    take()
+    return give(Data(out), outLen)
+}

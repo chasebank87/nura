@@ -938,8 +938,12 @@ pub async fn document_camera(shared: App<'_>) -> Result<Vec<Picked>> {
         {
             let folder = super::handoff::incoming_folder()?;
             let name = format!("Scan {}.pdf", chrono::Local::now().format("%Y-%m-%d %H.%M"));
-            // The vault stays free while the camera is open, so a lock can close it.
-            let paths = camera_document(&folder.join(name))?;
+            // The vault stays free while the camera is open, so a lock can close it. The camera covers the
+            // page and its taps don't reach it, so the idle lock waits meanwhile; backgrounding still locks.
+            let paths = {
+                let _work = crate::app::LongWork::begin();
+                camera_document(&folder.join(name))?
+            };
             receive(s, epoch, paths)
         }
         #[cfg(not(target_os = "ios"))]

@@ -520,6 +520,11 @@ pub async fn scan_devices(shared: App<'_>) -> Result<DevicesView> {
         super::require(shared.vault().require_open()?)?;
         vision::devices_run(true);
         let devices = vision::devices()?;
+        // The open document camera covers the page, so its taps don't count. Without this a long camera
+        // scan would hit the idle lock, which closes the camera and drops its pages.
+        if devices.camera {
+            shared.touch_activity();
+        }
         // A lock that came in between already stopped the devices, so stop them again.
         if check(&shared, epoch).is_err() {
             vision::devices_run(false);

@@ -437,88 +437,112 @@ public func nsScanCover(
         return give(data, outLen)
     }
 }
-
 // Pages that a device sent, waiting for Rust to take them. A device can also leave pages to be drawn
-// when they are taken (`pending`), so a long document camera scan never sits in memory as pictures.
+// when they are taken, so a long document camera scan never sits in memory as pictures.
 
-let deviceLock = NSLock()
-private var arrived: [Data] = []
-/// Pages still to be drawn, one at a time, and how many are left. Set under `deviceLock`.
-private var pending: (count: Int, draw: (Int) -> Data?)?
-private var pendingNext = 0
-/// Pages that the app may still take. A lock ends it, so a late page is dropped.
-private var taking = false
-/// Devices are touched only after the user asked for them.
-private var devicesUsed = false
 let deviceLimit = 200
 
-/// Keeps a page that a device sent, while the app takes pages.
-func arrive(_ data: Data) {
-    deviceLock.lock()
-    defer { deviceLock.unlock() }
-    if taking, arrived.count + pendingLeft() < deviceLimit { arrived.append(data) }
-}
-
-private func pendingLeft() -> Int { pending.map { $0.count - pendingNext } ?? 0 }
-
-/// Pages that a device holds and draws when they are taken. Replaces pages from an earlier call that
-/// were not taken yet. False when the app is not taking pages.
-func arriveLater(_ count: Int, _ draw: @escaping (Int) -> Data?) -> Bool {
-    deviceLock.lock()
-    defer { deviceLock.unlock() }
-    guard taking else { return false }
-    pending = (min(count, max(0, deviceLimit - arrived.count)), draw)
-    pendingNext = 0
-    return true
-}
-
-/// Turns taking on or off. Off drops every page that was not taken. Returns whether devices were in use
-/// before, so a platform knows whether it has anything to stop.
-func takePages(_ on: Bool) -> Bool {
-    deviceLock.lock()
-    defer { deviceLock.unlock() }
-    taking = on
-    if !on {
-        arrived = []
-        (pending, pendingNext) = (nil, 0)
+/// The pages waiting for Rust, in the order they came. Safe from any thread.
+final class PageQueue {
+    /// Pages a device holds and draws one at a time when they are taken.
+    private struct Later {
+        let count: Int
+        var next = 0
+        let draw: (Int) -> Data?
     }
-    let used = devicesUsed
-    devicesUsed = on
-    return used
+
+    private let lock = NSLock()
+    private var arrived: [Data] = []
+    /// Each capture's pages, oldest first. A new capture waits behind pages not taken yet.
+    private var later: [Later] = []
+    /// Pages that the app may still take. A lock ends it, so a late page is dropped.
+    private var taking = false
+    /// Devices are touched only after the user asked for them.
+    private var used = false
+
+    /// Call with `lock` held.
+    private func left() -> Int { arrived.count + later.reduce(0) { $0 + $1.count - $1.next } }
+
+    /// Keeps a page that a device sent, while the app takes pages.
+    func arrive(_ data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        if taking, left() < deviceLimit { arrived.append(data) }
+    }
+
+    /// Pages that a device holds and draws when they are taken. They go after every page still waiting,
+    /// so a second capture never drops the first one's pages. False when the app is not taking pages.
+    func arriveLater(_ count: Int, _ draw: @escaping (Int) -> Data?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard taking else { return false }
+        let kept = min(count, max(0, deviceLimit - left()))
+        if kept > 0 { later.append(Later(count: kept, draw: draw)) }
+        return true
+    }
+
+    /// Turns taking on or off. Off drops every page that was not taken. Returns whether devices were in
+    /// use before, so a platform knows whether it has anything to stop.
+    func setTaking(_ on: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        taking = on
+        if !on {
+            arrived = []
+            later = []
+        }
+        let before = used
+        used = on
+        return before
+    }
+
+    func inUse() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return used
+    }
+
+    /// Pages that arrived and were not taken yet.
+    func waiting() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return left()
+    }
+
+    /// Takes one page, or nil. A page left to be drawn is drawn here, outside the lock, and a page that
+    /// can't be drawn is skipped. Never call it from the main thread.
+    func take() -> Data? {
+        while true {
+            lock.lock()
+            if !arrived.isEmpty {
+                let data = arrived.removeFirst()
+                lock.unlock()
+                return data
+            }
+            while let first = later.first, first.next >= first.count { later.removeFirst() }
+            guard !later.isEmpty else {
+                lock.unlock()
+                return nil
+            }
+            let index = later[0].next
+            later[0].next += 1
+            let draw = later[0].draw
+            lock.unlock()
+            if let data = autoreleasepool(invoking: { draw(index) }) { return data }
+        }
+    }
 }
 
-func devicesInUse() -> Bool {
-    deviceLock.lock()
-    defer { deviceLock.unlock() }
-    return devicesUsed
-}
+let pageQueue = PageQueue()
 
-/// Pages that arrived and were not taken yet.
-func waitingPages() -> Int {
-    deviceLock.lock()
-    defer { deviceLock.unlock() }
-    return arrived.count + pendingLeft()
-}
+func arrive(_ data: Data) { pageQueue.arrive(data) }
+func arriveLater(_ count: Int, _ draw: @escaping (Int) -> Data?) -> Bool { pageQueue.arriveLater(count, draw) }
+func takePages(_ on: Bool) -> Bool { pageQueue.setTaking(on) }
+func devicesInUse() -> Bool { pageQueue.inUse() }
+func waitingPages() -> Int { pageQueue.waiting() }
 
-/// Takes one page that arrived, or nil. A page left to be drawn is drawn here, outside the lock. Never
-/// call it from the main thread.
+/// Takes one page that arrived, or nil. Never call it from the main thread.
 @_cdecl("ns_scan_devices_take")
 public func nsScanDevicesTake(_ len: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {
-    deviceLock.lock()
-    if !arrived.isEmpty {
-        let data = arrived.removeFirst()
-        deviceLock.unlock()
-        return give(data, len)
-    }
-    guard let next = pending, pendingNext < next.count else {
-        pending = nil
-        deviceLock.unlock()
-        return nil
-    }
-    let index = pendingNext
-    pendingNext += 1
-    deviceLock.unlock()
-    // A page that can't be drawn is skipped, and the next call takes the one after it.
-    let data = autoreleasepool { next.draw(index) }
-    return data.flatMap { give($0, len) } ?? nsScanDevicesTake(len)
+    pageQueue.take().flatMap { give($0, len) }
 }
