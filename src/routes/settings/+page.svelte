@@ -15,5 +15,7 @@
 </ul>
 
 <style>
-  .places { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+  /* Nine places sit in even rows of three, so no tile is left alone on the last row. */
+  .places { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  @container page (width >= 34rem) { .places { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 </style>
