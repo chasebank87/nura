@@ -55,6 +55,8 @@ pub struct Applied {
     pub purged: usize,
     /// Records of a table or row this build doesn't sync.
     pub ignored: usize,
+    /// Records that waited 7 days for a record that never came, dropped at the start of this apply.
+    pub dropped: usize,
 }
 
 /// Applies fetched records now, on today's date.
@@ -72,6 +74,14 @@ pub fn apply_at(
     day: NaiveDate,
 ) -> Result<Applied> {
     let mut out = Applied::default();
+    let now_s = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
+    let stale = {
+        let tx = db.transaction()?;
+        let dropped = repair::drop_stale(&tx, now_s)?;
+        tx.commit()?;
+        dropped
+    };
+    out.dropped = stale;
     let mut queue: Vec<Queued> = parked(db)?.into_iter().map(|(id, r)| (Some(id), r)).collect();
     queue.extend(incoming.into_iter().map(|r| (None, r)));
     let mut groups = Groups::new();
@@ -243,12 +253,14 @@ fn apply_group(
                 match parked_id {
                     Some(id) => {
                         tx.execute(
-                            "UPDATE sync_parked SET reason = 'waiting', ahead_ms = 0 WHERE id = ?1",
-                            [id],
+                            "UPDATE sync_parked SET at = CASE WHEN reason = 'waiting' THEN at ELSE ?2 END,
+                                reason = 'waiting', ahead_ms = 0 WHERE id = ?1",
+                            [*id, now() as i64],
                         )?;
                     }
                     None => park(&tx, record, "waiting", 0)?,
                 }
+                repair::waiting(&tx, &record.table, &record.id)?;
             }
             tx.commit()?;
             Ok(())
@@ -281,6 +293,7 @@ fn write_group(
         let change = merge(&applying.tx, record, applying.now())?;
         if let Some(id) = parked_id {
             applying.tx.execute("DELETE FROM sync_parked WHERE id = ?1", [id])?;
+            repair::arrived(&applying.tx, &record.table, &record.id)?;
         }
         let Some(change) = change else {
             done.unchanged += 1;
@@ -299,6 +312,12 @@ fn write_group(
             }
             touched.push((record.table.clone(), record.id.clone()));
         }
+    }
+    // One resolver before commit: types that lost their name hand over their records, folder cycles are
+    // cut, and children follow a trashed owner. Foreign keys are checked at commit.
+    repair::follow_redirects(&applying.tx)?;
+    if records.iter().any(|(_, r)| r.table == "folder") {
+        repair::folder_cycles(&applying.tx)?;
     }
     repair::adopt(&applying.tx, &touched)?;
     applying.commit(None)?;
@@ -445,8 +464,34 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
             sets.push((column, value));
         }
     }
+    // The row as it would be. If it breaks a uniqueness rule, it or the rival loses (spec, "Collisions and
+    // repairs"), and a loss here is written instead of the record's value.
+    let loss = if sets.is_empty() || !has_rules(spec.name) {
+        None
+    } else {
+        let mut after: BTreeMap<&str, Sql> = row.clone();
+        after.extend(sets.iter().map(|(c, v)| (*c, v.clone())));
+        let mut mine = local.clone();
+        for (name, at) in &record.clocks {
+            if mine.get(name).is_none_or(|l| at > l) {
+                mine.insert(name.clone(), *at);
+            }
+        }
+        repair::make_room(tx, spec.name, &as_row(&record.id, &after), &mine)?
+    };
+    if let Some(loss) = loss {
+        for (column, value) in lost_values(spec.name, &record.id, loss, now) {
+            sets.retain(|(c, _)| *c != column);
+            if row.get(column) != Some(&value) {
+                sets.push((column, value));
+            }
+        }
+    }
     if sets.is_empty() {
         apply_remote(tx, &remote, || Ok(()))?;
+        if let Some(loss) = loss {
+            repair::restamp_loss(tx, spec.name, &record.id, loss)?;
+        }
         return Ok(None);
     }
     let mut assignments: Vec<String> = sets.iter().map(|(c, _)| format!("{c} = ?")).collect();
@@ -469,6 +514,9 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
         tx.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(values))?;
         Ok(())
     })?;
+    if let Some(loss) = loss {
+        repair::restamp_loss(tx, spec.name, &record.id, loss)?;
+    }
     let trashed = sets.iter().find(|(c, _)| *c == "deleted_at").map(|(_, v)| *v != Sql::Null);
     let action = match trashed {
         Some(true) => "trash",
@@ -542,6 +590,31 @@ fn purge(
     Ok(Some(Change { action: PURGE, fields: vec![], customers: vec![] }))
 }
 
+/// Whether a uniqueness rule covers the table.
+fn has_rules(table: &str) -> bool {
+    records::trash::UNIQUE.iter().any(|r| r.table == table)
+}
+
+/// Column values as the rules read them, with the row's id. A blob can't be part of a key, so it is left out.
+fn as_row(id: &str, values: &BTreeMap<&str, Sql>) -> records::Row {
+    let mut row: records::Row = values
+        .iter()
+        .filter_map(|(c, v)| records::to_json(v.clone()).ok().map(|v| ((*c).to_owned(), v)))
+        .collect();
+    row.insert("id".into(), id.into());
+    row
+}
+
+/// The values a row takes when it loses under a rule.
+fn lost_values(table: &str, id: &str, loss: repair::Loss, now: i64) -> Vec<(&'static str, Sql)> {
+    match loss {
+        repair::Loss::Trash => {
+            vec![("deleted_at", Sql::Integer(now)), ("deleted_batch", Sql::Text(repair::batch_of(table, id)))]
+        }
+        repair::Loss::Unflag => vec![("is_primary", Sql::Integer(0))],
+    }
+}
+
 /// Makes a row this device doesn't have, from every value the record carries.
 fn insert(
     tx: &Connection,
@@ -565,6 +638,24 @@ fn insert(
             values.push(value);
         }
     }
+    // A new row that breaks a uniqueness rule: it or the rival loses, and a loss here is written instead.
+    let loss = if has_rules(spec.name) {
+        let after: BTreeMap<&str, Sql> = columns.iter().copied().zip(values.iter().cloned()).collect();
+        repair::make_room(tx, spec.name, &as_row(&record.id, &after), &record.clocks)?
+    } else {
+        None
+    };
+    if let Some(loss) = loss {
+        for (column, value) in lost_values(spec.name, &record.id, loss, now) {
+            match columns.iter().position(|c| *c == column) {
+                Some(at) => values[at] = value,
+                None => {
+                    columns.push(column);
+                    values.push(value);
+                }
+            }
+        }
+    }
     let sql = format!(
         "INSERT INTO main.{} ({}) VALUES ({})",
         spec.name,
@@ -575,6 +666,9 @@ fn insert(
         tx.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(&values))?;
         Ok(())
     })?;
+    if let Some(loss) = loss {
+        repair::restamp_loss(tx, spec.name, &record.id, loss)?;
+    }
     let field = |name: &str| columns.iter().position(|c| *c == name).map(|n| &values[n]);
     let customers: Vec<String> = match spec.name {
         "customer" => vec![record.id.clone()],

@@ -27,6 +27,8 @@ mod format_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
+mod repair_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod trash_tests;
@@ -96,6 +98,15 @@ CREATE TABLE IF NOT EXISTS sync_notice (
     at INTEGER NOT NULL,
     UNIQUE (kind, tbl, row_id)
 ) STRICT;";
+
+/// `sync_redirect` remembers, per type table, a type that lost its name to another in a merge, and the
+/// type that kept it. Records that still name the loser, including ones that arrive later, move to the
+/// winner. It only adds to the schema, and running this twice changes nothing.
+pub const REPAIRS: &str = "
+CREATE TABLE IF NOT EXISTS sync_redirect (
+    tbl TEXT NOT NULL, from_id TEXT NOT NULL, to_id TEXT NOT NULL,
+    PRIMARY KEY (tbl, from_id)
+) STRICT, WITHOUT ROWID;";
 
 /// Sets up a migrated connection: the clock functions, the batch context, and the triggers when sync is on.
 pub fn attach(db: &Connection) -> Result<()> {
@@ -388,6 +399,27 @@ pub fn tombstone(db: &Connection, table: &str, row_id: &str) -> Result<Option<St
 pub fn set_dirty(tx: &Connection, table: &str, row_id: &str, dirty: bool) -> Result<()> {
     tx.prepare_cached("UPDATE sync_row SET dirty = ?3 WHERE tbl = ?1 AND row_id = ?2")?
         .execute(rusqlite::params![table, row_id, dirty])?;
+    Ok(())
+}
+
+/// Gives some registers of a row a new clock from this device and marks it to send. A repair uses it
+/// after it wrote, in remote-apply mode, a value other than the one the record carried: the decision is
+/// then this device's write, newer than the record, and the other devices get it.
+pub fn restamp(tx: &Connection, table: &str, row_id: &str, registers: &[&str]) -> Result<()> {
+    let pairs: Vec<String> = registers.iter().filter(|r| plain(r)).map(|r| format!("'{r}', 1")).collect();
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        &format!(
+            "UPDATE sync_row SET dirty = 1, clocks = json_patch(clocks, nura_stamp({})),
+                last_batch = (SELECT batch FROM temp.sync_ctx), last_label = (SELECT label FROM temp.sync_ctx)
+             WHERE tbl = ?1 AND row_id = ?2",
+            pairs.join(", ")
+        ),
+        [table, row_id],
+    )?;
+    tx.execute("UPDATE sync_meta SET hlc_last = nura_hlc_last() WHERE hlc_last < nura_hlc_last()", [])?;
     Ok(())
 }
 

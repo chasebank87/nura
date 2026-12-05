@@ -547,7 +547,7 @@ fn plain(column: &str) -> Result<&str> {
     }
 }
 
-fn to_json(value: Sql) -> Result<Value> {
+pub(crate) fn to_json(value: Sql) -> Result<Value> {
     Ok(match value {
         Sql::Null => Value::Null,
         Sql::Integer(n) => n.into(),
@@ -557,7 +557,7 @@ fn to_json(value: Sql) -> Result<Value> {
     })
 }
 
-fn to_sql(value: &Value) -> Sql {
+pub(crate) fn to_sql(value: &Value) -> Sql {
     match value {
         Value::Null => Sql::Null,
         Value::Bool(b) => Sql::Integer(i64::from(*b)),

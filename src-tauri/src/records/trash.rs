@@ -99,52 +99,136 @@ pub enum Collision {
     Without(&'static str, Value, &'static str),
 }
 
-/// Looks for a live row that a uniqueness rule puts in the way of this one.
+/// What two live rows that meet under a uniqueness rule compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unique {
+    /// A type name (NOCASE). The row made first keeps it.
+    Name,
+    /// A pair table. The row made later goes to Trash.
+    Pair,
+    /// One primary `event_policy` per policy. The later `is_primary` wins.
+    Primary,
+    /// One residual per policy and month. The later row goes to Trash.
+    Residual,
+    /// One open task per customer, source and purpose. The later task goes to Trash.
+    OpenTask,
+}
+
+/// One partial unique index of the schema: live rows of `table` with equal `columns`, among the rows
+/// `applies` to (in SQL, `when`), can't be two.
+pub struct Rule {
+    pub table: &'static str,
+    pub kind: Unique,
+    pub columns: &'static [&'static str],
+    when: &'static str,
+    applies: fn(&Row) -> bool,
+}
+
+/// The uniqueness rules, in the order restore checks them. Restore and sync both use them (spec,
+/// "Collisions and repairs").
+pub const UNIQUE: &[Rule] = &[
+    Rule { table: "plan_type", kind: Unique::Name, columns: &["name"], when: "", applies: |_| true },
+    Rule { table: "activity_type", kind: Unique::Name, columns: &["name"], when: "", applies: |_| true },
+    Rule {
+        table: "customer_interest",
+        kind: Unique::Pair,
+        columns: &["customer_id", "plan_type_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "document_link",
+        kind: Unique::Pair,
+        columns: &["document_id", "kind", "record_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "policy_residual",
+        kind: Unique::Residual,
+        columns: &["policy_id", "from_month"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "task",
+        kind: Unique::OpenTask,
+        columns: &["customer_id", "source_kind", "source_ref", "purpose"],
+        when: " AND state = 'open'",
+        applies: |row| row.get("state").is_some_and(|v| v == "open"),
+    },
+    Rule {
+        table: "event_policy",
+        kind: Unique::Pair,
+        columns: &["event_id", "policy_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "event_policy",
+        kind: Unique::Primary,
+        columns: &["policy_id"],
+        when: " AND is_primary = 1",
+        applies: |row| row.get("is_primary").is_some_and(|v| v == 1),
+    },
+    Rule {
+        table: "event_attendee",
+        kind: Unique::Pair,
+        columns: &["event_id", "customer_id"],
+        when: "",
+        applies: |_| true,
+    },
+];
+
+impl Rule {
+    /// Whether the rule covers a row with these values. A row in Trash is covered by none.
+    pub fn covers(&self, row: &Row) -> bool {
+        row.get("deleted_at").is_none_or(Value::is_null) && (self.applies)(row)
+    }
+}
+
+/// The id of a live row, other than `except`, that takes the place `row` needs under `rule`. A null
+/// column never matches, as in the partial indexes.
+pub fn rival(db: &Connection, rule: &Rule, row: &Row, except: Option<&str>) -> Result<Option<String>> {
+    let matches: Vec<String> =
+        rule.columns.iter().enumerate().map(|(n, c)| format!("{c} = ?{}", n + 1)).collect();
+    let sql = format!(
+        "SELECT id FROM {} WHERE deleted_at IS NULL AND {}{} AND id IS NOT ?{} LIMIT 1",
+        rule.table,
+        matches.join(" AND "),
+        rule.when,
+        rule.columns.len() + 1
+    );
+    let values: Vec<rusqlite::types::Value> = rule
+        .columns
+        .iter()
+        .map(|c| super::to_sql(row.get(*c).unwrap_or(&Value::Null)))
+        .chain([except.map_or(rusqlite::types::Value::Null, |e| rusqlite::types::Value::Text(e.to_owned()))])
+        .collect();
+    let found = rows(db, &sql, rusqlite::params_from_iter(values))?;
+    Ok(found.first().and_then(|r| r["id"].as_str()).map(str::to_owned))
+}
+
+/// Looks for a live row that a uniqueness rule puts in the way of this one. Type names aren't checked here:
+/// restore leaves that to the index.
 pub fn collision(db: &Connection, table: &str, row: &Row) -> Result<Option<Collision>> {
-    let taken = |sql: &str, columns: &[&str]| -> Result<bool> {
-        let values: Vec<Option<&str>> = columns.iter().map(|c| row[*c].as_str()).collect();
-        Ok(count(
-            db,
-            &format!("SELECT count(*) FROM {table} WHERE deleted_at IS NULL AND {sql}"),
-            rusqlite::params_from_iter(values),
-        )? > 0)
-    };
-    let stays = |there: bool, kind| there.then_some(Collision::Stays(kind));
-    Ok(match table {
-        "customer_interest" => stays(
-            taken("customer_id = ?1 AND plan_type_id = ?2", &["customer_id", "plan_type_id"])?,
-            "customer_interest",
-        ),
-        "document_link" => stays(
-            taken(
-                "document_id = ?1 AND kind = ?2 AND record_id = ?3",
-                &["document_id", "kind", "record_id"],
-            )?,
-            "document_link",
-        ),
-        "policy_residual" => stays(
-            taken("policy_id = ?1 AND from_month = ?2", &["policy_id", "from_month"])?,
-            "policy_residual",
-        ),
-        "task" if row["state"] == "open" => stays(
-            taken(
-                "state = 'open' AND customer_id = ?1 AND source_kind = ?2 AND source_ref = ?3 AND purpose = ?4",
-                &["customer_id", "source_kind", "source_ref", "purpose"],
-            )?,
-            "task",
-        ),
-        "event_policy" if taken("event_id = ?1 AND policy_id = ?2", &["event_id", "policy_id"])? => {
-            Some(Collision::Stays("event_policy"))
+    for rule in UNIQUE.iter().filter(|r| r.table == table && r.kind != Unique::Name && (r.applies)(row)) {
+        if rival(db, rule, row, None)?.is_none() {
+            continue;
         }
-        "event_policy" if row["is_primary"] == 1 => taken(
-            "is_primary = 1 AND policy_id = ?1",
-            &["policy_id"],
-        )?
-        .then_some(Collision::Without("is_primary", 0.into(), "event_policy")),
-        "event_attendee" => taken("event_id = ?1 AND customer_id = ?2", &["event_id", "customer_id"])?
-            .then_some(Collision::Without("customer_id", Value::Null, "customer")),
-        _ => None,
-    })
+        // Each kind is named here, so the page can check it has words for every one.
+        return Ok(Some(match (rule.table, rule.kind) {
+            ("event_policy", Unique::Primary) => Collision::Without("is_primary", 0.into(), "event_policy"),
+            ("event_policy", _) => Collision::Stays("event_policy"),
+            ("event_attendee", _) => Collision::Without("customer_id", Value::Null, "customer"),
+            ("customer_interest", _) => Collision::Stays("customer_interest"),
+            ("document_link", _) => Collision::Stays("document_link"),
+            ("policy_residual", _) => Collision::Stays("policy_residual"),
+            ("task", _) => Collision::Stays("task"),
+            _ => continue,
+        }));
+    }
+    Ok(None)
 }
 
 /// Refuses to bring back a record whose owner stays in Trash.

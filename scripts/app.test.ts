@@ -139,7 +139,7 @@ test("every kind that can't be restored has its own words", () => {
   const rust = read("src-tauri/src/records/trash.rs");
   const body = /pub fn collision[\s\S]*?\n\}/.exec(rust)![0];
   // The codes Rust reports: those of rows that stay, and the one for a seat that lost its customer.
-  const kinds = new Set([...body.matchAll(/^ +"(\w+)",$|Stays\("(\w+)"\)|, "(\w+)"\)\),?$/gm)].map((m) => m[1] ?? m[2] ?? m[3]));
+  const kinds = new Set([...body.matchAll(/^ +"(\w+)",$|Stays\("(\w+)"\)|Without\([^\n]*, "(\w+)"\)/gm)].map((m) => m[1] ?? m[2] ?? m[3]));
   expect([...kinds].sort()).toEqual(["customer", "customer_interest", "document_link", "event_policy", "policy_residual", "task"]);
   const general = taken(undefined);
   for (const kind of kinds) expect(taken(kind)).not.toBe(general);
