@@ -348,6 +348,13 @@ pub async fn sync_pair_scan() -> Scanned {
     tauri::async_runtime::spawn_blocking(bridge::scan_pairing_code).await.unwrap_or(Scanned::Cancelled)
 }
 
+/// Reads a pairing code from the clipboard (iOS). `Cancelled` means the clipboard held no text, `Denied`
+/// that the user didn't allow the paste. Like the scan, it touches no vault and no iCloud.
+#[tauri::command]
+pub async fn sync_pair_paste() -> Scanned {
+    tauri::async_runtime::spawn_blocking(bridge::paste_pairing_code).await.unwrap_or(Scanned::Cancelled)
+}
+
 #[tauri::command]
 pub async fn sync_pair_join(shared: App<'_>, text: String) -> Result<JoinView> {
     let text = Zeroizing::new(text);

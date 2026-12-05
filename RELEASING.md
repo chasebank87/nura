@@ -129,27 +129,27 @@ Protect `v*` tags in a tag ruleset too, so only you can push them.
 
 ## Homebrew cask
 
-The tap is a separate repository, `chasebank87/homebrew-nura`, with the cask
+The tap is a separate repository, `chasebank87/homebrew-tap`, with the cask
 at `Casks/nura.rb`. `packaging/homebrew/tap/Casks/nura.rb.template` is its
 source. After publishing a release, fill in the version and checksum:
 
 ```sh
 version=0.1.0
 sha=$(curl -fsSL "https://github.com/chasebank87/nura/releases/download/v$version/Nura-$version-universal.dmg" | shasum -a 256 | cut -d' ' -f1)
-sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sha/" packaging/homebrew/tap/Casks/nura.rb.template > ../homebrew-nura/Casks/nura.rb
+sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sha/" packaging/homebrew/tap/Casks/nura.rb.template > ../homebrew-tap/Casks/nura.rb
 ```
 
 The checksum must match the line for the disk image in the release's
 `SHA256SUMS.txt`. Then check and push the tap:
 
 ```sh
-cd ../homebrew-nura
+cd ../homebrew-tap
 brew style Casks/nura.rb
-brew audit --cask --strict chasebank87/nura/nura
+brew audit --cask --strict chasebank87/tap/nura
 git commit -am "nura $version" && git push
 ```
 
-Users install with `brew install --cask chasebank87/nura/nura`.
+Users install with `brew install --cask chasebank87/tap/nura`.
 
 ## iOS
 

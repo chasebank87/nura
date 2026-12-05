@@ -99,6 +99,7 @@ export const sync = {
   cancel: () => call<void>("sync_pair_cancel"),
   /** Opens the camera to read a pairing code (iOS). */
   scan: () => call<Scanned>("sync_pair_scan"),
+  paste: () => call<Scanned>("sync_pair_paste"),
   join: (text: string) => call<Join>("sync_pair_join", { text }),
   joinPoll: () => call<boolean>("sync_pair_join_poll"),
   joinFinish: (passphrase: string) => call<void>("sync_pair_join_finish", { passphrase }),

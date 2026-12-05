@@ -54,22 +54,22 @@
   async function paste() {
     problem = "";
     pasted = "";
-    let clip = "";
-    try {
-      clip = (await navigator.clipboard.readText()).trim();
-    } catch {
-      problem = "Nura couldn't read the clipboard. Tap Paste the pairing code again, then tap Paste when iOS asks.";
+    // iOS's own pasteboard, not navigator.clipboard: WebKit would show a second Paste button to tap.
+    const clip = await sync.paste();
+    if (clip.kind === "denied") {
+      problem = "Nura isn't allowed to paste. Tap Paste again and choose Allow Paste, or scan the code instead.";
       return;
     }
-    if (!clip) {
+    if (clip.kind !== "found" || !clip.text) {
       problem = "The clipboard is empty. Copy the pairing code on the other device first.";
       return;
     }
-    text = clip;
+    text = clip.text;
     pasted = "Code pasted. Connecting.";
     await begin();
     pasted = "";
   }
+
 
   function start(event: SubmitEvent) {
     event.preventDefault();
