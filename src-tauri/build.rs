@@ -82,7 +82,7 @@ fn build_swift() {
     run(Command::new("xcrun")
         .args(["swiftc", "-emit-library", "-static", "-parse-as-library", "-O"])
         .args(["-module-name", "NuraBridge", "-sdk", &sdk])
-        .args(["-target", &format!("{arch}-apple-macosx13.3")])
+        .args(["-target", &format!("{arch}-apple-macosx14.0")])
         .arg("-o")
         .arg(out.join("libnurabridge.a"))
         .args(&sources));
@@ -94,6 +94,7 @@ fn build_swift() {
     println!("cargo:rustc-link-lib=static=nurabridge");
     for framework in [
         "AppKit",
+        "CloudKit",
         "CryptoKit",
         "Foundation",
         "ImageCaptureCore",

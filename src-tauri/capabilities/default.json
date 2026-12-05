@@ -23,6 +23,7 @@
     "allow-backup-run",
     "allow-backup-set-schedule",
     "allow-backup-status",
+    "allow-ck-spike-status",
     "allow-cms-add",
     "allow-cms-apply",
     "allow-cms-compare",

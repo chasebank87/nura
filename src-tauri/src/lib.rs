@@ -1,4 +1,6 @@
 mod app;
+// THROWAWAY: M0 ticket 02 CloudKit spike.
+mod ck_spike;
 mod error;
 #[cfg(test)]
 mod privacy;
@@ -248,6 +250,7 @@ pub fn run() {
         })
         .invoke_handler(include!(concat!(env!("OUT_DIR"), "/handler.rs")))
         .setup(|app| {
+            ck_spike::start();
             let handle = app.handle().clone();
             let vault = match Vault::new(data_dir(&handle)?) {
                 Ok(vault) => vault,

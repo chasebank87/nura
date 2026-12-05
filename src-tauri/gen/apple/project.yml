@@ -63,8 +63,15 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "4"
+        UIBackgroundModes: [remote-notification]
+    # `tauri ios init` reruns xcodegen, which rewrites the entitlements file from these
+    # properties. Edits made only in the .entitlements file are lost (ticket 02).
     entitlements:
       path: nura_iOS/nura_iOS.entitlements
+      properties:
+        aps-environment: development
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.chasebank87.nura]
+        com.apple.developer.icloud-services: [CloudKit]
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
