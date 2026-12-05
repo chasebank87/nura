@@ -319,20 +319,24 @@ pub struct Listed {
 pub fn list(db: &Connection) -> Result<Vec<Listed>> {
     let (keyring, _) = load(db)?;
     let me = this_device(db)?;
-    let mut out: Vec<Listed> = keyring
+    // Sorted by the whole join stamp: two devices that join within one second still keep their order.
+    let mut members: Vec<_> = keyring
         .members
         .into_iter()
         .filter(|(_, m)| !m.removed)
-        .map(|(id, m)| Listed {
+        .map(|(id, m)| (super::hlc::Hlc::parse(&m.added), id, m))
+        .collect();
+    members.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(members
+        .into_iter()
+        .map(|(clock, id, m)| Listed {
             this: id == me,
-            added: super::hlc::Hlc::parse(&m.added).map_or(0, |h| (h.ms / 1000) as i64),
+            added: clock.map_or(0, |h| (h.ms / 1000) as i64),
             id,
             name: m.name,
             platform: m.platform,
         })
-        .collect();
-    out.sort_by(|a, b| a.added.cmp(&b.added).then_with(|| a.id.cmp(&b.id)));
-    Ok(out)
+        .collect())
 }
 
 #[cfg(test)]

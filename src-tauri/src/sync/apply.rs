@@ -389,7 +389,12 @@ fn write_group(
             }
             repair::arrived(&applying.tx, &record.table, &record.id)?;
         }
+        let cut = repair::cut_elsewhere(&applying.tx, record)?;
         let change = merge(&applying.tx, record, applying.now(), restoring)?;
+        // The folder may already be at the top level here, so the merge changes no value.
+        if cut {
+            repair::received_to_root(&applying.tx, &record.id)?;
+        }
         // What a newer build wrote that this one can't store is kept for the next time the row goes out.
         if let Some(spec) = classes::table(&record.table) {
             super::unknown::keep(&applying.tx, spec, record, || row_exists(&applying.tx, spec, &record.id))?;
@@ -410,6 +415,11 @@ fn write_group(
             receipt(&applying, record, &change, devices)?;
             if change.action == "trash" && record.label.as_deref() == Some(repair::WITH_OWNER) {
                 repair::received_with_owner(&applying.tx, &record.table, &record.id)?;
+            }
+            if matches!(change.action, "trash" | "create")
+                && record.label.as_deref() == Some(repair::REPAIRED)
+            {
+                repair::received_loss(&applying.tx, &record.table, &record.id)?;
             }
             touched.push((record.table.clone(), record.id.clone()));
         }

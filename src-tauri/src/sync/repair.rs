@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
-use super::{hlc::Hlc, in_batch, notice, restamp};
+use super::{hlc::Hlc, in_batch, notice, record::Record, restamp};
 use crate::{
     error::{AppError, Result},
     records::{
@@ -260,6 +260,51 @@ pub fn folder_cycles(tx: &Connection) -> Result<()> {
             Ok(())
         })?;
         notice(tx, kinds::FOLDER_TO_ROOT, "folder", &folder, None)?;
+    }
+    Ok(())
+}
+
+/// Shows the notice on a device that received a row another device sent to Trash for a uniqueness rule,
+/// so every device tells the user, not only the one that saw both rows. The device that made the repair
+/// may have trashed its own row before this device ever held it live, so no collision happens here.
+pub fn received_loss(tx: &Connection, table: &str, id: &str) -> Result<()> {
+    let row = records::image(tx, table, id)?;
+    if row.get("deleted_at").is_none_or(Value::is_null)
+        || row.get("deleted_batch").and_then(Value::as_str) != Some(batch_of(table, id).as_str())
+    {
+        return Ok(());
+    }
+    // The rules as they would hold if the row were live, which it was on the device that repaired it.
+    let mut live = row.clone();
+    live.insert("deleted_at".into(), Value::Null);
+    for rule in
+        trash::UNIQUE.iter().filter(|r| r.table == table && r.kind != Unique::Primary && r.covers(&live))
+    {
+        if let Some(winner) = trash::rival(tx, rule, &row, Some(id))? {
+            lost(tx, rule, id, &row, &winner)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `record` is another device's cut of a folder cycle that this device holds an older move of.
+/// Checked before the record is merged. The device that cut the cycle may have replaced the move that
+/// closed it, so this device can receive the cut without ever holding the cycle.
+pub fn cut_elsewhere(tx: &Connection, record: &Record) -> Result<bool> {
+    if record.table != "folder" || record.label.as_deref() != Some(REPAIRED) {
+        return Ok(false);
+    }
+    let Some(theirs) = record.clocks.get("parent_id") else { return Ok(false) };
+    Ok(clocks(tx, "folder", &record.id)?.get("parent_id").is_some_and(|mine| mine < theirs))
+}
+
+/// Shows the notice on a device that received a folder another device moved to the top level, so every
+/// device tells the user, not only the one that cut the cycle.
+pub fn received_to_root(tx: &Connection, id: &str) -> Result<()> {
+    let at_top =
+        tx.prepare_cached("SELECT 1 FROM folder WHERE id = ?1 AND parent_id IS NULL")?.exists([id])?;
+    if at_top {
+        notice(tx, kinds::FOLDER_TO_ROOT, "folder", id, None)?;
     }
     Ok(())
 }
