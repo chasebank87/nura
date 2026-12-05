@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { Camera } from "@lucide/svelte";
+  import { Camera, ClipboardPaste } from "@lucide/svelte";
   import { ios } from "$lib/app/device";
   import { Button } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
@@ -15,6 +15,8 @@
   let join = $state<Join | null>(null);
   let passphrase = $state("");
   let problem = $state("");
+  /** Says the paste worked, until pairing starts or fails. */
+  let pasted = $state("");
   let busy = $state(false);
   let timer: ReturnType<typeof setInterval> | undefined;
   let heading: HTMLElement;
@@ -45,6 +47,28 @@
     } finally {
       busy = false;
     }
+  }
+
+  // A button rather than a text box on iPhone and iPad: a long code is never typed there, and a text box brings up the keyboard.
+  // WebKit shows its own Paste bubble first, and the code goes in once that's tapped.
+  async function paste() {
+    problem = "";
+    pasted = "";
+    let clip = "";
+    try {
+      clip = (await navigator.clipboard.readText()).trim();
+    } catch {
+      problem = "Nura couldn't read the clipboard. Copy the pairing code on the other device, then tap Paste again.";
+      return;
+    }
+    if (!clip) {
+      problem = "The clipboard is empty. Copy the pairing code on the other device first.";
+      return;
+    }
+    text = clip;
+    pasted = "Code pasted. Connecting.";
+    await begin();
+    pasted = "";
   }
 
   function start(event: SubmitEvent) {
@@ -115,13 +139,20 @@
         </div>
         <p class="or" aria-hidden="true">or</p>
       {/if}
-      <Label for="pairing">Paste the pairing code</Label>
-      <textarea id="pairing" class="code-text" rows="3" bind:value={text} autocomplete="off" spellcheck="false" required></textarea>
-      <p class="problem" role="alert">{problem}</p>
-      <div class="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy || !text.trim()}>{busy ? "Connecting" : "Continue"}</Button>
-        <Button variant="ghost" type="button" onclick={back}>Back</Button>
-      </div>
+      {#if ios}
+        <Button type="button" variant="secondary" class="paste" disabled={busy} onclick={paste}><ClipboardPaste aria-hidden="true" />Paste the pairing code</Button>
+        <p class="said" role="status">{pasted}</p>
+        <p class="problem text-center" role="alert">{problem}</p>
+        <div class="flex justify-center"><Button variant="ghost" type="button" onclick={back}>Back</Button></div>
+      {:else}
+        <Label for="pairing">Paste the pairing code</Label>
+        <textarea id="pairing" class="code-text" rows="3" bind:value={text} autocomplete="off" spellcheck="false" required></textarea>
+        <p class="problem" role="alert">{problem}</p>
+        <div class="flex flex-wrap gap-2">
+          <Button type="submit" disabled={busy || !text.trim()}>{busy ? "Connecting" : "Continue"}</Button>
+          <Button variant="ghost" type="button" onclick={back}>Back</Button>
+        </div>
+      {/if}
     </form>
   {:else if step === "code" && join}
     <p>Type this code on the other device:</p>
@@ -147,6 +178,9 @@
   .scan { display: grid; justify-items: center; gap: 8px; padding-top: 4px; font-weight: 600; }
   .scan :global(.camera) { width: 76px; height: 76px; padding: 0; border-radius: var(--pebble-2); }
   .scan :global(.camera svg) { width: 32px; height: 32px; }
+  form > :global(.paste) { justify-self: center; height: 52px; padding: 0 22px; font-size: 16px; }
+  .said { font-size: 14px; font-weight: 600; text-align: center; }
+  .said:empty { display: none; }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted-foreground); font-size: 14px; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
   .digits { font-size: 40px; font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
