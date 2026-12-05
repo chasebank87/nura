@@ -5,8 +5,8 @@ mod privacy;
 mod records;
 mod reminders;
 mod scan;
-// Dormant in M1: only capture runs in the app. Turning sync on, remote apply and the clock reads have
-// no caller until the transport arrives (spec, milestones M1 and M2).
+// The Mac runs the iCloud transport once the user turns sync on. The iOS build has no caller for most of
+// it until ticket 13.
 #[cfg_attr(not(test), allow(dead_code))]
 mod sync;
 mod vault;
@@ -321,6 +321,17 @@ pub fn run() {
                 }
             });
             reminders::start();
+            // Nothing runs here until the user turns sync on in Settings.
+            #[cfg(target_os = "macos")]
+            {
+                let pages = handle.clone();
+                sync::bridge::launch(&data_dir(&handle)?, Arc::clone(&shared), move || {
+                    for window in pages.webview_windows().values() {
+                        // Fixed script. The page refreshes what it shows, as after a local change.
+                        let _ = window.eval("document.dispatchEvent(new CustomEvent('nura-sync'))");
+                    }
+                });
+            }
             vault::touch::watch_session(on_session_end);
             #[cfg(target_os = "ios")]
             {

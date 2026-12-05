@@ -1,0 +1,87 @@
+<script lang="ts">
+  import { onDestroy } from "svelte";
+  import { toast } from "svelte-sonner";
+  import Chip from "$lib/app/Chip.svelte";
+  import Hero from "$lib/app/Hero.svelte";
+  import { device, here, ios } from "$lib/app/device";
+  import { instant, plural } from "$lib/app/format";
+  import { Loaded } from "$lib/app/load.svelte";
+  import Section from "$lib/app/Section.svelte";
+  import { Button } from "$lib/components/ui/button";
+  import { say, sync, type SyncStatus } from "$lib/settings/api";
+  import SettingsNav from "$lib/settings/SettingsNav.svelte";
+
+  const status = new Loaded(sync.status);
+  // Sending and fetching happen in the background, so the page checks again while it is open.
+  const timer = setInterval(() => void status.reload(), 10_000);
+  onDestroy(() => clearInterval(timer));
+  let busy = $state(false);
+
+  const settingsApp = ios ? "Settings" : "System Settings";
+  const problems: Record<string, string> = {
+    offline: `${device === "Mac" ? "This Mac" : `This ${device}`} is offline. Changes wait here and go out when it reconnects.`,
+    busy: "iCloud is busy right now. Nura tries again on its own.",
+    full: "Your iCloud storage is full. Free up space so Nura can keep syncing.",
+    no_account: `Sign in to iCloud in ${settingsApp} to sync ${here}.`,
+    restricted: `iCloud is restricted on ${here}, so Nura can't sync.`,
+    account_unavailable: `iCloud needs your attention. Open ${settingsApp} and check your Apple Account.`,
+    setup: "This copy of Nura isn't set up for iCloud.",
+    deleted: `Nura's data in iCloud was deleted. Turn sync on again to upload the records on ${here}.`,
+    update_needed: `Another device uses a newer version of Nura. Update Nura on ${here} to keep sending changes.`,
+    failed: "The last sync didn't work. Nura tries again on its own.",
+  };
+
+  function look(s: SyncStatus): { chip: string; tone: "good" | "warn" | "bad" | "plain" } {
+    const t = s.transport;
+    if (!t.on) return { chip: "Off", tone: "plain" };
+    if (t.problem && t.problem !== "offline" && t.problem !== "busy") return { chip: "Needs attention", tone: "bad" };
+    if (t.problem) return { chip: "Waiting", tone: "warn" };
+    if (s.pending > 0 || t.waiting > 0) return { chip: "Sending", tone: "warn" };
+    return { chip: "Up to date", tone: "good" };
+  }
+
+  async function turnOn() {
+    busy = true;
+    try {
+      await sync.turnOn();
+      toast.success("Sync is on");
+    } catch (raw) {
+      toast.error(say(raw));
+    } finally {
+      await status.reload();
+      busy = false;
+    }
+  }
+</script>
+
+<Hero title="Sync" detail="iCloud only holds records that Nura encrypted on {here}. Apple can't read them." />
+<SettingsNav />
+<Section from={status}>
+  {#snippet children(s)}
+    {@const t = s.transport}
+    {@const shown = look(s)}
+    <section class="card grid gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="min-w-52 flex-1">iCloud sync</h2>
+        <Chip tone={shown.tone}>{shown.chip}</Chip>
+      </div>
+      {#if t.problem}<p role="status"><b>{problems[t.problem] ?? problems.failed}</b></p>{/if}
+      {#if t.on}
+        <dl class="facts">
+          <dt>Last sync</dt><dd>{t.last_sync ? instant(t.last_sync) : "Not yet"}</dd>
+          <dt>Changes waiting to send</dt><dd>{s.pending.toLocaleString()}</dd>
+          {#if s.parked.length > 0}<dt>Changes from other devices on hold</dt><dd>{s.parked.length.toLocaleString()}</dd>{/if}
+        </dl>
+        {#if s.parked.some((p) => p.reason === "ahead")}<p class="text-sm">A device's clock is wrong. Changes it made more than a day ahead of now wait until the clocks agree.</p>{/if}
+        {#if s.skew}<p class="text-sm">A device's clock is ahead. Check the date and time on your other devices.</p>{/if}
+        {#if t.too_large > 0}<p class="text-sm">{plural(t.too_large, "record")} can't sync because {t.too_large === 1 ? "it is" : "they are"} too large. Shorten long notes to send {t.too_large === 1 ? "it" : "them"}.</p>{/if}
+        {#if t.damaged > 0}<p class="text-sm">{plural(t.damaged, "record")} from iCloud couldn't be opened and {t.damaged === 1 ? "was" : "were"} skipped.</p>{/if}
+        <p class="text-muted-foreground text-sm">Nura checks for changes when you unlock, when you come back to it and every minute while it is open. Changes made while {here} is locked go out right away and arrive here after the next unlock.</p>
+      {:else}
+        <p>Turn on sync to keep your records the same on every Mac, iPhone and iPad that holds this vault. Each change goes to your iCloud account as encrypted data.</p>
+        <p class="text-muted-foreground text-sm">Another device joins by restoring a backup of this vault and turning on sync there too.</p>
+        <div><Button disabled={busy || !t.available} onclick={turnOn}>{busy ? "Turning on…" : "Turn on sync"}</Button></div>
+      {/if}
+    </section>
+  {/snippet}
+</Section>

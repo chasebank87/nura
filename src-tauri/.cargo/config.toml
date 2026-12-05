@@ -1,4 +1,4 @@
 # Rust's Intel default targets macOS 10.12, which makes the app look for Swift libraries it doesn't ship.
 # Keep this equal to bundle.macOS.minimumSystemVersion in tauri.conf.json.
 [env]
-MACOSX_DEPLOYMENT_TARGET = { value = "13.3", force = true }
+MACOSX_DEPLOYMENT_TARGET = { value = "14.0", force = true }

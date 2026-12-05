@@ -57,6 +57,21 @@ export const trash = {
   purge: (batches: string[], passphrase: string) => call<number>("trash_purge", { batches, passphrase }),
 };
 
+export type Transport = {
+  available: boolean; on: boolean; last_sync: number | null; problem: string | null;
+  waiting: number; too_large: number; damaged: number;
+};
+export type SyncStatus = {
+  enabled: boolean; pending: number; transport: Transport;
+  parked: { table: string; row_id: string; reason: "ahead" | "waiting"; ahead_ms: number; at: number }[];
+  skew: { ahead_ms: number; at: number } | null;
+};
+
+export const sync = {
+  status: () => call<SyncStatus>("sync_status"),
+  turnOn: () => call<SyncStatus>("sync_turn_on"),
+};
+
 export const history = (table: string, id: string) => call<Change[]>("record_history", { table, id });
 
 const kinds: Record<string, [string, string]> = {

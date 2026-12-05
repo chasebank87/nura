@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { places } from "./places";
+  import { shown } from "./places.svelte";
 
   // On a phone the row scrolls sideways, so the page in view starts in view.
   function reveal(nav: HTMLElement) {
@@ -10,7 +10,7 @@
 </script>
 
 <nav class="flex flex-wrap gap-2" aria-label="Settings" {@attach reveal}>
-  {#each places as [name, to] (to)}
+  {#each shown() as [name, to] (to)}
     <a class="pill" href={to} aria-current={page.url.pathname.startsWith(to) ? "page" : undefined}>{name}</a>
   {/each}
 </nav>

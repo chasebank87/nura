@@ -30,7 +30,7 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "13.3",
+      "minimumSystemVersion": "14.0",
       "hardenedRuntime": true,
       "infoPlist": "Info.plist",
       "bundleVersion": "4"

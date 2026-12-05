@@ -10,13 +10,18 @@
 //! field by field.
 
 pub mod apply;
+pub mod bridge;
 pub mod classes;
 pub mod commands;
+pub mod folder;
 pub mod hlc;
+pub mod inbox;
 pub mod keys;
+pub mod outbox;
 pub mod record;
 pub mod repair;
 pub mod triggers;
+pub mod worker;
 
 #[cfg(test)]
 mod convergence_tests;
@@ -32,6 +37,8 @@ mod merge_tests;
 mod repair_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transport_tests;
 #[cfg(test)]
 mod trash_tests;
 
@@ -195,6 +202,21 @@ fn take(clock: &Mutex<Clock>) -> std::sync::MutexGuard<'_, Clock> {
 
 fn plain(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Gives this vault a new device id, if it never stamped a row. A vault folder copied to another Mac
+/// before sync was turned on then starts with its own id on each Mac. Ticket 10 handles copies made later.
+pub fn fresh_device(db: &Connection) -> Result<()> {
+    let stamped: bool = db.query_row(
+        "SELECT enabled OR hlc_last <> '' OR EXISTS (SELECT 1 FROM sync_row) FROM sync_meta WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    if !stamped {
+        db.execute("UPDATE sync_meta SET device_id = lower(hex(randomblob(8))) WHERE id = 1", [])?;
+        attach(db)?;
+    }
+    Ok(())
 }
 
 pub fn enabled(db: &Connection) -> Result<bool> {

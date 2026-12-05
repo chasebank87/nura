@@ -1,7 +1,7 @@
 <script lang="ts">
   import Hero from "$lib/app/Hero.svelte";
   import Notices from "$lib/settings/Notices.svelte";
-  import { places } from "$lib/settings/places";
+  import { shown } from "$lib/settings/places.svelte";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
 </script>
 
@@ -9,7 +9,7 @@
 <SettingsNav />
 <Notices />
 <ul class="places">
-  {#each places as [name, to, detail] (to)}
+  {#each shown() as [name, to, detail] (to)}
     <li><a class="card lift block h-full" href={to}><h2>{name}</h2><p class="text-muted-foreground">{detail}</p></a></li>
   {/each}
 </ul>

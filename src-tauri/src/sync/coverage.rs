@@ -37,6 +37,7 @@ const REGISTERED: &[&str] = include!(concat!(env!("OUT_DIR"), "/commands.rs"));
 const NOT_RUN: &[(&str, &str)] = &[
     ("window_close", "needs a real window; no vault access"),
     ("window_close_heard", "no vault access"),
+    ("sync_turn_on", "needs a build with the iCloud entitlement; transport_tests run `Link::turn_on`"),
     ("vault_lock", "takes a Wry AppHandle to close windows; the test locks the vault the same way"),
     ("vault_unlock_touch", "needs Touch ID; unlocks like vault_unlock_passphrase, which runs"),
     ("vault_enable_touch", "needs Touch ID; writes keys.json only"),

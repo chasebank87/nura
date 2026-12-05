@@ -368,7 +368,6 @@ impl Vault {
     }
 
     /// The sync keys of one generation, derived from the vault key. Needs the vault open.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync_keys(&self, generation: u32) -> Result<crate::sync::keys::SyncKeys> {
         let open = self.open.as_ref().ok_or(AppError::Locked)?;
         let file = self.load_keys()?;
@@ -425,6 +424,8 @@ impl Vault {
     }
 
     pub fn lock(&mut self) {
+        // Changes not sealed yet go to the outbox first, so iCloud gets them while the vault is locked.
+        crate::sync::worker::before_lock(self);
         if let Some(open) = self.open.take() {
             // Committed data is already durable, so a failed checkpoint must not stop locking.
             let _ = db::close(open.db);

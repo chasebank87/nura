@@ -52,6 +52,8 @@ export function explain(error: AppError): string {
 /** Tells other views on screen that records changed. */
 export const changed = new EventTarget();
 const announce = () => changed.dispatchEvent(new Event("change"));
+// Rust sends this after it applied changes from another device, so views refresh as after a local change.
+if (typeof document !== "undefined") document.addEventListener("nura-sync", announce);
 
 /** Everything that can be undone until the app locks. */
 export const undos = new Undos((batch) => call("record_undo", { batch }));

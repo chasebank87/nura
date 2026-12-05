@@ -188,6 +188,7 @@
     "allow-snapshot-restore",
     "allow-storage-usage",
     "allow-sync-status",
+    "allow-sync-turn-on",
     "allow-task-delete",
     "allow-task-get",
     "allow-task-group-add",

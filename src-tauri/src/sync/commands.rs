@@ -3,9 +3,10 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
+use super::{bridge, keys::FIRST_GENERATION, worker};
 use crate::{
-    app::{App, read},
-    error::Result,
+    app::{App, blocking, read},
+    error::{AppError, Result},
 };
 
 /// A fetched record that waits: its clock is too far ahead (`ahead`), or the vault refused it (`waiting`).
@@ -47,6 +48,8 @@ pub struct Status {
     pub parked: Vec<Parked>,
     pub skew: Option<Skew>,
     pub notices: Vec<Notice>,
+    /// The iCloud transport on this device.
+    pub transport: worker::Transport,
 }
 
 pub fn status(db: &Connection) -> Result<Status> {
@@ -90,10 +93,34 @@ pub fn status(db: &Connection) -> Result<Status> {
             })
             .optional()?,
         notices,
+        transport: transport(),
     })
+}
+
+fn transport() -> worker::Transport {
+    match worker::link() {
+        Some(link) => link.transport(bridge::available()),
+        None => worker::Transport::default(),
+    }
 }
 
 #[tauri::command]
 pub async fn sync_status(shared: App<'_>) -> Result<Status> {
     read(&shared, status).await
+}
+
+/// Turns iCloud sync on for this device, from Settings. Nothing syncs until the user does this.
+#[tauri::command]
+pub async fn sync_turn_on(shared: App<'_>) -> Result<Status> {
+    blocking(&shared, |s, _| {
+        let link = worker::link().filter(|_| bridge::available()).ok_or(AppError::Storage)?;
+        let mut vault = s.vault();
+        let keys = vault.sync_keys(FIRST_GENERATION)?;
+        let db = vault.require_open_mut()?;
+        let config = link.turn_on(db, &keys)?;
+        bridge::start(&link.folder, &config)?;
+        link.wake();
+        status(db)
+    })
+    .await
 }
