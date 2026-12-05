@@ -100,3 +100,37 @@ Left open:
 - The worker reads `keys.json` and derives the sync keys on every pass while unlocked, every 5 seconds or after a write.
 
 OCR delegate review (workspace): 26 reviewable files, all reviewed. `README.md`, `scripts/links.test.ts`, `Entitlements.dev.plist` and `transport_tests.rs` were excluded by default. Fixed (High): the sent callback could remove a newer outbox copy that the worker wrote between its read and its remove. That change would have waited for the next unlock. Outbox writes and removals now share one lock. No other Medium or higher findings.
+
+### 2026-12-05, independent review (agent, commit 3d2ffd0)
+
+I read commits ed35c0e and 3f134e7 and looked for data loss in the transport, key handling, metadata leaks, Mac changes with sync off, Swift and Rust races, and memory on a large first sync.
+
+Fixed in 3d2ffd0, each with a test in `sync::transport_tests`:
+
+- High. A queued copy could go over a newer server copy. When `pullData` fetched a record that this device still had in `outbox/`, Swift saved the fetched copy's system fields. The next send then used the newer tag, so CloudKit accepted the stale copy without a `serverRecordChanged`, and the other device's edit was gone from iCloud. Per-field merge put it back only after one of the two devices applied the other's copy. A phone that was locked or lost before then lost the edit for good. `Link::on_fetched` now drops the queued copy and writes a conflict marker, the same path as a refused save, and the worker seals the row again after the merge. Test: `a_fetched_copy_stops_a_queued_older_copy_from_going_over_it`, which failed before the fix with the email field gone from the cloud copy.
+- High. An updated build stayed blocked. `status.json` kept `blocked: true` once a header with a higher `min_reader` arrived. CloudKit delivers that header once, so a build that could read the new format never cleared the flag. It kept emptying the outbox and kept telling the user to update. The status now keeps the header's `min_reader`, and each build compares it with its own format. Test: `updating_this_build_lifts_the_newer_reader_block`.
+- Medium. Sending every row again dropped the zone header. `resend_all` cleared the outbox, header included, and nothing put the header back. After an account change or a deleted zone, the new zone had no `min_reader`. The worker now puts the header back after the resend. If a header is already in the zone, the save conflicts and the copy is dropped. Test: `sending_every_row_again_puts_the_zone_header_back`.
+- Medium. A deleted zone could go unnoticed. The engine's fetch excludes both zones, and the SDK doesn't say whether that scope still reports zone deletions. `pullData` treated `zoneNotFound` as "not made yet" and returned. A send would then make the zone again with only the rows still queued. `pullData` now treats `zoneNotFound` with a saved token as a deleted zone, so every row goes again. This is Swift only. The Rust side (`ZONE_GONE` makes every row go again) already had a test, and the new Swift branch was only compiled, not run against iCloud.
+
+The test stand-in now skips a record whose tag it saved, as `Sync.swift` does. `merge_tests::synced` compares clocks as a map, because a row whose clocks no merge rewrote keeps the triggers' key order.
+
+Open, Medium:
+
+- A backup restore, or a new vault in the same data folder, can leave `sync/config.json` with a vault whose sync is off. The worker then does nothing (`enabled` is false), Swift keeps fetching into `inbox/` with nothing to drain it, and Settings still shows sync as on. Ticket 12 should clear or check the config when the vault is swapped.
+- The first upload seals every dirty row in one pass under the vault lock (`outbox::flush` has no limit, and `before_lock` runs the same flush). On a vault with tens of thousands of rows, the app stalls for seconds, and the list of rows and clock JSON can reach tens of MB. A row limit per pass needs care: rows that are too large are picked again on every pass and could fill the limit.
+- `inbox::drain` caps a pass at 2,000 files but not at a byte total. At the 960 KiB record limit, one pass could hold almost 2 GB. Typical records are a few KiB, but the iPhone 12 (4 GB) needs a byte cap before ticket 13.
+- Outbox files skip the disk flush. After a power loss, APFS can leave a renamed file empty. Swift would send the empty bytes and overwrite the server copy, and other devices would count it as damaged. `on_sent` then removes the empty file, and the row stays dirty with `sync_out` matching its clocks, so it isn't sealed again until the next unlock's `outbox::check`. Swift could refuse to send an empty record, and `settle` could drop the `sync_out` row when a sent digest doesn't match and no outbox file is left.
+- A sign-out followed by a different Apple ID makes every row go to the new account. That is ciphertext only, but on a shared Mac it puts the vault in another person's iCloud. The spec's non-goal of sharing between Apple IDs suggests asking first, or stopping and showing a problem instead.
+
+Open, Low:
+
+- `settle` can remove a `sent/` marker that `on_sent` rewrote between the read and the remove. The row then waits for the next unlock's check and is sent once more.
+- After a purge, the engine still holds pending record saves, and a send in that window gets `zoneNotFound` and saves the zones again before `ns_sync_stop` arrives.
+- `Transport.stop()` doesn't wait for a running `pullData` or for the old engine's last `stateUpdate`. Turning sync on twice in a row can run two pulls on one token file. Each one delivers duplicates and a possibly older token, which only costs a fetch again.
+- If `deliver` fails during a `serverRecordChanged` (disk full), Swift drops the fields and retries with no tag, which conflicts again on every send until the disk has room.
+
+Checked and fine: keys are only in memory while unlocked, and `SyncKeys` wipes them on drop. Nothing logs names, contents or keys. CloudKit sees record type `R`, field `b` and HMAC names only. With sync off, `bridge::launch` returns before anything starts, `before_lock` and `poke` do nothing, and the Sync page is hidden. The only change an existing user gets is the empty `sync_out` table. Inbox files reach the disk before the change token moves past them. Swift callbacks never take the vault lock, and the worker drops it before calling Swift.
+
+Test results after the fixes: `cargo test` 628 passed, 0 failed, 7 ignored. `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` are clean. `bun run check` reports 0 errors and 0 warnings, and `bun test scripts` passes 89 tests. `scripts/mac-sync-dev.sh` built and signed the Mac app, and `tauri ios build --target aarch64-sim --debug` succeeded.
+
+OCR delegate review of the fix: 3 reviewable files (`outbox.rs`, `worker.rs`, `Sync.swift`), all reviewed. The 2 test files were excluded by default. No Critical or High findings.
