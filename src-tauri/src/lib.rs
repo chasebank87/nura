@@ -5,6 +5,10 @@ mod privacy;
 mod records;
 mod reminders;
 mod scan;
+// Dormant in M1: only capture runs in the app. Turning sync on, remote apply and the clock reads have
+// no caller until the transport arrives (spec, milestones M1 and M2).
+#[cfg_attr(not(test), allow(dead_code))]
+mod sync;
 mod vault;
 #[cfg(desktop)]
 mod window_frame;

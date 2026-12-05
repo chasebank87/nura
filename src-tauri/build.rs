@@ -42,6 +42,10 @@ fn register() -> &'static [&'static str] {
     let paths: Vec<String> = found.iter().map(|(m, f)| format!("{m}::{f}")).collect();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("handler.rs");
     fs::write(out, format!("tauri::generate_handler![{}]", paths.join(", "))).unwrap();
+    // The same list by name, for the test that runs every command.
+    let names: Vec<String> = found.iter().map(|(_, f)| format!("{f:?}")).collect();
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("commands.rs");
+    fs::write(out, format!("&[{}]", names.join(", "))).unwrap();
     let mut grants: Vec<String> =
         found.iter().map(|(_, f)| format!("    \"allow-{}\"", f.replace('_', "-"))).collect();
     grants.sort();

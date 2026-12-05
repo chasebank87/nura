@@ -81,12 +81,10 @@ pub struct Batch<'a> {
 impl<'a> Batch<'a> {
     /// `label` names the action for undo and Trash, such as "Delete customer".
     pub fn begin(db: &'a mut Connection, label: &str) -> Result<Self> {
-        Ok(Self {
-            tx: db.transaction()?,
-            id: uuid::Uuid::new_v4().to_string(),
-            label: label.to_owned(),
-            now: now() as i64,
-        })
+        let tx = db.transaction()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::sync::begin_batch(&tx, &id, label)?;
+        Ok(Self { tx, id, label: label.to_owned(), now: now() as i64 })
     }
 
     pub fn create(&self, table: &str, mut row: Row) -> Result<String> {
@@ -158,6 +156,7 @@ impl<'a> Batch<'a> {
 
     pub fn commit(self, id: Option<String>) -> Result<Receipt> {
         let batch = self.id.clone();
+        crate::sync::end_batch(&self.tx)?;
         self.tx.commit()?;
         Ok(Receipt { batch, id })
     }

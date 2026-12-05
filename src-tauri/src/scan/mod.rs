@@ -16,7 +16,7 @@ mod records;
 mod secret;
 mod sheet;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod vision;
 
 use std::{

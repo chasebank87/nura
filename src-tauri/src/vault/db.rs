@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     crate::records::customers::NAME_PARTS,
     crate::records::cms::files::MIGRATION,
     crate::records::customers::MEMBER_ID,
+    crate::sync::MIGRATION,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
@@ -77,6 +78,7 @@ pub fn create(path: &Path, key: &Key) -> Result<Connection> {
     let mut db = connect(path, key, OpenFlags::SQLITE_OPEN_CREATE)?;
     configure(&db)?;
     migrate(&mut db, MIGRATIONS)?;
+    crate::sync::attach(&db)?;
     Ok(db)
 }
 
@@ -107,6 +109,7 @@ fn open_with(path: &Path, key: &Key, keep: bool) -> Result<Connection> {
         snapshot(&db, path, key, version)?;
     }
     migrate(&mut db, MIGRATIONS)?;
+    crate::sync::attach(&db)?;
     Ok(db)
 }
 
@@ -340,7 +343,23 @@ pub fn memory() -> Connection {
     let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
     migrate(&mut db, MIGRATIONS).unwrap();
+    crate::sync::attach(&db).unwrap();
     db
+}
+
+/// A closed vault at the schema before sync, with one customer, for migration tests.
+#[cfg(test)]
+pub fn make_previous(path: &Path, key: &Key) {
+    let before = MIGRATIONS.iter().position(|m| *m == crate::sync::MIGRATION).unwrap();
+    let mut db = connect(path, key, OpenFlags::SQLITE_OPEN_CREATE).unwrap();
+    configure(&db).unwrap();
+    migrate(&mut db, &MIGRATIONS[..before]).unwrap();
+    db.execute(
+        "INSERT INTO customer (id, name, version, created_at, updated_at) VALUES ('c', 'Ada Lark', 1, 0, 0)",
+        [],
+    )
+    .unwrap();
+    close(db).unwrap();
 }
 
 #[cfg(test)]

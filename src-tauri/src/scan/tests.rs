@@ -35,6 +35,16 @@ pub struct Bench {
 
 const PHRASE: &str = "orchard teacup sunday";
 
+/// A printed list of three invented customers, for tests outside this module.
+pub fn printout() -> Vec<u8> {
+    draw(&[one()], 0.0, false)
+}
+
+/// Reading is one job at a time in the app, so tests that read take turns.
+pub fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Bench {
     pub fn new() -> Self {
         let one = ONE.lock().unwrap_or_else(|e| e.into_inner());

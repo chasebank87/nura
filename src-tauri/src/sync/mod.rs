@@ -1,0 +1,184 @@
+//! The dormant sync core: capture of every synced write, stamped with hybrid logical clocks.
+//!
+//! Every connection gets `nura_hlc()` and `nura_stamp(...)`. While sync is on for the vault, TEMP triggers
+//! on each synced table (see `triggers`) write the changed columns' clocks to `sync_row` in the same
+//! transaction as the data, so an edit can't be lost between commit and send. Sync is off until
+//! `enable` runs, and a vault with sync off has no triggers.
+
+pub mod classes;
+pub mod hlc;
+pub mod triggers;
+
+#[cfg(test)]
+mod coverage;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, types::ValueRef};
+
+use crate::error::{AppError, Result};
+use hlc::{Clock, Hlc};
+
+/// `sync_row` holds, for each synced row, its pending clocks and whether it waits to be sent.
+/// `sync_meta` holds this device's id, the newest clock it issued, and whether sync is on.
+/// Both only add to the schema, and running this twice changes nothing.
+pub const MIGRATION: &str = "
+CREATE TABLE IF NOT EXISTS sync_row (
+    tbl TEXT NOT NULL, row_id TEXT NOT NULL,
+    dirty INTEGER NOT NULL DEFAULT 1,
+    clocks TEXT NOT NULL DEFAULT '{}',
+    last_batch TEXT, last_label TEXT,
+    PRIMARY KEY (tbl, row_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS sync_row_dirty ON sync_row (tbl, row_id) WHERE dirty = 1;
+CREATE TABLE IF NOT EXISTS sync_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    device_id TEXT NOT NULL,
+    hlc_last TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT OR IGNORE INTO sync_meta (id, device_id) VALUES (1, lower(hex(randomblob(8))));";
+
+/// Sets up a migrated connection: the clock functions, the batch context, and the triggers when sync is on.
+pub fn attach(db: &Connection) -> Result<()> {
+    let (device, last, enabled): (String, String, bool) =
+        db.query_row("SELECT device_id, hlc_last, enabled FROM sync_meta WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+    let device = u64::from_str_radix(&device, 16).map_err(|_| AppError::Damaged)?;
+    let clock = Arc::new(Mutex::new(Clock::new(device, Hlc::parse(&last))));
+    register(db, &clock)?;
+    db.execute_batch(triggers::CONTEXT)?;
+    if enabled {
+        db.execute_batch(&triggers::create_all())?;
+    }
+    Ok(())
+}
+
+fn register(db: &Connection, clock: &Arc<Mutex<Clock>>) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8;
+    let tick = Arc::clone(clock);
+    db.create_scalar_function("nura_hlc", 0, flags, move |_| Ok(take(&tick).tick(hlc::wall_ms()).encode()))?;
+    let last = Arc::clone(clock);
+    db.create_scalar_function("nura_hlc_last", 0, flags, move |_| Ok(take(&last).last().encode()))?;
+    let stamp = Arc::clone(clock);
+    db.create_scalar_function("nura_stamp", -1, flags, move |ctx| {
+        let mut names: Vec<&str> = vec![];
+        for pair in 0..ctx.len() / 2 {
+            let (name, changed) = (ctx.get_raw(pair * 2), ctx.get_raw(pair * 2 + 1));
+            let on = matches!(changed, ValueRef::Integer(n) if n != 0);
+            // The names come from our own trigger text. Anything else is left out rather than written.
+            if let (true, ValueRef::Text(name)) = (on, name)
+                && let Ok(name) = std::str::from_utf8(name)
+                && plain(name)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let at = take(&stamp).tick(hlc::wall_ms()).encode();
+        let fields: Vec<String> = names.iter().map(|n| format!("\"{n}\":\"{at}\"")).collect();
+        Ok(Some(format!("{{{}}}", fields.join(","))))
+    })?;
+    Ok(())
+}
+
+fn take(clock: &Mutex<Clock>) -> std::sync::MutexGuard<'_, Clock> {
+    clock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn plain(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub fn enabled(db: &Connection) -> Result<bool> {
+    Ok(db.query_row("SELECT enabled FROM sync_meta WHERE id = 1", [], |r| r.get(0))?)
+}
+
+/// Turns sync on for this vault: the triggers start, and every existing row gets a first stamp.
+pub fn enable(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute("UPDATE sync_meta SET enabled = 1", [])?;
+    tx.execute_batch(&triggers::create_all())?;
+    tx.execute_batch(&triggers::seed_all())?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The newest clock this device has issued, as text. Empty before the first.
+pub fn last_clock(db: &Connection) -> Result<String> {
+    Ok(db.query_row("SELECT hlc_last FROM sync_meta WHERE id = 1", [], |r| r.get(0))?)
+}
+
+/// Shows a batch to the triggers, for the rest of the transaction.
+pub fn begin_batch(tx: &Connection, id: &str, label: &str) -> Result<()> {
+    tx.prepare_cached("UPDATE temp.sync_ctx SET batch = ?1, label = ?2")?.execute([id, label])?;
+    Ok(())
+}
+
+/// Clears the batch before its transaction commits, so later writes outside a batch don't carry it.
+pub fn end_batch(tx: &Connection) -> Result<()> {
+    tx.prepare_cached("UPDATE temp.sync_ctx SET batch = NULL, label = NULL")?.execute([])?;
+    Ok(())
+}
+
+/// A row that came from another device, with the clocks it carries as a JSON object.
+pub struct Remote<'a> {
+    pub table: &'a str,
+    pub row_id: &'a str,
+    pub clocks: &'a str,
+}
+
+/// Runs `write` in remote-apply mode. The triggers give the row `remote` names its remote clocks instead
+/// of new ones and leave it clean. Other rows that `write` touches, such as cascades, are stamped as usual.
+pub fn apply_remote<T>(tx: &Connection, remote: &Remote, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    let valid = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(remote.clocks)
+        .is_ok_and(|m| m.values().all(|v| v.as_str().is_some_and(|s| Hlc::parse(s).is_some())));
+    if !valid || classes::table(remote.table).is_none() {
+        return Err(AppError::Storage);
+    }
+    tx.execute(
+        "UPDATE temp.sync_ctx SET remote = 1, tbl = ?1, row_id = ?2, clocks = ?3",
+        [remote.table, remote.row_id, remote.clocks],
+    )?;
+    let out = write();
+    let cleared =
+        tx.execute("UPDATE temp.sync_ctx SET remote = 0, tbl = NULL, row_id = NULL, clocks = NULL", []);
+    let out = out?;
+    cleared?;
+    Ok(out)
+}
+
+/// The stamps of one row: its clocks by name, and whether it waits to be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamps {
+    pub clocks: serde_json::Map<String, serde_json::Value>,
+    pub dirty: bool,
+    pub last_batch: Option<String>,
+    pub last_label: Option<String>,
+}
+
+pub fn stamps(db: &Connection, table: &str, row_id: &str) -> Result<Option<Stamps>> {
+    let found: Option<(String, bool, Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT clocks, dirty, last_batch, last_label FROM sync_row WHERE tbl = ?1 AND row_id = ?2",
+            [table, row_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    found
+        .map(|(clocks, dirty, last_batch, last_label)| {
+            Ok(Stamps {
+                clocks: serde_json::from_str(&clocks).map_err(|_| AppError::Storage)?,
+                dirty,
+                last_batch,
+                last_label,
+            })
+        })
+        .transpose()
+}
