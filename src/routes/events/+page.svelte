@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MediaQuery } from "svelte/reactivity";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import Chip from "$lib/app/Chip.svelte";
@@ -14,7 +15,12 @@
   import Month from "$lib/events/Month.svelte";
 
   const list = new Loaded(events.list);
-  const view = $derived(page.url.searchParams.get("view") === "list" ? "list" : "month");
+  // A phone opens on the list, since a month grid has no room for event names. Either view can still be chosen.
+  const phone = new MediaQuery("max-width: 700px");
+  const view = $derived.by(() => {
+    const asked = page.url.searchParams.get("view");
+    return asked === "list" || asked === "month" ? asked : phone.current ? "list" : "month";
+  });
   const asked = $derived(page.url.searchParams.get("month") ?? "");
   const month = $derived(/^\d{4}-(0[1-9]|1[0-2])$/.test(asked) ? asked : todayText().slice(0, 7));
   const show = (query: string) => goto(query, { replaceState: true, keepFocus: true, noScroll: true });

@@ -1,16 +1,20 @@
 //! The opt-in download of the public CMS plan files from www.cms.gov. It is off until the user turns it on.
 //!
-//! Rust decides what to ask for and checks every path. `swift/CmsDownload.swift` makes the request and
+//! Rust decides what to ask for and checks every path. `swift/shared/CmsDownload.swift` makes the request and
 //! nothing else. Its only input is a checked path, so no customer value can reach it. The zips go to a
 //! temporary folder that is removed once the import ends, and then the same importer as for picked
 //! files reads them.
 
 use std::{
     cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     ffi::{CString, c_char},
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::{Datelike, NaiveDate};
@@ -44,6 +48,10 @@ const CHECKED: &str = "cms_download_checked";
 const SUCCEEDED: &str = "cms_download_ok";
 const FAILURE: &str = "cms_download_failure";
 const REVIEW: &str = "cms_download_review";
+/// The states each year's downloaded data covers on this device, when it covers fewer than all.
+const SCOPE: &str = "cms_download_scope";
+/// States the user asked for on top of the ones where customers live.
+const MORE: &str = "cms_download_more";
 
 /// A path that may be requested from www.cms.gov: one of the two release pages, or a zip under
 /// `/files/zip/`. It never has a query string.
@@ -102,6 +110,8 @@ pub enum Failure {
     Moved,
     /// The downloaded files could not be imported.
     Unreadable,
+    /// An iPhone or iPad keeps only the states where customers live, and no customer has a county or ZIP.
+    NoStates,
 }
 
 impl Failure {
@@ -115,6 +125,7 @@ impl Failure {
             Self::Status => "status",
             Self::Moved => "moved",
             Self::Unreadable => "unreadable",
+            Self::NoStates => "no_states",
         }
     }
 }
@@ -131,7 +142,7 @@ pub trait Web {
     fn request(&self, path: &Checked, head: bool) -> std::result::Result<Reply, Failure>;
 }
 
-// SAFETY: these match swift/CmsDownload.swift. The body is allocated there and freed with `ns_cms_free`.
+// SAFETY: these match swift/shared/CmsDownload.swift. The body is allocated there and freed with `ns_cms_free`.
 unsafe extern "C" {
     fn ns_cms_free(bytes: *mut u8);
     fn ns_cms_request(
@@ -145,7 +156,7 @@ unsafe extern "C" {
     ) -> *mut u8;
 }
 
-/// www.cms.gov through `swift/CmsDownload.swift`.
+/// www.cms.gov through `swift/shared/CmsDownload.swift`.
 pub struct Cms;
 
 impl Web for Cms {
@@ -395,6 +406,96 @@ pub struct Status {
     pub failure: Option<String>,
     /// Releases waiting for the user, one per year. Empty while the download is off.
     pub reviews: Vec<Review>,
+    /// On iPhone and iPad, the two-digit state codes this device keeps plan data for. None on the Mac,
+    /// which keeps every state.
+    pub states: Option<Vec<String>>,
+    /// The states the user added on this device, on top of the ones where customers live.
+    pub more: Vec<String>,
+}
+
+/// The states where customers live: from the county, or from every county the ZIP can be in.
+pub fn customer_states(db: &Connection) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let mut statement = db.prepare("SELECT county_fips, zip FROM customer WHERE deleted_at IS NULL")?;
+    let rows =
+        statement.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))?;
+    for row in rows {
+        let (county, zip) = row?;
+        match (county, zip) {
+            (Some(county), _) if county.len() == 5 => {
+                out.insert(county[..2].to_owned());
+            }
+            (_, Some(zip)) => {
+                let five: String = zip.chars().filter(char::is_ascii_digit).take(5).collect();
+                out.extend(crate::records::counties::candidates(&five).iter().map(|c| c[..2].to_owned()));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn more(db: &Connection) -> Result<BTreeSet<String>> {
+    Ok(settings::get(db, MORE)?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+}
+
+/// The states this device keeps plan data for, or None for every state (the Mac).
+fn wanted(db: &Connection) -> Result<Option<BTreeSet<String>>> {
+    if !cfg!(target_os = "ios") {
+        return Ok(None);
+    }
+    let mut all = customer_states(db)?;
+    all.extend(more(db)?);
+    Ok(Some(all))
+}
+
+/// Sets the states the user added. Each is a two-digit state code that has counties.
+pub fn set_more(db: &Connection, states: &[String]) -> Result<Status> {
+    let mut kept = BTreeSet::new();
+    for state in states {
+        if !crate::records::counties::state_known(state) {
+            return crate::error::invalid("states", crate::error::Reason::NotAllowed);
+        }
+        kept.insert(state.clone());
+    }
+    settings::set(db, MORE, &serde_json::to_string(&kept).map_err(|_| AppError::Storage)?)?;
+    status(db)
+}
+
+fn scopes(db: &Connection) -> Result<BTreeMap<i64, BTreeSet<String>>> {
+    Ok(settings::get(db, SCOPE)?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+}
+
+/// The states a year's stored data covers. None for every state, or for no data.
+fn scope(db: &Connection, year: i64) -> Result<Option<BTreeSet<String>>> {
+    Ok(scopes(db)?.remove(&year))
+}
+
+/// Records what a year's data now covers. None means every state, as after a file import.
+pub fn set_scope(db: &Connection, year: i64, states: Option<&BTreeSet<String>>) -> Result<()> {
+    let mut all = scopes(db)?;
+    match states {
+        Some(states) => all.insert(year, states.clone()),
+        None => all.remove(&year),
+    };
+    if all.is_empty() {
+        return settings::clear(db, SCOPE);
+    }
+    settings::set(db, SCOPE, &serde_json::to_string(&all).map_err(|_| AppError::Storage)?)
+}
+
+/// What a check is doing, for the progress line. One check runs at a time.
+static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    pub year: i64,
+    /// `checking`, `landscape`, `pbp`, `reading` or `saving`.
+    pub step: &'static str,
+}
+
+fn progress(year: i64, step: &'static str) {
+    *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Progress { year, step });
 }
 
 pub fn status(db: &Connection) -> Result<Status> {
@@ -406,6 +507,8 @@ pub fn status(db: &Connection) -> Result<Status> {
         succeeded_at: number(SUCCEEDED)?,
         failure: settings::get(db, FAILURE)?,
         reviews: if on { reviews(db)?.into_iter().filter(|r| !r.dismissed).collect() } else { vec![] },
+        states: wanted(db)?.map(|s| s.into_iter().collect()),
+        more: more(db)?.into_iter().collect(),
     })
 }
 
@@ -517,6 +620,8 @@ struct Run<'a, A: Access, W: Web> {
     temp: &'a Path,
     landscape_page: Option<String>,
     outcome: Outcome,
+    /// The states this device keeps, or None for every state.
+    states: Option<BTreeSet<String>>,
 }
 
 impl<A: Access, W: Web> Run<'_, A, W> {
@@ -562,6 +667,7 @@ impl<A: Access, W: Web> Run<'_, A, W> {
     /// Checks one year, and downloads and imports it when the files changed. `force` imports even a
     /// release that leaves data out, after the user looked at it.
     fn year(&mut self, year: i64, force: bool) -> std::result::Result<(), Stop> {
+        progress(year, "checking");
         if self.landscape_page.is_none() {
             self.landscape_page = Some(self.page(LANDSCAPE_PAGE)?.ok_or(Failure::Moved)?);
         }
@@ -575,25 +681,43 @@ impl<A: Access, W: Web> Run<'_, A, W> {
         if let Some(pbp) = &pbp {
             heads.push(self.head(pbp)?);
         }
-        let (kept, review) = self.vault.with(|db| Ok((stored(db, year)?, waiting(db, year)?)))?;
+        let (kept, review, covered) =
+            self.vault.with(|db| Ok((stored(db, year)?, waiting(db, year)?, scope(db, year)?)))?;
+        // The states to keep. Data that covers every state stays that way, and a device never drops a
+        // state it has, so a customer who moves away doesn't make a release look like a loss.
+        let states = match (&self.states, &kept, &covered) {
+            (None, ..) | (Some(_), Some(_), None) => None,
+            (Some(wanted), _, Some(had)) => Some(wanted.union(had).cloned().collect::<BTreeSet<_>>()),
+            (Some(wanted), None, None) => Some(wanted.clone()),
+        };
+        let has_states = match (&states, &covered) {
+            (None, _) => true,
+            (Some(want), Some(had)) => want.is_subset(had),
+            (Some(_), None) => kept.is_none(),
+        };
         let reviewed = review.is_some_and(|r| same(&r.files, &heads));
         // The user accepted the files they reviewed. Files that changed since then are reviewed again.
         let force = force && reviewed;
-        if !force && (kept.as_deref().is_some_and(|k| same(k, &heads)) || reviewed) {
+        if !force && has_states && (kept.as_deref().is_some_and(|k| same(k, &heads)) || reviewed) {
             self.outcome.unchanged.push(year);
             return Ok(());
         }
         let folder = Folder::new(self.temp)?;
+        progress(year, "landscape");
         let landscape = self.save(&folder, &land, &heads[0])?;
+        progress(year, "pbp");
         let pbp = match &pbp {
             Some(path) => Some(self.save(&folder, path, &heads[1])?),
             None => None,
         };
-        let parsed = files::read(&Request { year, landscape, pbp, origin: Origin::Download });
+        progress(year, "reading");
+        let parsed =
+            files::read(&Request { year, landscape, pbp, origin: Origin::Download, states: states.clone() });
         drop(folder);
         if !parsed.preview.ready {
             return Err(Failure::Unreadable.into());
         }
+        progress(year, "saving");
         let done = self.vault.with(|db| {
             let lost = losses(db, &parsed)?;
             if !force && !lost.none() {
@@ -610,6 +734,7 @@ impl<A: Access, W: Web> Run<'_, A, W> {
                 return Ok(None);
             }
             let stored = files::store(db, &parsed)?;
+            set_scope(db, year, states.as_ref())?;
             forget(db, year)?;
             Ok(Some(Imported { year, release: stored.release, plans: stored.plans }))
         })?;
@@ -629,6 +754,22 @@ pub fn check<A: Access, W: Web>(
     manual: bool,
     only: Option<i64>,
 ) -> Result<Outcome> {
+    let states = vault.with(|db| wanted(db))?;
+    check_states(vault, web, temp, now, today, manual, only, states)
+}
+
+/// `check` for a device that keeps only some states, such as an iPhone (owner decision 8).
+#[allow(clippy::too_many_arguments)]
+pub fn check_states<A: Access, W: Web>(
+    vault: &A,
+    web: &W,
+    temp: &Path,
+    now: u64,
+    today: NaiveDate,
+    manual: bool,
+    only: Option<i64>,
+    states: Option<BTreeSet<String>>,
+) -> Result<Outcome> {
     let start = vault.with(|db| status(db))?;
     let idle = |status| Outcome {
         ran: false,
@@ -644,7 +785,13 @@ pub fn check<A: Access, W: Web>(
     }
     sweep(temp);
     vault.with(|db| settings::set(db, CHECKED, &now.to_string()))?;
-    let mut run = Run { vault, web, temp, landscape_page: None, outcome: idle(start) };
+    if states.as_ref().is_some_and(BTreeSet::is_empty) {
+        vault.with(|db| settings::set(db, FAILURE, Failure::NoStates.as_str()))?;
+        let mut outcome = idle(vault.with(|db| status(db))?);
+        outcome.ran = true;
+        return Ok(outcome);
+    }
+    let mut run = Run { vault, web, temp, landscape_page: None, outcome: idle(start), states };
     run.outcome.ran = true;
     let years = only.map_or_else(|| years(today), |y| vec![y]);
     let result = years.into_iter().try_for_each(|year| run.year(year, only.is_some()));
@@ -675,6 +822,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RUNNING.store(false, Ordering::SeqCst);
     }
 }
@@ -722,6 +870,18 @@ pub async fn cms_download_dismiss(shared: App<'_>, year: i64) -> Result<Status> 
 #[tauri::command]
 pub async fn cms_download_check(shared: App<'_>, manual: bool) -> Result<Outcome> {
     blocking(&shared, move |s, epoch| run_check(s, epoch, manual, None)).await
+}
+
+/// What the running check is doing, or nothing.
+#[tauri::command]
+pub async fn cms_download_progress() -> Result<Option<Progress>> {
+    Ok(PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+/// Sets the states an iPhone or iPad keeps on top of the ones where customers live.
+#[tauri::command]
+pub async fn cms_download_states(shared: App<'_>, more: Vec<String>) -> Result<Status> {
+    write(&shared, move |db| set_more(db, &more)).await
 }
 
 /// Imports the release the user reviewed, even though it leaves data out.
@@ -1297,5 +1457,116 @@ mod tests {
         run(&db, &Fake::site("202611", &[("H0001", "Example Gold")]), temp.path(), 1, true);
         assert!(!left.exists());
         assert!(other.exists(), "only Nura's folders are removed");
+    }
+
+    /// A Landscape zip with one plan in Warren County, Ohio, and one in Allegheny County, Pennsylvania.
+    fn two_states(release: &str) -> Fake {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = HEADER.to_owned();
+        for (id, state, county, name) in
+            [("H0001", "OH", "Warren", "Ohio Gold"), ("H0002", "PA", "Allegheny", "Penn Silver")]
+        {
+            text += &line(
+                "2027",
+                "MA",
+                state,
+                county,
+                (id, "001", "0"),
+                name,
+                "HMO",
+                "Not Applicable",
+                "No",
+                ("Not Applicable", "Not Applicable", "$10.00 ", "Not Applicable", "$5,900.00 "),
+                "4.0",
+            );
+        }
+        let path = dir.path().join("x.zip");
+        let name = format!("CY2027_Landscape_{release}/CY2027_Landscape_{release}.csv");
+        zip_of(&path, &[(name.as_str(), text.as_bytes())]);
+        Fake::default()
+            .with(LANDSCAPE_PAGE, 200, landscape_page(release))
+            .with(&pbp_page(2027), 404, "")
+            .with(&pbp_page(2026), 404, "")
+            .with(&format!("/files/zip/cy2027-landscape-{release}.zip"), 200, fs::read(path).unwrap())
+    }
+
+    fn names(db: &RefCell<Connection>) -> Vec<String> {
+        let db = db.borrow();
+        let mut statement =
+            db.prepare("SELECT name FROM cms_plan WHERE plan_year = 2027 ORDER BY name").unwrap();
+        statement.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    fn states(list: &[&str]) -> Option<BTreeSet<String>> {
+        Some(list.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn customers_states_come_from_their_county_or_every_county_their_zip_can_be_in() {
+        let mut db = memory();
+        let save = |db: &mut Connection, patch| {
+            crate::records::customers::save(db, None, patch, None, None).unwrap()
+        };
+        save(&mut db, crate::row! { "name" => "Ann", "county_fips" => "39165" });
+        save(&mut db, crate::row! { "name" => "Bea", "zip" => "15213" });
+        save(&mut db, crate::row! { "name" => "Cal" });
+        assert_eq!(customer_states(&db).unwrap(), states(&["39", "42"]).unwrap());
+        // The Mac keeps every state, so it sends no list.
+        assert_eq!(status(&db).unwrap().states, None);
+        assert!(set_more(&db, &["99".into()]).is_err(), "not a state");
+        assert_eq!(set_more(&db, &["06".into()]).unwrap().more, ["06"]);
+    }
+
+    #[test]
+    fn an_iphone_keeps_only_its_customers_states_and_adds_a_state_when_one_is_wanted() {
+        let db = on(memory());
+        let temp = tempfile::tempdir().unwrap();
+        let web = two_states("202611");
+        let at = |n, wanted| check_states(&db, &web, temp.path(), n, day(NOV), true, None, wanted).unwrap();
+
+        let first = at(1, states(&["39"]));
+        assert_eq!(first.imported.len(), 1);
+        assert_eq!(names(&db), ["Ohio Gold"], "only the plan sold in Ohio");
+        assert_eq!(scope(&db.borrow(), 2027).unwrap(), states(&["39"]));
+        let areas = count(&db.borrow(), "SELECT count(*) FROM cms_area WHERE county_fips NOT LIKE '39%'", []);
+        assert_eq!(areas.unwrap(), 0);
+
+        // Same files, same states: nothing is downloaded again.
+        let gets = web.gets().len();
+        assert_eq!(at(2, states(&["39"])).unchanged, [2027]);
+        assert_eq!(web.gets().len() - gets, 2, "only the two pages");
+
+        // A customer in Pennsylvania: the same release is read again for both states.
+        let both = at(3, states(&["39", "42"]));
+        assert_eq!(both.imported.len(), 1);
+        assert_eq!(names(&db), ["Ohio Gold", "Penn Silver"]);
+
+        // Fewer states later never drops data the iPhone has, and is no loss to review.
+        let fewer = at(4, states(&["42"]));
+        assert_eq!(fewer.unchanged, [2027]);
+        assert!(fewer.status.reviews.is_empty());
+        assert_eq!(names(&db), ["Ohio Gold", "Penn Silver"]);
+
+        // No customer with a place: nothing to download, and the page says why.
+        let none = at(5, states(&[]));
+        assert_eq!(none.status.failure.as_deref(), Some("no_states"));
+        assert_eq!(names(&db), ["Ohio Gold", "Penn Silver"], "data stays");
+    }
+
+    #[test]
+    fn data_for_every_state_stays_whole_on_an_iphone() {
+        let db = on(memory());
+        let temp = tempfile::tempdir().unwrap();
+        let web = two_states("202611");
+        // A Landscape zip imported from a file, or a download made before, covers every state.
+        check_states(&db, &web, temp.path(), 1, day(NOV), true, None, None).unwrap();
+        assert_eq!(names(&db).len(), 2);
+        let later = check_states(&db, &web, temp.path(), 2, day(NOV), true, None, states(&["39"])).unwrap();
+        assert_eq!(later.unchanged, [2027]);
+        let newer = two_states("202612");
+        let next = check_states(&db, &newer, temp.path(), 3, day(NOV), true, None, states(&["39"])).unwrap();
+        assert_eq!(next.imported.len(), 1);
+        assert_eq!(names(&db).len(), 2, "a new release keeps every state too");
+        assert_eq!(scope(&db.borrow(), 2027).unwrap(), None);
     }
 }

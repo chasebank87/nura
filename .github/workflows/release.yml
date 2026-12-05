@@ -4,6 +4,7 @@ name: release
 #
 # Environment "release": limited to v* tags, with a required reviewer. Its secrets:
 #   APPLE_DEVELOPER_ID_APP_P12 (base64 .p12), APPLE_P12_PASSWORD,
+#   APPLE_DEVELOPER_ID_PROFILE (base64 "Nura Developer ID" provisioning profile, for iCloud sync),
 #   APPLE_API_KEY_P8 (base64), APPLE_API_KEY_ID, APPLE_API_ISSUER
 on:
   push:
@@ -63,6 +64,17 @@ jobs:
           while IFS= read -r line; do existing+=("$(echo "$line" | tr -d '" ')"); done < <(security list-keychains -d user)
           security list-keychains -d user -s "$keychain" "${existing[@]}"
           rm -f "$RUNNER_TEMP"/identity.p12 "$RUNNER_TEMP"/identity.pem "$RUNNER_TEMP"/transport.p12
+      - name: Provisioning profile
+        # The Developer ID profile with iCloud and push. The app embeds it, so sync works in this build.
+        env:
+          PROFILE: ${{ secrets.APPLE_DEVELOPER_ID_PROFILE }}
+        run: |
+          [ -n "$PROFILE" ] || { echo "::error::APPLE_DEVELOPER_ID_PROFILE is missing from the release environment"; exit 1; }
+          umask 077
+          file="$RUNNER_TEMP/nura.provisionprofile"
+          printf '%s' "$PROFILE" | tr -d ' \n\r' | base64 --decode > "$file"
+          security cms -D -i "$file" > /dev/null || { echo "::error::APPLE_DEVELOPER_ID_PROFILE isn't a provisioning profile"; exit 1; }
+          echo "NURA_MAC_PROFILE=$file" >> "$GITHUB_ENV"
       - name: Notarization profile
         env:
           KEY: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -97,7 +109,9 @@ jobs:
           pkill -x nura || true
       - name: Remove the keychain
         if: always()
-        run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2> /dev/null || true
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/nura.provisionprofile"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nura

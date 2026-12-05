@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { activities, type Activity, type Search, type Sort } from "$lib/activities/api";
   import TypeIcon from "$lib/activities/TypeIcon.svelte";
   import { call } from "$lib/app/call";
@@ -21,6 +22,9 @@
   const before = recall<Kept>("list:activities");
   let search = $state<Search>(before?.search ?? { text: "", type_id: null, customer_id: null, oldest_first: false, sort: "date", limit: 100 });
   let view = $state<"cards" | "table">(before?.view ?? "cards");
+  // A phone has no room for the wide table, so it always shows cards. The chosen view comes back on a wider screen.
+  const phone = new MediaQuery("max-width: 700px");
+  const shownView = $derived(phone.current ? "cards" : view);
   // Whole rows, because a selection can hold more than the page shows.
   let selected = $state.raw<Activity[]>(before?.selected ?? []);
   const picked = $derived(new Set(selected.map((a) => a.id)));
@@ -102,24 +106,26 @@
       <section class="card"><Empty title="Nothing logged yet" detail="Log a call, an email or a visit and it shows up here."><Button href="/activities/new">Log activity</Button></Empty></section>
     {:else}
       <div class="grid gap-2.5">
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="tools flex flex-wrap items-center gap-2">
           <Input class="min-w-52 max-w-80 flex-1" type="search" placeholder="Search this list" aria-label="Search this list" value={search.text} oninput={(e) => narrow({ text: e.currentTarget.value })} />
           <SavedViews name="activities" {now} {apply} />
           <div class="ml-auto flex flex-wrap items-center gap-2">
             <ExportList list="activities" count={found.total} ids={async () => (await everyMatch(found.total)).map((a) => a.id)} />
-            <div class="segment" role="group" aria-label="View">
-              <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
-              <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
-            </div>
+            {#if !phone.current}
+              <div class="segment" role="group" aria-label="View">
+                <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
+                <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
+              </div>
+            {/if}
           </div>
         </div>
-        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filters">
+        <div class="filters flex flex-wrap gap-1.5" role="group" aria-label="Filters">
           <button type="button" class="pill" aria-pressed={search.type_id === null} onclick={() => narrow({ type_id: null })}>All {found.types.reduce((n, t) => n + t.count, 0).toLocaleString()}</button>
           {#each found.types as t (t.id)}<button type="button" class="pill" aria-pressed={search.type_id === t.id} onclick={() => narrow({ type_id: t.id })}>{t.name} {t.count.toLocaleString()}</button>{/each}
         </div>
       </div>
       {#if found.total > 0}
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+        <div class="order flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
           <label class="flex items-center gap-2 font-semibold"><input type="checkbox" class="tick" checked={selected.length === found.total} indeterminate={selected.length > 0 && selected.length < found.total}
             onchange={(e) => selectAll(e.currentTarget.checked, found.total)} />Select all {found.total.toLocaleString()}</label>
           <label class="flex items-center gap-2 font-semibold">Sort by
@@ -132,7 +138,7 @@
         <section class="card"><Empty mood="happy" title="Nothing matches" detail="Try another word or filter."><button type="button" class="pill" onclick={() => narrow({ text: "", type_id: null })}>Clear search and filters</button></Empty></section>
       {:else}
         <section class="card">
-          {#if view === "cards"}
+          {#if shownView === "cards"}
             {#each grouped(found.rows) as group, i (i)}
               <h2 class="text-muted-foreground mt-4 mb-2 first:mt-0">{group.title}</h2>
               {#each group.rows as a (a.id)}
@@ -158,7 +164,7 @@
           {#if found.rows.length < found.total}<Button variant="secondary" onclick={() => (search = { ...search, limit: search.limit + 200 })}>Show more</Button>{/if}
         </div>
         {#if selected.length}
-          <div class="note flex flex-wrap items-center gap-2" role="status"><b class="mr-auto">{plural(selected.length, "activity", "activities")} selected</b>
+          <div class="note chosen flex flex-wrap items-center gap-2" role="status"><b class="mr-auto">{plural(selected.length, "activity", "activities")} selected</b>
             <ExportList list="activities" count={selected.length} ids={() => selected.map((a) => a.id)} />
             <Button size="sm" disabled={people.length === 0} onclick={() => goto("/tasks/group", { state: { customers: people } })}>Add tasks for {plural(people.length, "customer")}</Button>
           </div>
@@ -179,4 +185,15 @@
   th { padding: 10px 8px; text-align: left; font-size: 13px; color: var(--muted-foreground); }
   td { padding: 12px 8px; border-top: 1px solid var(--secondary); white-space: nowrap; }
   .notes { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+  /* Phones: the search box takes its own row, and the bar for selected activities stays in view above the tab bar. */
+  @media (max-width: 700px) {
+    .tools > :global(input[type="search"]) { flex-basis: 100%; max-width: none; }
+    .filters { flex-wrap: nowrap; margin-inline: -12px; padding: 2px 12px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+    .filters::-webkit-scrollbar { display: none; }
+    .filters > :global(*) { flex: none; }
+    .order { column-gap: 8px; }
+    .order > label:has(:global(.select)) { flex: 1; min-width: 0; }
+    .order :global(.select) { flex: 1; min-width: 0; }
+    .chosen { position: sticky; z-index: 5; bottom: -10px; background: var(--popover); box-shadow: var(--shadow-float); }
+  }
 </style>

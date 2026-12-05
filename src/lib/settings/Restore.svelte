@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Chip from "$lib/app/Chip.svelte";
+  import { here } from "$lib/app/device";
   import { instant } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
+  import { bio } from "$lib/vault/api";
   import { backups, bytes, say, type Chosen } from "./api";
   import Passphrase from "./Passphrase.svelte";
   import Working from "./Working.svelte";
@@ -50,8 +52,8 @@
     <Passphrase bind:value={passphrase} label="Passphrase this backup was made with" />
     <p class="text-muted-foreground text-sm">
       The whole backup is checked before anything changes.
-      {#if hasVault}The vault on this Mac is kept for 30 days.{/if}
-      Nura locks when it finishes. Unlock it with this passphrase, then turn on Touch ID again.
+      {#if hasVault}The vault on {here} is kept for 30 days.{/if}
+      Nura locks when it finishes. Unlock it with this passphrase, then turn on {bio.name} again.
     </p>
   {:else}
     <p>Choose a file that ends in .nurabackup.</p>

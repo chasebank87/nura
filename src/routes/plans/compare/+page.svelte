@@ -7,6 +7,7 @@
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
+  import { here, ios } from "$lib/app/device";
   import { parseMoney, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import Pick from "$lib/app/Pick.svelte";
@@ -15,13 +16,16 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { counties, countyText, customers } from "$lib/customers/api";
-  import { comparison, dataAge, salesYear } from "$lib/plans/api";
+  import { cmsDownload, comparison, dataAge, salesYear } from "$lib/plans/api";
   import {
     MOST, addPlan, ageNotice, cellNote, keyOf, keyText, premiumOf, removePlan, replacePlan, shownGroups, snpName, sourceText,
     type Cell, type Filters, type Key, type Sort,
   } from "$lib/plans/compare";
 
   const people = new Loaded(customers.list);
+  // iPhone and iPad keep plan data for some states only (owner decision 8).
+  let kept = $state<string[] | null>(null);
+  if (ios) void cmsDownload.status().then((d) => (kept = d.states)).catch(() => {});
   const places = new Loaded(counties);
   let year = $state(Number(page.url.searchParams.get("year")) || salesYear(todayText()));
   let customer = $state(page.url.searchParams.get("customer") ?? "");
@@ -102,8 +106,19 @@
   let pane = $state<"plans" | "compare">("plans");
   // True while plan columns are hidden to the right, so the frame shows a fade.
   let edgeMore = $state(false);
+  // On a phone the comparison shows one plan at a time. `showing` is the plan in view.
+  let frameEl = $state<HTMLElement>();
+  let showing = $state(0);
+  const planWidth = (frame: HTMLElement) => frame.querySelector<HTMLElement>("thead th.plan")?.offsetWidth || 1;
+  function showPlan(i: number) {
+    frameEl?.scrollTo({ left: i * planWidth(frameEl), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
   function watchEdge(frame: HTMLElement) {
-    const look = () => (edgeMore = frame.scrollWidth - frame.clientWidth - frame.scrollLeft > 4);
+    frameEl = frame;
+    const look = () => {
+      edgeMore = frame.scrollWidth - frame.clientWidth - frame.scrollLeft > 4;
+      showing = Math.round(frame.scrollLeft / planWidth(frame));
+    };
     const watcher = new ResizeObserver(look);
     watcher.observe(frame);
     const table = frame.querySelector("table");
@@ -122,6 +137,7 @@
     frame.addEventListener("focusin", reveal);
     look();
     return () => {
+      if (frameEl === frame) frameEl = undefined;
       watcher.disconnect();
       frame.removeEventListener("scroll", look);
       frame.removeEventListener("focusin", reveal);
@@ -185,7 +201,7 @@
   const shown = (cell: Cell) => (cell.kind === "unknown" ? "Unknown" : cell.text);
 </script>
 
-<Hero title="Compare plans" detail="Pick a county, then tick up to {MOST} plans to compare. Uses the CMS data on this Mac.">
+<Hero title="Compare plans" detail="Pick a county, then tick up to {MOST} plans to compare. Uses the CMS data on {here}.">
   {#snippet actions()}
     {#if customer}<Button variant="secondary" href="/customers/{customer}">Back to customer</Button>{/if}
     <Button variant="secondary" href="/plans">Back to plans</Button>
@@ -193,7 +209,7 @@
 </Hero>
 
 <div class="grid gap-2">
-  <section class="card flex flex-wrap items-end gap-3">
+  <section class="card context flex flex-wrap items-end gap-3">
     <label class="grid w-28 gap-1.5 font-semibold">Plan year
       <Pick bind:value={() => String(year), (v) => (year = Number(v))} options={years.map((y) => [String(y), String(y)] as const)} />
     </label>
@@ -243,10 +259,24 @@
           <Empty mood="happy" title="Pick a customer or a county" detail="The list shows the plans sold in that county." />
         {/if}
       </section>
+    {:else if !l.dataset && ios}
+      <section class="card">
+        <Empty mood="happy" title="No plan data on {here} for {year}" detail="Nura can download the {year} plans from cms.gov for the states where your customers live.">
+          <Button href={(l.county ?? county) ? `/settings/plan-data?add=${(l.county ?? county).slice(0, 2)}` : "/settings/plan-data"}>Get plan data</Button>
+        </Empty>
+      </section>
     {:else if !l.dataset}
       <section class="card">
         <Empty mood="happy" title="No CMS data for {year}" detail="Import the CMS Landscape and PBP files for {year} to compare plans.">
           <Button href="/settings/plan-data">{l.download ? "Download or import CMS data" : "Import CMS data"}</Button>
+        </Empty>
+      </section>
+    {:else if l.total === 0 && kept && l.county && !kept.includes(l.county.slice(0, 2))}
+      {@const code = l.county.slice(0, 2)}
+      {@const state = places.data?.find((s) => s.fips === code)?.name ?? "this state"}
+      <section class="card">
+        <Empty mood="happy" title="No {state} plans on {here}" detail="{here[0].toUpperCase()}{here.slice(1)} keeps plan data only for the states where your customers live.">
+          <Button href="/settings/plan-data?add={code}">Get {state} plans</Button>
         </Empty>
       </section>
     {:else if l.total === 0}
@@ -339,7 +369,7 @@
                     {@const name = nameOf(k)}
                     <li class="picked-chip">
                       <span class="truncate" title={name}>{name}</span>
-                      <button type="button" class="drop" aria-label="Remove {name}" onclick={() => (chosen = removePlan(chosen, k))}><X class="size-3.5" /></button>
+                      <button type="button" class="drop reach" aria-label="Remove {name}" onclick={() => (chosen = removePlan(chosen, k))}><X class="size-3.5" /></button>
                     </li>
                   {/each}
                 </ul>
@@ -370,6 +400,14 @@
                   {#if g}
                     {@const ghost = g.plans.length === 1}
                     {@const groups = shownGroups(g.groups, hideSame && g.plans.length > 1)}
+                    {#if g.plans.length > 1}
+                      <div class="pager mt-3" role="group" aria-label="Plans">
+                        {#each g.plans as p, i (keyText(keyOf(p)))}
+                          <button type="button" class="dot reach" aria-label="Show {p.name}" aria-current={showing === i ? "true" : undefined} onclick={() => showPlan(i)}></button>
+                        {/each}
+                        <span class="text-muted-foreground ml-1 text-sm" aria-live="polite">Plan {Math.min(showing, g.plans.length - 1) + 1} of {g.plans.length}</span>
+                      </div>
+                    {/if}
                     <div class="edge mt-3" class:more={edgeMore}>
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                     <div class="frame" class:busy={gridBusy} tabindex="0" role="region" aria-label="Plan comparison" aria-busy={gridBusy} {@attach watchEdge}>
@@ -461,6 +499,8 @@
 </Ask>
 
 <style>
+  /* Phones: every picker takes the full row, so they line up. */
+  @container page (width < 500px) { .context > :global(label), .context > :global(div) { width: 100%; } }
   .old { color: var(--warn); }
 
   /* The picker and the comparison: side by side when there is room, one at a time when there isn't. */
@@ -472,7 +512,7 @@
     .work { grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); }
     .switch, .tray { display: none; }
     /* The list scrolls with the page. The comparison pins once the header has scrolled away, and fits the window. */
-    .matrix { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow: hidden; }
+    .matrix { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100dvh - 32px); overflow: hidden; }
     .picker .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .picker .fields > .wide { grid-column: 1 / -1; }
     .matrix .edge { flex: 1 1 auto; min-height: 0; }
@@ -493,7 +533,7 @@
   /* The name gets the whole width. Its figures sit on a line below it, or beside it when the list is wide. */
   .row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: start; padding: 10px 12px; border-radius: 1rem; cursor: pointer; }
   .row b { text-wrap: balance; }
-  .row:hover { background: color-mix(in srgb, var(--section-soft) 50%, transparent); }
+  @media (hover: hover) { .row:hover { background: color-mix(in srgb, var(--section-soft) 50%, transparent); } }
   .row.picked { background: var(--section-soft); }
   .row:has(.tick:disabled) { cursor: default; }
   /* Three small figures under the name, each with its label above it. */
@@ -511,7 +551,7 @@
   .tray { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 8px 8px 8px 12px; border-radius: 99px; background: var(--card); box-shadow: var(--shadow-float); }
   .picked-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 14rem; padding: 2px 4px 2px 10px; border-radius: 99px; background: var(--section-soft); font-size: 12.5px; font-weight: 700; }
   .drop { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 99px; color: var(--muted-foreground); }
-  .drop:hover { background: var(--card); color: var(--foreground); }
+  @media (hover: hover) { .drop:hover { background: var(--card); color: var(--foreground); } }
 
   /* Empty matrix */
   .blank { display: grid; }
@@ -524,7 +564,7 @@
   .edge { position: relative; min-height: 0; display: flex; flex-direction: column; }
   .edge.more::after { content: ""; position: absolute; inset: 0 12px 12px auto; width: 44px; border-radius: 0 1rem 1rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
   /* Keyboard focus scrolls clear of the sticky label column. */
-  .frame { scroll-padding-inline-start: 10rem; overflow: auto; max-height: calc(100vh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
+  .frame { scroll-padding-inline-start: 10rem; overflow: auto; max-height: calc(100dvh - 220px); border-radius: 1rem; transition: opacity 0.2s; }
   /* Plan columns share the room: at least 11rem each, at most 18rem, scrolling sideways when there is less. */
   table { table-layout: fixed; width: max(calc(10rem + var(--n) * 11rem), min(100%, calc(10rem + var(--n) * 18rem))); border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
   .label-col { width: 10rem; }
@@ -542,4 +582,23 @@
   .ghost-head span { display: grid; place-items: center; min-height: 6rem; padding: 8px; border: 2px dashed color-mix(in srgb, var(--muted-foreground) 30%, transparent); border-radius: 1rem; color: var(--muted-foreground); font-weight: 600; text-align: center; }
   td.ghost { border-left: 2px dashed color-mix(in srgb, var(--muted-foreground) 20%, transparent); }
   .all-same { color: var(--muted-foreground); text-align: center; padding: 24px 12px; }
+
+  /* Phones: one plan fills the room beside a narrow label column, and a swipe moves to the next plan. */
+  .pager { display: none; }
+  @container compare (width < 500px) {
+    .pager { display: flex; align-items: center; gap: 10px; }
+    .dot { width: 9px; height: 9px; border-radius: var(--pebble-1); background: color-mix(in srgb, var(--muted-foreground) 35%, transparent); transition: background-color 0.2s, scale 0.3s var(--ease-blubber); }
+    .dot:nth-child(2n) { border-radius: var(--pebble-3); }
+    .dot[aria-current] { background: var(--section); scale: 1.3; }
+    .edge { container: matrix / inline-size; }
+    /* The dots say what is to the right, so the fade would only hide part of the plan in view. */
+    .edge.more::after { display: none; }
+    .frame { scroll-snap-type: x mandatory; scroll-padding-inline-start: 6.5rem; overscroll-behavior-x: contain; }
+    .label-col { width: 6.5rem; }
+    .plan-col { width: calc(100cqw - 6.5rem); }
+    table { width: calc(6.5rem + var(--n) * (100cqw - 6.5rem)); }
+    thead :is(th.plan, td.ghost-head) { scroll-snap-align: start; }
+    th, td { padding: 10px; }
+    .band span { left: 10px; }
+  }
 </style>

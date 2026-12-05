@@ -35,6 +35,11 @@ pub fn known(fips: &str) -> bool {
     NAMES.contains_key(fips)
 }
 
+/// True for a two-digit state code in this list.
+pub fn state_known(fips: &str) -> bool {
+    DATA.iter().any(|s| s.0 == fips)
+}
+
 /// Where a state and county name from a CMS file points.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Place {

@@ -12,7 +12,7 @@ use crate::{
     error::{AppError, Reason, Result, invalid},
 };
 
-// SAFETY: these match swift/ReportPdf.swift. Swift copies the bytes it is given before returning.
+// SAFETY: these match swift/shared/ReportPdf.swift. Swift copies the bytes it is given before returning.
 unsafe extern "C" {
     fn ns_pdf_render(json: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
     fn ns_pdf_free(bytes: *mut u8);

@@ -2,7 +2,7 @@ import { call, type Receipt, type Row } from "$lib/app/call";
 import { day, plural } from "$lib/app/format";
 import type { ListedPolicy } from "$lib/policies/api";
 import type { Chosen, Filters, ForSale, Grid, Key, Listing, Offered } from "./compare";
-import type { DownloadStatus, Outcome } from "./download";
+import type { DownloadStatus, Outcome, Progress } from "./download";
 
 export type PlanType = {
   id: string; name: string; description: string | null; active: number; version: number; plans: number; interests: number;
@@ -124,6 +124,9 @@ export const cmsDownload = {
   check: (manual: boolean) => call<Outcome>("cms_download_check", { manual }),
   accept: (year: number) => call<Outcome>("cms_download_accept", { year }),
   dismiss: (year: number) => call<DownloadStatus>("cms_download_dismiss", { year }),
+  progress: () => call<Progress | null>("cms_download_progress"),
+  /** iPhone and iPad: states to keep on top of the ones where customers live. */
+  states: (more: string[]) => call<DownloadStatus>("cms_download_states", { more }),
 };
 
 export const cmsId = (p: Plan) => [p.cms_contract, p.cms_plan, p.cms_segment].filter(Boolean).join("-") || null;

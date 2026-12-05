@@ -50,8 +50,8 @@
       <label class="flex items-center gap-2 text-sm font-semibold">Plan year
         <Pick class="w-auto" bind:value={year} options={[["all", "All years"], ...years(all).map((y) => [yearName(y), yearName(y)] as const)]} />
       </label>
-      <a class="text-sm underline" href="/settings/plan-types">Plan types</a>
-      <a class="text-sm underline" href="/settings/plan-data">CMS plan data</a>
+      <a class="reach text-sm underline" href="/settings/plan-types">Plan types</a>
+      <a class="reach text-sm underline" href="/settings/plan-data">CMS plan data</a>
     </div>
     <DataList name="plans" extra={{ year }} onextra={(e) => (year = e.year ?? "all")} rows={all.filter((p) => year === "all" || yearName(p.plan_year) === year)} {columns} filters={filters(all, types)}
       find={(p) => `${p.name} ${p.carrier} ${p.type_name} ${cmsId(p) ?? ""}`} href={(p) => `/plans/${p.id}`}>

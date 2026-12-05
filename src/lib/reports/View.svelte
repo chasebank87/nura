@@ -53,7 +53,7 @@
         <h2 id="by-status">Customers by status</h2>
         <ul class="statuses">
           {#each r.figures.filter((f) => f.kind === "customer") as f (f.key)}
-            <li><a class="block text-2xl font-extrabold hover:underline" href={href(mine, f)} aria-label="{f.label}: {f.value}. Open the list">{f.value?.toLocaleString()}</a><span class="text-muted-foreground block text-sm">{f.label}</span>{@render how(f)}</li>
+            <li><a class="reach block text-2xl font-extrabold hover:underline" href={href(mine, f)} aria-label="{f.label}: {f.value}. Open the list">{f.value?.toLocaleString()}</a><span class="text-muted-foreground block text-sm">{f.label}</span>{@render how(f)}</li>
           {/each}
         </ul>
       </section>

@@ -99,52 +99,136 @@ pub enum Collision {
     Without(&'static str, Value, &'static str),
 }
 
-/// Looks for a live row that a uniqueness rule puts in the way of this one.
+/// What two live rows that meet under a uniqueness rule compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unique {
+    /// A type name (NOCASE). The row made first keeps it.
+    Name,
+    /// A pair table. The row made later goes to Trash.
+    Pair,
+    /// One primary `event_policy` per policy. The later `is_primary` wins.
+    Primary,
+    /// One residual per policy and month. The later row goes to Trash.
+    Residual,
+    /// One open task per customer, source and purpose. The later task goes to Trash.
+    OpenTask,
+}
+
+/// One partial unique index of the schema: live rows of `table` with equal `columns`, among the rows
+/// `applies` to (in SQL, `when`), can't be two.
+pub struct Rule {
+    pub table: &'static str,
+    pub kind: Unique,
+    pub columns: &'static [&'static str],
+    when: &'static str,
+    applies: fn(&Row) -> bool,
+}
+
+/// The uniqueness rules, in the order restore checks them. Restore and sync both use them (spec,
+/// "Collisions and repairs").
+pub const UNIQUE: &[Rule] = &[
+    Rule { table: "plan_type", kind: Unique::Name, columns: &["name"], when: "", applies: |_| true },
+    Rule { table: "activity_type", kind: Unique::Name, columns: &["name"], when: "", applies: |_| true },
+    Rule {
+        table: "customer_interest",
+        kind: Unique::Pair,
+        columns: &["customer_id", "plan_type_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "document_link",
+        kind: Unique::Pair,
+        columns: &["document_id", "kind", "record_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "policy_residual",
+        kind: Unique::Residual,
+        columns: &["policy_id", "from_month"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "task",
+        kind: Unique::OpenTask,
+        columns: &["customer_id", "source_kind", "source_ref", "purpose"],
+        when: " AND state = 'open'",
+        applies: |row| row.get("state").is_some_and(|v| v == "open"),
+    },
+    Rule {
+        table: "event_policy",
+        kind: Unique::Pair,
+        columns: &["event_id", "policy_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "event_policy",
+        kind: Unique::Primary,
+        columns: &["policy_id"],
+        when: " AND is_primary = 1",
+        applies: |row| row.get("is_primary").is_some_and(|v| v == 1),
+    },
+    Rule {
+        table: "event_attendee",
+        kind: Unique::Pair,
+        columns: &["event_id", "customer_id"],
+        when: "",
+        applies: |_| true,
+    },
+];
+
+impl Rule {
+    /// Whether the rule covers a row with these values. A row in Trash is covered by none.
+    pub fn covers(&self, row: &Row) -> bool {
+        row.get("deleted_at").is_none_or(Value::is_null) && (self.applies)(row)
+    }
+}
+
+/// The id of a live row, other than `except`, that takes the place `row` needs under `rule`. A null
+/// column never matches, as in the partial indexes.
+pub fn rival(db: &Connection, rule: &Rule, row: &Row, except: Option<&str>) -> Result<Option<String>> {
+    let matches: Vec<String> =
+        rule.columns.iter().enumerate().map(|(n, c)| format!("{c} = ?{}", n + 1)).collect();
+    let sql = format!(
+        "SELECT id FROM {} WHERE deleted_at IS NULL AND {}{} AND id IS NOT ?{} LIMIT 1",
+        rule.table,
+        matches.join(" AND "),
+        rule.when,
+        rule.columns.len() + 1
+    );
+    let values: Vec<rusqlite::types::Value> = rule
+        .columns
+        .iter()
+        .map(|c| super::to_sql(row.get(*c).unwrap_or(&Value::Null)))
+        .chain([except.map_or(rusqlite::types::Value::Null, |e| rusqlite::types::Value::Text(e.to_owned()))])
+        .collect();
+    let found = rows(db, &sql, rusqlite::params_from_iter(values))?;
+    Ok(found.first().and_then(|r| r["id"].as_str()).map(str::to_owned))
+}
+
+/// Looks for a live row that a uniqueness rule puts in the way of this one. Type names aren't checked here:
+/// restore leaves that to the index.
 pub fn collision(db: &Connection, table: &str, row: &Row) -> Result<Option<Collision>> {
-    let taken = |sql: &str, columns: &[&str]| -> Result<bool> {
-        let values: Vec<Option<&str>> = columns.iter().map(|c| row[*c].as_str()).collect();
-        Ok(count(
-            db,
-            &format!("SELECT count(*) FROM {table} WHERE deleted_at IS NULL AND {sql}"),
-            rusqlite::params_from_iter(values),
-        )? > 0)
-    };
-    let stays = |there: bool, kind| there.then_some(Collision::Stays(kind));
-    Ok(match table {
-        "customer_interest" => stays(
-            taken("customer_id = ?1 AND plan_type_id = ?2", &["customer_id", "plan_type_id"])?,
-            "customer_interest",
-        ),
-        "document_link" => stays(
-            taken(
-                "document_id = ?1 AND kind = ?2 AND record_id = ?3",
-                &["document_id", "kind", "record_id"],
-            )?,
-            "document_link",
-        ),
-        "policy_residual" => stays(
-            taken("policy_id = ?1 AND from_month = ?2", &["policy_id", "from_month"])?,
-            "policy_residual",
-        ),
-        "task" if row["state"] == "open" => stays(
-            taken(
-                "state = 'open' AND customer_id = ?1 AND source_kind = ?2 AND source_ref = ?3 AND purpose = ?4",
-                &["customer_id", "source_kind", "source_ref", "purpose"],
-            )?,
-            "task",
-        ),
-        "event_policy" if taken("event_id = ?1 AND policy_id = ?2", &["event_id", "policy_id"])? => {
-            Some(Collision::Stays("event_policy"))
+    for rule in UNIQUE.iter().filter(|r| r.table == table && r.kind != Unique::Name && (r.applies)(row)) {
+        if rival(db, rule, row, None)?.is_none() {
+            continue;
         }
-        "event_policy" if row["is_primary"] == 1 => taken(
-            "is_primary = 1 AND policy_id = ?1",
-            &["policy_id"],
-        )?
-        .then_some(Collision::Without("is_primary", 0.into(), "event_policy")),
-        "event_attendee" => taken("event_id = ?1 AND customer_id = ?2", &["event_id", "customer_id"])?
-            .then_some(Collision::Without("customer_id", Value::Null, "customer")),
-        _ => None,
-    })
+        // Each kind is named here, so the page can check it has words for every one.
+        return Ok(Some(match (rule.table, rule.kind) {
+            ("event_policy", Unique::Primary) => Collision::Without("is_primary", 0.into(), "event_policy"),
+            ("event_policy", _) => Collision::Stays("event_policy"),
+            ("event_attendee", _) => Collision::Without("customer_id", Value::Null, "customer"),
+            ("customer_interest", _) => Collision::Stays("customer_interest"),
+            ("document_link", _) => Collision::Stays("document_link"),
+            ("policy_residual", _) => Collision::Stays("policy_residual"),
+            ("task", _) => Collision::Stays("task"),
+            _ => continue,
+        }));
+    }
+    Ok(None)
 }
 
 /// Refuses to bring back a record whose owner stays in Trash.
@@ -235,6 +319,134 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
         )?;
     }
     Ok(())
+}
+
+/// Removes one row for good because another device purged it, whether or not it is in Trash here. This
+/// is the local purge path for one row: the traces `forget_row` clears, the encrypted files of a document,
+/// and the row itself. A passphrase purge always wins, so records that can't be without this one go too,
+/// each leaving its own tombstone, and records that only point at it lose the link. Returns the files to
+/// remove, which are noted for `Store::finish_purges` as a local purge notes them.
+pub fn purge_row(db: &Connection, table: &str, id: &str, passphrase: bool) -> Result<Vec<String>> {
+    let table = super::known(table)?;
+    let batch: Option<String> =
+        db.query_row(&format!("SELECT deleted_batch FROM {table} WHERE id = ?1"), [id], |r| r.get(0))?;
+    forget_row(db, table, id, batch.as_deref().unwrap_or_default())?;
+    let mut files = vec![];
+    for (child, column, parent, needed) in PARENTS {
+        if *parent != table {
+            continue;
+        }
+        // A link that may not be empty can't be cleared, so that record goes too.
+        let required = *needed
+            || count(
+                db,
+                "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2 AND \"notnull\" = 1",
+                [child, column],
+            )? > 0;
+        for kid in super::ids_any(db, child, column, id)? {
+            if required {
+                files.extend(purge_row(db, child, &kid, passphrase)?);
+            } else {
+                db.execute(
+                    &format!("UPDATE {child} SET {column} = NULL, version = version + 1 WHERE id = ?1"),
+                    [&kid],
+                )?;
+            }
+        }
+    }
+    if table == "document" {
+        let mut query = db.prepare("SELECT file FROM document_version WHERE document_id = ?1")?;
+        let found = query.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        for file in &found {
+            crate::vault::store::note_purge(db, file)?;
+        }
+        files.extend(found);
+    }
+    db.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
+    crate::sync::note_tombstone(db, table, id, passphrase)?;
+    Ok(files)
+}
+
+/// The record that a live row can't be without, when that record is in Trash: its table, id, batch and
+/// `deleted_at`. `None` when the row is in Trash itself, or every such record is live.
+pub fn owner_in_trash(
+    db: &Connection,
+    table: &str,
+    id: &str,
+) -> Result<Option<(&'static str, String, String, i64)>> {
+    for (child, column, parent, needed) in PARENTS {
+        if !needed || *child != table {
+            continue;
+        }
+        let found = rows(
+            db,
+            &format!(
+                "SELECT p.id, p.deleted_batch, p.deleted_at FROM {child} c JOIN {parent} p ON p.id = c.{column}
+                 WHERE c.id = ?1 AND c.deleted_at IS NULL AND p.deleted_at IS NOT NULL AND p.deleted_batch IS NOT NULL"
+            ),
+            [id],
+        )?;
+        if let Some(owner) = found.first()
+            && let (Some(owner_id), Some(batch), Some(at)) =
+                (owner["id"].as_str(), owner["deleted_batch"].as_str(), owner["deleted_at"].as_i64())
+        {
+            return Ok(Some((parent, owner_id.to_owned(), batch.to_owned(), at)));
+        }
+    }
+    Ok(None)
+}
+
+/// The first record this row can't be without, as (table, id), in any state.
+pub fn owner_of(db: &Connection, table: &str, id: &str) -> Result<Option<(&'static str, String)>> {
+    for (child, column, parent, needed) in PARENTS {
+        if !needed || *child != table {
+            continue;
+        }
+        let found = rows(db, &format!("SELECT {column} AS owner FROM {child} WHERE id = ?1"), [id])?;
+        if let Some(owner) = found.first().and_then(|r| r["owner"].as_str()) {
+            return Ok(Some((parent, owner.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a record that only links to this one, by a link that may not be empty and that the schema
+/// doesn't clear, still names it, in Trash or not. The local purge refuses such a row with `InUse`, as a
+/// type that an activity, plan or interest uses. A remote expiry purge keeps it for the same reason.
+pub fn in_use(db: &Connection, table: &str, id: &str) -> Result<bool> {
+    for (child, column, parent, needed) in PARENTS {
+        if *needed || *parent != table {
+            continue;
+        }
+        let required = count(
+            db,
+            "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2 AND \"notnull\" = 1",
+            [child, column],
+        )? > 0;
+        let cascades = count(
+            db,
+            "SELECT count(*) FROM pragma_foreign_key_list(?1) WHERE \"from\" = ?2 AND on_delete = 'CASCADE'",
+            [child, column],
+        )? > 0;
+        if required
+            && !cascades
+            && count(db, &format!("SELECT count(*) FROM {child} WHERE {column} = ?1"), [id])? > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The live records that can't be without this one, as (table, id).
+pub fn dependents(db: &Connection, table: &str, id: &str) -> Result<Vec<(&'static str, String)>> {
+    let mut out = vec![];
+    for (child, column, parent, needed) in PARENTS {
+        if *needed && *parent == table {
+            out.extend(super::ids(db, child, column, id)?.into_iter().map(|kid| (*child, kid)));
+        }
+    }
+    Ok(out)
 }
 
 /// Takes a purged record out of the pinned and recent lists, since they hold its name.
@@ -416,17 +628,17 @@ pub fn purge_expired(db: &mut Connection, now: i64) -> Result<Vec<String>> {
         .prepare(&format!("SELECT b FROM ({union}) GROUP BY b HAVING max(at) <= ?1 ORDER BY max(at)"))?
         .query_map([now - DAYS * 86_400], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    purge_all(db, due).map(|(files, _)| files)
+    purge_all(db, due, false).map(|(files, _)| files)
 }
 
 /// Purges in rounds, since one batch can be held by another. Returns files and what is left.
-fn purge_all(db: &mut Connection, mut batches: Vec<String>) -> Result<(Vec<String>, u64)> {
+fn purge_all(db: &mut Connection, mut batches: Vec<String>, passphrase: bool) -> Result<(Vec<String>, u64)> {
     let mut files = vec![];
     loop {
         let before = batches.len();
         let mut left = vec![];
         for batch in batches {
-            match super::purge(db, &batch) {
+            match super::purge_as(db, &batch, passphrase) {
                 Ok(found) => files.extend(found),
                 Err(AppError::InUse { .. }) => left.push(batch),
                 Err(error) => return Err(error),
@@ -463,7 +675,7 @@ impl crate::vault::Vault {
     pub fn purge(&mut self, batches: Vec<String>, passphrase: &str) -> Result<u64> {
         self.confirm_passphrase(passphrase)?;
         let (db, store, _) = self.workspace()?;
-        let (_, left) = purge_all(db, batches)?;
+        let (_, left) = purge_all(db, batches, true)?;
         let removed = store.finish_purges(db);
         // Without this the WAL can still hold the deleted rows.
         let _ = vault_db::checkpoint(db);

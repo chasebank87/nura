@@ -76,7 +76,7 @@
         <path class="grid" d="M{x(at)} {TOP - 8}V{BASE}" />
         {#if point.value !== null}<circle class="dot" cx={x(at)} cy={y(point.value)} r="6" />{/if}
       </svg>
-      <span class="tip" aria-hidden="true" style:left="{Math.max(14, Math.min(86, (x(at) / W) * 100))}%">{said(point)}</span>
+      <span class="tip" aria-hidden="true" style:left="{Math.max(14, Math.min(86, (x(at) / W) * 100))}%" style:--at={(x(at) / W) * 100}>{said(point)}</span>
       {#if prefs.show_nura && point.value !== null}<span class="rider" aria-hidden="true" style:left="{(x(at) / W) * 100}%" style:top="{(y(point.value) / H) * 100}%"><Nura mood="joy" size={40} /></span>{/if}
       <input type="range" min="0" max={points.length - 1} step="1" value={at} aria-label="Month shown for {name}" aria-valuetext={said(point)} oninput={(e) => (picked = Number(e.currentTarget.value))} />
     </div>
@@ -95,6 +95,8 @@
   .line { fill: none; stroke: var(--section); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 1; animation: draw 0.9s ease-out backwards; }
   .dot { fill: var(--section); stroke: var(--card); stroke-width: 3; }
   .tip { position: absolute; top: -32px; transform: translateX(-50%); pointer-events: none; padding: 4px 11px; border-radius: 99px; background: var(--foreground); color: var(--background); font-size: 13px; font-weight: 800; white-space: nowrap; }
+  /* Phones: the label is wider than the edge room above, so it slides along the line and its ends stay inside the chart. */
+  @container page (width < 500px) { .tip { left: calc(var(--at) * 1%) !important; transform: translateX(calc(var(--at) * -1%)); } }
   .rider { position: absolute; transform: translate(-50%, -92%); pointer-events: none; transition: left 0.14s, top 0.14s; }
   input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   @keyframes draw { from { stroke-dashoffset: 1; } }

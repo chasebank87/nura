@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { device, here } from "$lib/app/device";
   import { Button } from "$lib/components/ui/button";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Input } from "$lib/components/ui/input";
@@ -6,12 +7,25 @@
   import Nura from "$lib/nura/Nura.svelte";
   import Sea from "$lib/nura/Sea.svelte";
   import Restore from "$lib/settings/Restore.svelte";
+  import { sync } from "$lib/settings/api";
   import { asError, explain, vault } from "./api";
+  import Join from "./Join.svelte";
+  import Recover from "./Recover.svelte";
 
-  let { touchAvailable, done }: { touchAvailable: boolean; done: () => void } = $props();
+  let { touchAvailable, biometry = "Touch ID", done }: { touchAvailable: boolean; biometry?: string; done: () => void } = $props();
+  const finger = $derived(biometry === "Touch ID");
 
-  let step = $state<"welcome" | "passphrase" | "touch" | "restore">("welcome");
-  // A Mac without Touch ID has no third step.
+  let step = $state<"welcome" | "passphrase" | "touch" | "restore" | "join" | "pair" | "recover">("welcome");
+  // Joining by pairing code needs a build that can reach iCloud. Without it, only a backup joins.
+  let canPair = $state(false);
+  void sync.pairAvailable().then((yes) => (canPair = yes), () => {});
+  // The iCloud recovery record exists only if the owner turned it on, so the option shows only then.
+  let canRecover = $state(false);
+  function join() {
+    step = "join";
+    void sync.recoveryExists().then((yes) => (canRecover = yes), () => {});
+  }
+  // A device without Touch ID or Face ID has no third step.
   const steps = $derived(touchAvailable ? ["welcome", "passphrase", "touch"] : ["welcome", "passphrase"]);
   let passphrase = $state("");
   let again = $state("");
@@ -65,13 +79,33 @@
   {#if step === "welcome"}
     <Nura mood="wave" size={190} />
     <h1>Hi, I'm Nura.</h1>
-    <p class="max-w-sm">I'm a beluga, and I keep your book of business safe on this Mac. Let's set up your vault.</p>
+    <p class="max-w-sm">I'm a beluga, and I keep your book of business safe on {here}. Let's set up your vault.</p>
     <Button size="lg" onclick={() => (step = "passphrase")}>Create my vault</Button>
-    <Button variant="ghost" onclick={() => (step = "restore")}>Restore a backup</Button>
+    {#if canPair}
+      <Button variant="ghost" onclick={join}>Join a vault</Button>
+    {:else}
+      <Button variant="ghost" onclick={() => (step = "restore")}>Restore a backup</Button>
+    {/if}
+  {:else if step === "join"}
+    <Nura size={120} />
+    <h1>Join a vault</h1>
+    <p class="max-w-sm">Use the vault you already have on another Mac, iPhone or iPad.</p>
+    <div class="grid gap-2">
+      <Button size="lg" onclick={() => (step = "pair")}>Use a pairing code</Button>
+      <Button variant="secondary" onclick={() => (step = "restore")}>Restore a backup</Button>
+      {#if canRecover}<Button variant="secondary" onclick={() => (step = "recover")}>Restore from iCloud</Button>{/if}
+      <Button variant="ghost" onclick={() => (step = "welcome")}>Back</Button>
+    </div>
+  {:else if step === "recover"}
+    <Nura prop="key" size={120} />
+    <Recover done={finish} cancel={() => (step = "join")} />
+  {:else if step === "pair"}
+    <Nura prop="key" size={120} />
+    <Join done={finish} cancel={join} />
   {:else if step === "restore"}
     <Nura size={120} />
     <h1>Restore a backup</h1>
-    <Restore hasVault={false} cancel={() => (step = "welcome")} />
+    <Restore hasVault={false} cancel={() => (canPair ? join() : (step = "welcome"))} />
   {:else if step === "passphrase"}
     <Nura prop="key" size={120} />
     <h1>Pick a recovery passphrase</h1>
@@ -81,7 +115,7 @@
       <Label for="again">Type it again</Label>
       <Input id="again" type="password" autocomplete="new-password" bind:value={again} required />
       <p class="text-muted-foreground text-sm">
-        If you lose both this and Touch ID, nobody can open your vault. Write it down somewhere safe.
+        If you lose both this and {biometry}, nobody can open your vault. Write it down somewhere safe.
       </p>
       <div class="flex items-center gap-2">
         <Checkbox id="understood" bind:checked={understood} />
@@ -94,13 +128,13 @@
     </form>
   {:else}
     <Nura mood="joy" size={160} />
-    <h1>Use your fingerprint?</h1>
+    <h1>{finger ? "Use your fingerprint?" : `Use ${biometry}?`}</h1>
     <p class="max-w-sm">
-      Your Mac's Secure Enclave will hold the key. If your fingerprints change, I'll ask for your passphrase.
+      Your {device}'s Secure Enclave will hold the key. If {finger ? "your fingerprints change" : `your ${biometry} changes`}, I'll ask for your passphrase.
     </p>
     <p class="problem" role="alert">{problem}</p>
     <div class="flex gap-2">
-      <Button disabled={busy} onclick={enableTouch}>Turn on Touch ID</Button>
+      <Button disabled={busy} onclick={enableTouch}>Turn on {biometry}</Button>
       <Button variant="secondary" disabled={busy} onclick={finish}>Not now</Button>
     </div>
   {/if}

@@ -2,6 +2,7 @@
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { act } from "$lib/app/call";
   import Ask from "$lib/app/Ask.svelte";
   import Chip from "$lib/app/Chip.svelte";
@@ -19,6 +20,10 @@
   import { categories, categoryName, documents, folderChoices, folderPath, folders, group, kinds, localDay, size, watchDrag, within, type Kind, type Listed } from "$lib/documents/api";
   import Export from "$lib/documents/Export.svelte";
   import Folders from "$lib/documents/Folders.svelte";
+  // Nothing can be dropped on a phone, so the empty list names the picker only.
+  const touch = new MediaQuery("pointer: coarse");
+  // A phone keeps the six extra filters folded away until asked for, so the list starts near the top.
+  const phone = new MediaQuery("max-width: 700px");
 
   const list = new Loaded(documents.list);
   const all = new Loaded(folders.list);
@@ -41,6 +46,9 @@
   // A folder that is gone no longer limits the list.
   const open = $derived(folder === "none" || tree.some((f) => f.id === folder) ? folder : "");
   const inside = $derived(open && open !== "none" ? within(open, tree) : null);
+  // Filters kept from the last visit start unfolded, so they can't hide.
+  // svelte-ignore state_referenced_locally
+  const unfolded = !!(folder || category || record || type || from || to);
   const limited = $derived(!!(open || category || record || type || from || to));
   const matching = $derived(rows.filter((d) =>
     (!open || (inside ? d.folder_id !== null && inside.has(d.folder_id) : d.folder_id === null))
@@ -100,14 +108,25 @@
 <Section from={list}>
   {#snippet children(everything)}
     {#if everything.length}
-      <section class="card grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3" aria-label="More filters">
+      {#snippet more()}
         <div class="grid gap-1.5"><Label for="{uid}-f">Folder</Label><Pick id="{uid}-f" bind:value={() => open, (next) => (folder = next)} options={[...folderChoices(tree, "Any folder"), ["none", "No folder"]]} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-c">Category</Label><Pick id="{uid}-c" bind:value={category} options={[["", "Any category"], ...used.map((c) => [c, categoryName(c)] as const)]} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-r">Linked to</Label><Pick id="{uid}-r" bind:value={record} options={[["", "Any record"], ...records]} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-t">Type</Label><Pick id="{uid}-t" bind:value={type} options={[["", "Any type"], ["PDF", "PDF"], ["Image", "Image"], ["Text", "Text"], ["Other", "Other"]]} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-a">Added from</Label><Input id="{uid}-a" type="date" bind:value={from} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-b">Added to</Label><Input id="{uid}-b" type="date" bind:value={to} /></div>
+      {/snippet}
+      {#if phone.current}
+        {@const active = [open, category, record, type, from, to].filter(Boolean).length}
+        <details class="card folded" open={unfolded}>
+          <summary class="font-bold">More filters{#if active}<span class="count">{active}</span>{/if}</summary>
+          <div class="more mt-3 grid gap-3" role="group" aria-label="More filters">{@render more()}</div>
+        </details>
+      {:else}
+      <section class="more card grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3" aria-label="More filters">
+        {@render more()}
       </section>
+      {/if}
     {/if}
     <DataList name="documents" {extra} onextra={take} rows={matching} {columns} {filters} find={(d) => `${d.name} ${d.description ?? ""}`} href={(d) => `/documents/${d.id}`} bind:selected>
       {#snippet cell(d, key)}
@@ -115,10 +134,18 @@
         {:else if key === "links"}{d.links.length ? d.links.map((l) => l.title).join(", ") : "Not linked"}
         {:else if key === "folder"}{folderPath(d.folder_id, tree) || "None"}
         {:else if key === "type"}{group(d.mime)}
-        {:else if key === "size"}{size(d.size)}
+        {:else if key === "size"}{size(d.size)}{#if d.local === "cloud"} <Chip>Not downloaded</Chip>{/if}
         {:else if key === "added"}{instant(d.added_at)}
         {:else if key === "actions"}<Button variant="ghost" aria-label="Delete {d.name}" onclick={() => { acting = [d]; deleting = true; }}>Delete</Button>
         {:else}{d.name}{/if}
+      {/snippet}
+      {#snippet phoneCard(d)}
+        <a href="/documents/{d.id}" class="card lift grid content-start gap-2">
+          <b class="break-words pr-9">{d.name}</b>
+          <span class="flex flex-wrap gap-1.5"><Chip tone="accent">{categoryName(d.category)}</Chip><Chip>{group(d.mime)}, {size(d.size)}</Chip>{#if d.local === "cloud"}<Chip>Not downloaded</Chip>{/if}</span>
+          <span class="text-muted-foreground truncate text-sm">{d.links.length ? `Linked to ${d.links.map((l) => l.title).join(", ")}` : "Not linked"}</span>
+          <span class="text-muted-foreground text-sm">{folderPath(d.folder_id, tree) ? `${folderPath(d.folder_id, tree)}, added ${instant(d.added_at)}` : `Added ${instant(d.added_at)}`}</span>
+        </a>
       {/snippet}
       {#snippet selection(chosen)}
         <Button variant="secondary" onclick={() => { acting = chosen; destination = ""; moving = true; }}>Move</Button>
@@ -128,7 +155,7 @@
       {/snippet}
       {#snippet empty()}
         {#if limited}<Empty mood="happy" title="Nothing matches" detail="Try another folder or filter."><Button variant="secondary" onclick={reset}>Clear filters</Button></Empty>
-        {:else}<Empty title="No documents yet" detail="Add files, or drop them on this window. The originals stay where they are."><Button href="/documents/new">Add files</Button></Empty>{/if}
+        {:else}<Empty title="No documents yet" detail={touch.current ? "Add files from this device. The originals stay where they are." : "Add files, or drop them on this window. The originals stay where they are."}><Button href="/documents/new">Add files</Button></Empty>{/if}
       {/snippet}
     </DataList>
   {/snippet}
@@ -144,3 +171,11 @@
   <p>{links ? `This also removes ${plural(links, "link")} to other records. Those records stay.` : "Nothing else is linked."}</p>
 </Ask>
 <Export bind:open={exporting} ids={exportIds} />
+
+<style>
+  /* Phones: two filters to a row, so the list starts higher up. */
+  @media (max-width: 700px) { .more { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .folded { padding-block: 0.6rem; }
+  .folded summary { cursor: pointer; }
+  .count { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; margin-left: 8px; padding: 0 6px; border-radius: var(--pebble-2); background: var(--section-soft); font-size: 12px; font-weight: 800; }
+</style>

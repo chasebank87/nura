@@ -9,8 +9,9 @@ use zeroize::Zeroizing;
 use super::crypto::{Key, Sealed};
 use crate::error::{AppError, Result};
 
-// SAFETY: these match the `@_cdecl` functions in swift/Bridge.swift. Each buffer is passed with
-// its length, Swift keeps no pointer after returning, and `isize` is Swift's `Int`.
+// SAFETY: these match the `@_cdecl` functions in swift/macos/Bridge.swift and their iOS stand-ins in
+// swift/ios. Each buffer is passed with its length, Swift keeps no pointer after returning, and
+// `isize` is Swift's `Int`.
 unsafe extern "C" {
     fn ns_se_available() -> bool;
     fn ns_se_create(
@@ -30,15 +31,44 @@ unsafe extern "C" {
         out: *mut u8,
         out_cap: isize,
     ) -> i32;
-    fn ns_watch_session(callback: extern "C" fn());
+    fn ns_watch_session(callback: extern "C" fn(i32));
+}
+
+// SAFETY: this matches `ns_se_kind` in swift/ios/SecureEnclave.swift. It takes nothing.
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn ns_se_kind() -> i32;
 }
 
 pub fn available() -> bool {
     unsafe { ns_se_available() }
 }
 
-pub fn watch_session(callback: extern "C" fn()) {
+/// Reports the app lifecycle to `callback` with a `lifecycle::Event` code. The Mac only ever sends "lock now".
+pub fn watch_session(callback: extern "C" fn(i32)) {
     unsafe { ns_watch_session(callback) }
+}
+
+/// What this device calls its biometric unlock. Macs have Touch ID; an iPhone or iPad says which it has.
+pub fn name() -> &'static str {
+    static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(target_os = "ios")]
+        // SAFETY: takes nothing and reads which sensor the device has.
+        return biometry_name(unsafe { ns_se_kind() });
+        #[cfg(not(target_os = "ios"))]
+        biometry_name(1)
+    })
+}
+
+/// The words for `ns_se_kind`'s answer. A device with none is worded as Face ID, which every current
+/// iPhone has; it never offers the unlock anyway.
+fn biometry_name(kind: i32) -> &'static str {
+    match kind {
+        1 => "Touch ID",
+        3 => "Optic ID",
+        _ => "Face ID",
+    }
 }
 
 fn check(status: i32) -> Result<()> {
@@ -124,6 +154,12 @@ mod tests {
         let wrap = TouchWrap::new(b"test", &secret).unwrap();
         assert_eq!(wrap.open(b"test", "test Nura").unwrap().bytes(), secret.bytes());
         assert!(wrap.open(b"other", "test a refused context").is_err());
+    }
+
+    #[test]
+    fn the_page_gets_the_name_the_device_uses() {
+        assert_eq!(name(), "Touch ID", "every Mac with a sensor calls it Touch ID");
+        assert_eq!([0, 1, 2, 3].map(biometry_name), ["Face ID", "Touch ID", "Face ID", "Optic ID"]);
     }
 
     #[test]

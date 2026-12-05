@@ -28,7 +28,7 @@ In a debug build, `NURA_DATA_DIR` points the app at another data folder.
 
 ## Intel and Apple silicon
 
-The app needs macOS 13.3 or later. One universal build runs on both kinds of Mac:
+The app needs macOS 14 or later. One universal build runs on both kinds of Mac:
 
 ```sh
 rustup target add x86_64-apple-darwin aarch64-apple-darwin

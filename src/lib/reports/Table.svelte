@@ -22,9 +22,9 @@
       {#each rows as [row, first] (row)}
         <tr>
           <th scope="row">{first.group ? first.group_label : first.label}</th>
-          {#each measures as m (m)}{@const f = of(row, m)}<td class="num">{#if f}<a class="hover:underline" href={href(request, f)} aria-label="{f.label}: {show(f)}. Open the list">{show(f)}</a>{/if}</td>{/each}
-          {#if share}<td class="num">{percent(first.percent)}</td>{/if}
-          {#if some}<td class="num">{left(row).toLocaleString()}</td>{/if}
+          {#each measures as m (m)}{@const f = of(row, m)}<td class="num" data-label={titles[m] ?? "Count"}>{#if f}<a class="hover:underline" href={href(request, f)} aria-label="{f.label}: {show(f)}. Open the list">{show(f)}</a>{/if}</td>{/each}
+          {#if share}<td class="num" data-label="Share">{percent(first.percent)}</td>{/if}
+          {#if some}<td class="num" data-label="Records left out">{left(row).toLocaleString()}</td>{/if}
         </tr>
       {/each}
     </tbody>
@@ -37,4 +37,12 @@
   thead th { font-size: 13px; color: var(--muted-foreground); }
   tbody tr { border-top: 1px solid var(--secondary); }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
+  /* Phones: each row becomes a small block, its name on top and each value under its own label. */
+  @container page (width < 500px) {
+    thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    tbody tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: 6px 12px; padding: 10px 0; }
+    tbody th { grid-column: 1 / -1; padding: 0; }
+    tbody td.num { display: flex; flex-direction: column; justify-content: flex-end; padding: 0; text-align: left; }
+    tbody td::before { content: attr(data-label); color: var(--muted-foreground); font-size: 12px; font-weight: 600; line-height: 1.25; }
+  }
 </style>

@@ -55,12 +55,20 @@
 <style>
   .island { position: relative; z-index: 4; flex: none; }
   .status { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 4px 16px 4px 8px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); font-size: 14px; font-weight: 600; white-space: nowrap; box-shadow: var(--shadow-rest); transition: background-color 0.15s, color 0.15s, scale 0.5s var(--ease-blubber); }
-  .status:hover, .status[aria-expanded="true"] { background: color-mix(in srgb, var(--section) 8%, var(--card)); color: var(--foreground); }
+  .status[aria-expanded="true"] { background: color-mix(in srgb, var(--section) 8%, var(--card)); color: var(--foreground); }
+  @media (hover: hover) { .status:hover { background: color-mix(in srgb, var(--section) 8%, var(--card)); color: var(--foreground); } }
   .panel-in { position: absolute; right: 0; top: calc(100% + 8px); display: grid; gap: 10px; width: 320px; padding: 16px; border-radius: 28px; background: var(--popover); box-shadow: var(--shadow-float); animation: pop 0.35s cubic-bezier(0.3, 1.6, 0.5, 1); transform-origin: 85% 0; }
   .panel-in p { display: flex; align-items: center; gap: 10px; }
   .panel-in span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .lite { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--good); }
   .off { background: var(--warn); }
   @keyframes pop { from { opacity: 0; transform: scale(0.92); } }
+  /* Phones: just Nura in the pill, so the search box keeps its room. The words stay for screen readers. */
+  @container page (width < 500px) {
+    .status { padding: 4px 8px; }
+    .status span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .panel-in { width: min(320px, calc(100vw - 24px)); }
+  }
+  @media (pointer: coarse) { .status { min-height: 44px; } }
   @media (prefers-reduced-motion: reduce) { .status { transition: none; } .panel-in { animation: none; } }
 </style>

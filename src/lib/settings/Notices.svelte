@@ -1,14 +1,16 @@
 <script lang="ts">
+  import { here, ios } from "$lib/app/device";
   import { instant } from "$lib/app/format";
   import { Loaded } from "$lib/app/load.svelte";
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
   import { ago, backups, say, type BackupStatus } from "./api";
-  import { vault } from "$lib/vault/api";
+  import { enrolledChanged, vault } from "$lib/vault/api";
   import Passphrase from "./Passphrase.svelte";
   import { prefs } from "./prefs.svelte";
   import { settings } from "./api";
   // Backup warnings and the 30-day passphrase question. Nothing shows when all is well.
+  // iPhone and iPad leave backups to the Mac, so they show no backup warning.
   let { action = true }: { action?: boolean } = $props();
   const status = new Loaded(backups.status);
   const locks = new Loaded(vault.status);
@@ -41,23 +43,23 @@
   }
 </script>
 
-{#if status.data && status.data.warning !== "none"}
+{#if !ios && status.data && status.data.warning !== "none"}
   <section class="note flex flex-wrap items-center gap-4" aria-label="Backup warning">
     <Nura mood="worry" size={64} />
     <div class="min-w-52 flex-1">
       <b>{headline(status.data)}</b>
-      <p>{status.data.warning === "damaged_documents" ? "It was already damaged in the vault when the backup was made. An older backup may have a good copy, so scheduled backups don't remove any older ones until this is fixed. " : ""}{status.data.last_verified ? `Last verified backup: ${instant(status.data.last_verified)}, ${ago(status.data.last_verified)}.` : "If this Mac is lost, your records are lost too."}</p>
+      <p>{status.data.warning === "damaged_documents" ? "It was already damaged in the vault when the backup was made. An older backup may have a good copy, so scheduled backups don't remove any older ones until this is fixed. " : ""}{status.data.last_verified ? `Last verified backup: ${instant(status.data.last_verified)}, ${ago(status.data.last_verified)}.` : `If ${here} is lost, your records are lost too.`}</p>
     </div>
     {#if action}<Button href="/settings/backup">Open backup settings</Button>{/if}
   </section>
 {/if}
 {#if action && locks.data?.touch_stale && locks.data.touch_available}
-  <section class="note flex flex-wrap items-center gap-4" aria-label="Touch ID">
+  <section class="note flex flex-wrap items-center gap-4" aria-label={locks.data.biometry}>
     <div class="min-w-52 flex-1">
-      <b>Touch ID must be set up again.</b>
-      <p>Your fingerprints changed, or this vault came from a backup. Until then only your passphrase opens it.</p>
+      <b>{locks.data.biometry} must be set up again.</b>
+      <p>{enrolledChanged(locks.data.biometry).replace(/^y/, "Y")}, or this vault came from a backup. Until then only your passphrase opens it.</p>
     </div>
-    <Button href="/settings/security">Set up Touch ID</Button>
+    <Button href="/settings/security">Set up {locks.data.biometry}</Button>
   </section>
 {/if}
 {#if prefs.loaded && prefs.passphrase_due}

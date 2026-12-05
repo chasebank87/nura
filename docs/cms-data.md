@@ -44,7 +44,7 @@ The download is off in a new vault. Turning it on in Settings › Plan data firs
 
 Nura ignores a link to another host or with a query string. Rust checks every path before Swift requests it (`records/cms/download.rs`).
 
-**How.** `src-tauri/swift/CmsDownload.swift` is the only network code in the app. It uses an ephemeral `URLSession` with no cookies, no cache and the user agent `Nura`. It follows a redirect only to `www.cms.gov` over HTTPS. It stops a response over 100 MB and a request that takes more than 120 seconds. `src-tauri/src/privacy.rs` fails if network code appears in any other file, or if that file names another host.
+**How.** `src-tauri/swift/shared/CmsDownload.swift` is the only network code in the app. It uses an ephemeral `URLSession` with no cookies, no cache and the user agent `Nura`. It follows a redirect only to `www.cms.gov` over HTTPS. It stops a response over 100 MB and a request that takes more than 120 seconds. `src-tauri/src/privacy.rs` fails if network code appears in any other file, or if that file names another host.
 
 **When.** Once a week when Nura opens, and when the user selects Check now. It looks for the current year, and from September 1 also for the next year.
 

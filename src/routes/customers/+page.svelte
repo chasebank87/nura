@@ -6,6 +6,7 @@
   import Chip from "$lib/app/Chip.svelte";
   import DataList, { type Column, type Filter } from "$lib/app/DataList.svelte";
   import Empty from "$lib/app/Empty.svelte";
+  import { saveAction, saved } from "$lib/app/device";
   import { age, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { keep, recall } from "$lib/app/kept";
@@ -78,7 +79,7 @@
   async function save() {
     try {
       const done = await contact.exportMailing(chosen);
-      if (done) toast.success(`Saved ${plural(done.included.length, "customer")}. ${done.excluded.length.toLocaleString()} left out.`);
+      if (done) toast.success(`${saved} ${plural(done.included.length, "customer")}. ${done.excluded.length.toLocaleString()} left out.`);
       return done !== null;
     } catch (error) {
       problem = exportProblem(asError(error));
@@ -109,7 +110,7 @@
   {/snippet}
 </Section>
 
-<Ask bind:open={exporting} title="Export a mailing list?" detail="The file has names, addresses, ZIPs and counties. It will not be encrypted, so anyone who opens it can read it." action="Choose where to save" disabled={!review || review.included.length === 0} onconfirm={save}>
+<Ask bind:open={exporting} title="Export a mailing list?" detail="The file has names, addresses, ZIPs and counties. It will not be encrypted, so anyone who opens it can read it." action={saveAction} disabled={!review || review.included.length === 0} onconfirm={save}>
   {#if problem}<p class="problem text-destructive" role="alert">{problem}</p>{/if}
   {#if review}
     <p><b>{plural(review.included.length, "customer")} included.</b> Only people who allow mail and have an address.</p>

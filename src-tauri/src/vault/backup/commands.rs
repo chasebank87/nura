@@ -59,12 +59,19 @@ pub async fn backup_set_schedule(shared: App<'_>, schedule: Schedule) -> Result<
 pub async fn backup_choose_folder(window: WebviewWindow, shared: App<'_>) -> Result<bool> {
     blocking(&shared, move |s, epoch| {
         s.vault().require_open()?;
+        #[cfg(desktop)]
         let picked = window
             .dialog()
             .file()
             .set_title("Choose a folder for backups")
             .set_parent(&window)
             .blocking_pick_folder();
+        // iOS has no folder panel. Whether iOS keeps backups is open question 11.
+        #[cfg(mobile)]
+        let picked: Option<tauri_plugin_dialog::FilePath> = {
+            let _ = &window;
+            None
+        };
         s.touch_activity();
         let Some(folder) = picked.and_then(|p| p.into_path().ok()) else { return Ok(false) };
         if s.epoch.load(Ordering::SeqCst) != epoch {
@@ -127,13 +134,11 @@ fn choose(shared: &Shared, path: PathBuf) -> Result<Chosen> {
 #[tauri::command]
 pub async fn restore_choose(window: WebviewWindow, shared: App<'_>) -> Result<Option<Chosen>> {
     blocking(&shared, move |s, _| {
-        let picked = window
-            .dialog()
-            .file()
-            .set_title("Choose a backup")
-            .add_filter("Nura backup", &["nurabackup"])
-            .set_parent(&window)
-            .blocking_pick_file();
+        let panel =
+            window.dialog().file().set_title("Choose a backup").add_filter("Nura backup", &["nurabackup"]);
+        #[cfg(desktop)]
+        let panel = panel.set_parent(&window);
+        let picked = panel.blocking_pick_file();
         s.touch_activity();
         picked.and_then(|p| p.into_path().ok()).map(|path| choose(s, path)).transpose()
     })

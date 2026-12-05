@@ -8,7 +8,8 @@ use zeroize::Zeroizing;
 use super::{ink::Gray, pieces::Reading};
 use crate::error::{AppError, Reason, Result, invalid};
 
-// SAFETY: these match swift/Scan.swift. Swift copies the bytes it is given before returning.
+// SAFETY: these match swift/shared/ScanRead.swift and the two ScanDevices.swift files (macos, ios). Swift
+// copies the bytes it is given before returning.
 unsafe extern "C" {
     fn ns_scan_free(bytes: *mut u8);
     fn ns_scan_open(bytes: *const u8, len: isize, count: *mut isize) -> *mut c_void;
@@ -202,6 +203,10 @@ pub struct Devices {
     pub scanners: Vec<Scanner>,
     /// Pages that arrived and were not taken yet.
     pub waiting: usize,
+    /// The iOS document camera is open. It covers the page, so the user's taps never reach it, and an
+    /// idle lock would close the camera and drop every page taken. The Mac never sets it.
+    #[serde(default)]
+    pub camera: bool,
 }
 
 pub fn devices_run(on: bool) {
@@ -419,5 +424,37 @@ pub mod test {
         let mut len = 0isize;
         let bytes = unsafe { ns_scan_sheet_for_test(spec.as_ptr(), spec.len() as isize, &mut len) };
         super::take(bytes, len).unwrap().to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn ns_scan_queue_for_test(out_len: *mut isize) -> *mut u8;
+    }
+
+    #[test]
+    fn a_second_camera_capture_waits_behind_the_first_ones_pages_and_a_lock_drops_them_all() {
+        let mut len = 0isize;
+        let got = take(unsafe { ns_scan_queue_for_test(&mut len) }, len)
+            .expect("the queue refused a page while off");
+        // Page 0, then 6 waiting (2 of the first capture, the device page and 3 of the second, 1 of which
+        // can't be drawn and is skipped when taken). Then the device page, the rest of the first capture
+        // and the second capture, and nothing waits after a lock.
+        assert_eq!(&got[..], [0, 6, 99, 1, 2, 10, 12, 0]);
+    }
+
+    #[test]
+    fn only_an_open_ios_camera_counts_as_the_user_at_work() {
+        let mac: Devices =
+            serde_json::from_str(r#"{"state":"scanning","problem":null,"scanners":[],"waiting":0}"#).unwrap();
+        assert!(!mac.camera, "a Mac scanner never holds off the idle lock");
+        let ios: Devices = serde_json::from_str(
+            r#"{"state":"scanning","problem":null,"scanners":[],"waiting":0,"camera":true}"#,
+        )
+        .unwrap();
+        assert!(ios.camera);
     }
 }

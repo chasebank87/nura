@@ -4,6 +4,7 @@
   import { act, asError, explain } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
+  import { here } from "$lib/app/device";
   import { money, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import Pick from "$lib/app/Pick.svelte";
@@ -59,7 +60,7 @@
   }
 </script>
 
-<Hero title="Add from CMS data" detail="Search the CMS data you imported and add plans from it. The search runs on this Mac." >
+<Hero title="Add from CMS data" detail="Search the CMS data you imported and add plans from it. The search runs on {here}." >
   {#snippet actions()}<Button variant="secondary" href="/plans/compare?year={year}{customer ? `&customer=${customer}` : ""}">Compare plans</Button><Button variant="secondary" href="/plans">Back to plans</Button>{/snippet}
 </Hero>
 {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}

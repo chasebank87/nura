@@ -41,7 +41,9 @@ fn nothing_is_logged() {
 }
 
 /// The one file that may make network requests: the opt-in download of public CMS plan files.
-const NETWORK_FILE: &str = "swift/CmsDownload.swift";
+const NETWORK_FILE: &str = "swift/shared/CmsDownload.swift";
+/// The one file that may talk to iCloud: the opt-in sync, which only moves sealed bytes.
+const CLOUD_FILE: &str = "swift/shared/Sync.swift";
 /// The one host it may name.
 const CMS_HOST: &str = "www.cms.gov";
 
@@ -76,11 +78,34 @@ const NETWORK_WORDS: &[&str] = &[
     "contentsOf: URL(string",
 ];
 
-/// Each network word in a file other than the allowed one.
+/// Words for reaching iCloud. Only `CLOUD_FILE` may use them.
+const CLOUD_WORDS: &[&str] = &[
+    "import CloudKit",
+    "CKContainer",
+    "CKSyncEngine",
+    "CKDatabase",
+    "CKRecord",
+    "CKAsset",
+    "CKModify",
+    "CKFetch",
+    "CKQuery",
+    "CKSubscription",
+    "CKShare",
+    "CloudDatabase",
+    "NSUbiquitous",
+    "ubiquityIdentityToken",
+    "registerForRemoteNotifications",
+];
+
+/// Each network word in a file other than the allowed one, and each iCloud word outside the sync file.
+/// The sync file may use no other network word.
 fn connections(files: &[(String, String)]) -> Vec<(String, &'static str)> {
     let mut out = vec![];
     for (path, text) in files.iter().filter(|(path, _)| path != NETWORK_FILE) {
         out.extend(NETWORK_WORDS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), *w)));
+    }
+    for (path, text) in files.iter().filter(|(path, _)| path != CLOUD_FILE) {
+        out.extend(CLOUD_WORDS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), *w)));
     }
     out
 }
@@ -96,13 +121,16 @@ fn hosts(text: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn nothing_connects_but_the_cms_download() {
+fn nothing_connects_but_the_cms_download_and_sync() {
     let all = all();
     assert_eq!(connections(&all), []);
     let (_, download) =
         all.iter().find(|(path, _)| path == NETWORK_FILE).expect("the download file is checked");
     assert!(download.contains("URLSession"), "the check reads the right file");
     assert_eq!(hosts(download), BTreeSet::from([CMS_HOST.to_owned()]));
+    let (_, sync) = all.iter().find(|(path, _)| path == CLOUD_FILE).expect("the sync file is checked");
+    assert!(sync.contains("CKSyncEngine"), "the check reads the right file");
+    assert_eq!(hosts(sync), BTreeSet::new(), "sync names no host; CloudKit picks its own");
 }
 
 /// The Rust file that decides what the download asks for. Only it may reach the Swift request.
@@ -130,6 +158,10 @@ fn a_network_word_anywhere_else_fails_the_check() {
         file("../src/swift/CmsDownload.swift", "WebSocket"),
         file(NETWORK_FILE, "URLSession.shared"),
         file("src/records/plans.rs", "fn quiet() {}"),
+        file(CLOUD_FILE, "let container = CKContainer(identifier: id)"),
+        file("swift/shared/Backup.swift", "let container = CKContainer.default()"),
+        file(CLOUD_FILE, "URLSession.shared"),
+        file(NETWORK_FILE, "import CloudKit"),
     ];
     assert_eq!(
         connections(&files),
@@ -138,6 +170,9 @@ fn a_network_word_anywhere_else_fails_the_check() {
             ("../src/lib/plans/api.ts".to_owned(), "fetch("),
             ("swift/Scan.swift".to_owned(), "import Network"),
             ("../src/swift/CmsDownload.swift".to_owned(), "WebSocket"),
+            (CLOUD_FILE.to_owned(), "URLSession"),
+            ("swift/shared/Backup.swift".to_owned(), "CKContainer"),
+            (NETWORK_FILE.to_owned(), "import CloudKit"),
         ]
     );
     let named = hosts("parts.host = \"www.cms.gov\" // or https://api.example.com/x, config.urlCache = nil");

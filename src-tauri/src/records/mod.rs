@@ -11,6 +11,8 @@ pub mod csv;
 pub mod customers;
 pub mod documents;
 pub mod events;
+#[cfg(any(test, target_os = "ios"))]
+pub mod handoff;
 pub mod linking;
 pub mod matching;
 pub mod merge;
@@ -82,12 +84,25 @@ pub struct Batch<'a> {
 impl<'a> Batch<'a> {
     /// `label` names the action for undo and Trash, such as "Delete customer".
     pub fn begin(db: &'a mut Connection, label: &str) -> Result<Self> {
-        Ok(Self {
-            tx: db.transaction()?,
-            id: uuid::Uuid::new_v4().to_string(),
-            label: label.to_owned(),
-            now: now() as i64,
-        })
+        let tx = db.transaction()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        crate::sync::begin_batch(&tx, &id, label)?;
+        Ok(Self { tx, id, label: label.to_owned(), now: now() as i64 })
+    }
+
+    /// The batch of records fetched from another device. It keeps the sender's batch id and label, so Trash
+    /// here restores by the same `deleted_batch`. Records sent before batches were stamped have neither,
+    /// and get an id of their own for the receipts.
+    pub fn begin_remote(db: &'a mut Connection, id: Option<&str>, label: Option<&str>) -> Result<Self> {
+        let tx = db.transaction()?;
+        crate::sync::begin_remote_batch(&tx, id, label)?;
+        let id = id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+        Ok(Self { tx, id, label: label.unwrap_or_default().to_owned(), now: now() as i64 })
+    }
+
+    /// Seconds since 1970 when the batch began, as every row it writes records.
+    pub fn now(&self) -> i64 {
+        self.now
     }
 
     pub fn create(&self, table: &str, mut row: Row) -> Result<String> {
@@ -159,6 +174,7 @@ impl<'a> Batch<'a> {
 
     pub fn commit(self, id: Option<String>) -> Result<Receipt> {
         let batch = self.id.clone();
+        crate::sync::end_batch(&self.tx)?;
         self.tx.commit()?;
         Ok(Receipt { batch, id })
     }
@@ -169,30 +185,81 @@ impl<'a> Batch<'a> {
     }
 
     fn log(&self, table: &str, id: &str, action: &str, before: Option<Row>) -> Result<()> {
-        let after = image(&self.tx, table, id)?;
-        let fields: Vec<&String> = after
-            .iter()
-            .filter(|(k, v)| !is_system(k) && before.as_ref().is_none_or(|b| b.get(*k) != Some(v)))
-            .map(|(k, _)| k)
-            .collect();
-        let json = |row: &Row| serde_json::to_string(row).map_err(|_| AppError::Storage);
-        self.tx.execute(
-            "INSERT INTO change (batch, at, label, tbl, row_id, action, fields, before, after)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![
-                self.id,
-                self.now,
-                self.label,
-                table,
-                id,
-                action,
-                serde_json::to_string(&fields).map_err(|_| AppError::Storage)?,
-                before.as_ref().map(json).transpose()?,
-                json(&after)?,
-            ],
-        )?;
-        Ok(())
+        log(&self.tx, (&self.id, &self.label, self.now), table, id, action, before)
     }
+}
+
+/// Writes the `change` row of one record: batch id, label and time, with the images for undo.
+fn log(
+    tx: &Connection,
+    (batch, label, at): (&str, &str, i64),
+    table: &str,
+    id: &str,
+    action: &str,
+    before: Option<Row>,
+) -> Result<()> {
+    let after = image(tx, table, id)?;
+    let fields: Vec<&String> = after
+        .iter()
+        .filter(|(k, v)| !is_system(k) && before.as_ref().is_none_or(|b| b.get(*k) != Some(v)))
+        .map(|(k, _)| k)
+        .collect();
+    let json = |row: &Row| serde_json::to_string(row).map_err(|_| AppError::Storage);
+    tx.execute(
+        "INSERT INTO change (batch, at, label, tbl, row_id, action, fields, before, after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            batch,
+            at,
+            label,
+            table,
+            id,
+            action,
+            serde_json::to_string(&fields).map_err(|_| AppError::Storage)?,
+            before.as_ref().map(json).transpose()?,
+            json(&after)?,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Writes the `change` row of a row that a restore kept over a newer copy from another device (ticket 12).
+/// `before` holds that newer copy, so undo of the restore batch puts it back.
+pub(crate) fn log_restored(
+    tx: &Connection,
+    batch: (&str, &str, i64),
+    table: &str,
+    id: &str,
+    before: Row,
+) -> Result<()> {
+    log(tx, batch, table, id, "update", Some(before))
+}
+
+/// Puts a live row into the Trash batch of another record, with `deleted_at` as that record has it.
+/// Sync does this with a child that a merge left live under a trashed owner (spec, "Trash and purge"):
+/// the child joins the owner's batch, so restoring the batch brings both back, and undo of the batch on
+/// the device that made it takes the child back too. Returns false when the row is already in Trash.
+pub fn trash_into(
+    tx: &Connection,
+    table: &str,
+    id: &str,
+    batch: &str,
+    deleted_at: i64,
+    label: &str,
+) -> Result<bool> {
+    let before = image(tx, table, id)?;
+    if !before["deleted_at"].is_null() {
+        return Ok(false);
+    }
+    let at = now() as i64;
+    let mut patch = Row::new();
+    patch.insert("deleted_at".into(), deleted_at.into());
+    patch.insert("deleted_batch".into(), batch.into());
+    patch.insert("version".into(), (before["version"].as_i64().unwrap_or(0) + 1).into());
+    patch.insert("updated_at".into(), at.into());
+    assign(tx, table, id, &patch)?;
+    log(tx, (batch, label, at), table, id, "trash", Some(before))?;
+    Ok(true)
 }
 
 /// Puts every record in a batch back as it was. Refuses if any of them changed later.
@@ -246,6 +313,10 @@ pub fn undo(db: &mut Connection, batch: &str) -> Result<()> {
             _ => {}
         }
     }
+    // A folder put back under its old parent can close a loop when that parent has since moved below it.
+    if folder_cycle(tx)? {
+        return Err(AppError::Conflict);
+    }
     tx.execute("UPDATE change SET undone = 1 WHERE batch = ?1", [batch])?;
     if !customers.is_empty() {
         policies::end_passed_in(&undoing, today())?;
@@ -255,6 +326,25 @@ pub fn undo(db: &mut Connection, batch: &str) -> Result<()> {
     }
     undoing.commit(None)?;
     Ok(())
+}
+
+/// Whether a folder is its own ancestor. Folders in Trash count: a restore puts them back as they are.
+fn folder_cycle(db: &Connection) -> Result<bool> {
+    let parents: std::collections::BTreeMap<String, String> = db
+        .prepare_cached("SELECT id, parent_id FROM folder WHERE parent_id IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for start in parents.keys() {
+        let mut at = parents.get(start);
+        for _ in 0..parents.len() {
+            match at {
+                Some(folder) if folder == start => return Ok(true),
+                Some(folder) => at = parents.get(folder),
+                None => break,
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// True when undoing overwrites nothing that came later. The automatic rule may have put a customer's
@@ -272,11 +362,13 @@ fn unchanged(table: &str, current: &Row, after: &Row, before: Option<&Row>) -> b
 
 /// Undo lasts until the app locks, so old images go away when it opens.
 pub fn forget_images(db: &Connection) -> Result<()> {
-    // A deletion can also clear links on records that stay. Restoring it needs those images.
+    // A deletion can also clear links on records that stay. Restoring it needs those images. A restore that
+    // is still taking in iCloud's copy keeps its images too, so it undoes as one batch once it is done.
     db.execute(
         &format!(
             "UPDATE change SET before = NULL, after = NULL WHERE after IS NOT NULL
-             AND NOT (action = 'update' AND batch IN ({}))",
+             AND NOT (action = 'update' AND batch IN ({}))
+             AND batch NOT IN (SELECT batch FROM sync_restore WHERE done = 0)",
             trash::BATCHES.as_str()
         ),
         [],
@@ -329,10 +421,19 @@ pub fn restore(db: &mut Connection, batch: &str) -> Result<(Receipt, Vec<trash::
     Ok((restored.commit(None)?, taken))
 }
 
-/// Removes trashed rows for good and returns the encrypted files that nothing uses any more.
-/// Call `Store::finish_purges` next to remove those files. An unlock does it too.
+/// Removes trashed rows for good and returns the encrypted files that nothing uses any more, as the expiry
+/// purge does. Call `Store::finish_purges` next to remove those files. An unlock does it too.
+#[cfg(test)]
 pub fn purge(db: &mut Connection, batch: &str) -> Result<Vec<String>> {
+    purge_as(db, batch, false)
+}
+
+/// Removes trashed rows for good, saying whether the passphrase purge asked for it. With sync on, each removed row leaves a
+/// tombstone that says so, because a passphrase purge wins over a restore on another device and an
+/// expiry purge doesn't (spec, "Trash and purge").
+pub fn purge_as(db: &mut Connection, batch: &str, passphrase: bool) -> Result<Vec<String>> {
     let tx = db.transaction()?;
+    let syncing = crate::sync::enabled(&tx)?;
     let files = {
         let mut query = tx.prepare(
             "SELECT v.file FROM document_version v JOIN document d ON d.id = v.document_id
@@ -358,6 +459,9 @@ pub fn purge(db: &mut Connection, batch: &str) -> Result<Vec<String>> {
             trash::forget_row(&tx, table, &id, batch)?;
             tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [&id])
                 .map_err(|_| AppError::InUse { count: 1 })?;
+            if syncing {
+                crate::sync::note_tombstone(&tx, table, &id, passphrase)?;
+            }
         }
     }
     tx.execute(
@@ -366,6 +470,38 @@ pub fn purge(db: &mut Connection, batch: &str) -> Result<Vec<String>> {
     )?;
     tx.commit()?;
     Ok(files)
+}
+
+/// Nura's namespace for ids that every device works out the same way.
+const AUTOMATIC: uuid::Uuid = uuid::Uuid::from_u128(0x3c1d_9a4e_5b7f_4e02_8d61_f0a2_c47e_9b15);
+
+/// The id of a row an automatic rule writes. Every device that sees the same event writes the same id,
+/// so a synced history has one row for it (spec, "Derived columns and automatic rules").
+pub fn automatic_id(parts: &[&str]) -> String {
+    uuid::Uuid::new_v5(&AUTOMATIC, parts.join("\u{1f}").as_bytes()).to_string()
+}
+
+/// Writes the row of an automatic rule under its `automatic_id`. A row that exists already stays as it is,
+/// because this device or another one wrote it for the same event. One in Trash, such as after an undo,
+/// comes back with the new values, so the event shows again when it happens again.
+pub fn create_automatic(batch: &Batch, table: &str, row: Row) -> Result<()> {
+    let id = row.get("id").and_then(Value::as_str).ok_or(AppError::Storage)?;
+    let found = rows(&batch.tx, &format!("SELECT deleted_at FROM {} WHERE id = ?1", known(table)?), [id])?;
+    match found.first() {
+        None => batch.create(table, row).map(drop),
+        Some(existing) if existing["deleted_at"].is_null() => Ok(()),
+        Some(_) => {
+            let id = id.to_owned();
+            let before = image(&batch.tx, table, &id)?;
+            let mut patch = row;
+            patch.remove("id");
+            patch.insert("deleted_at".into(), Value::Null);
+            patch.insert("deleted_batch".into(), Value::Null);
+            batch.stamp(&mut patch, &before);
+            assign(&batch.tx, table, &id, &patch)?;
+            batch.log(table, &id, "restore", Some(before))
+        }
+    }
 }
 
 pub fn image(db: &Connection, table: &str, id: &str) -> Result<Row> {
@@ -412,7 +548,7 @@ pub fn ids(db: &Connection, table: &str, column: &str, value: &str) -> Result<Ve
     Ok(db.prepare(&sql)?.query_map([value], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
-fn ids_any(db: &Connection, table: &str, column: &str, value: &str) -> Result<Vec<String>> {
+pub(crate) fn ids_any(db: &Connection, table: &str, column: &str, value: &str) -> Result<Vec<String>> {
     let sql = format!("SELECT id FROM {} WHERE {} = ?1", known(table)?, plain(column)?);
     Ok(db.prepare(&sql)?.query_map([value], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
@@ -451,7 +587,7 @@ fn plain(column: &str) -> Result<&str> {
     }
 }
 
-fn to_json(value: Sql) -> Result<Value> {
+pub(crate) fn to_json(value: Sql) -> Result<Value> {
     Ok(match value {
         Sql::Null => Value::Null,
         Sql::Integer(n) => n.into(),
@@ -461,7 +597,7 @@ fn to_json(value: Sql) -> Result<Value> {
     })
 }
 
-fn to_sql(value: &Value) -> Sql {
+pub(crate) fn to_sql(value: &Value) -> Sql {
     match value {
         Value::Null => Sql::Null,
         Value::Bool(b) => Sql::Integer(i64::from(*b)),
@@ -643,6 +779,26 @@ mod tests {
         purge(&mut db, &trashed).unwrap();
         assert_eq!(image(&db, "customer", &id), Err(AppError::NotFound));
         assert!(live(&db, "task", &task).unwrap()["customer_id"].is_null());
+    }
+
+    /// Folder B is moved out of A, then A into B. Undoing the first move would put B back inside A, which
+    /// is inside B. Found by the sync convergence suite (ticket 08), where the next folder move then hung.
+    #[test]
+    fn undoing_a_folder_move_that_would_close_a_loop_is_refused() {
+        let mut db = memory();
+        let a = documents::save_folder(&mut db, None, row! { "name" => "A" }, None).unwrap().id.unwrap();
+        let b = documents::save_folder(&mut db, None, row! { "name" => "B", "parent_id" => a.clone() }, None)
+            .unwrap()
+            .id
+            .unwrap();
+        let out =
+            documents::save_folder(&mut db, Some(b.clone()), row! { "parent_id" => None::<String> }, None)
+                .unwrap()
+                .batch;
+        documents::save_folder(&mut db, Some(a.clone()), row! { "parent_id" => b.clone() }, None).unwrap();
+        assert_eq!(undo(&mut db, &out), Err(AppError::Conflict));
+        assert!(live(&db, "folder", &b).unwrap()["parent_id"].is_null());
+        assert!(!folder_cycle(&db).unwrap());
     }
 
     #[test]

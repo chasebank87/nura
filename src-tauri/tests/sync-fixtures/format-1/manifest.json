@@ -1,0 +1,1673 @@
+{
+  "format": 1,
+  "generation": 1,
+  "header": {
+    "expect": {
+      "extra": null,
+      "min_reader": 1,
+      "sync_format": 1
+    },
+    "file": "header.bin",
+    "name": "3e8a27f0b141ce3a4529a1fa077d59ebaff3bba36d5ffe4c8424dcaaf9fd918f",
+    "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+  },
+  "note": "Golden records of this sync format. Never edit or regenerate them; every later build must read them.",
+  "records": [
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "active": "019af232b200000000c0ffee00c0ffee",
+          "created_at": "019af232b201000100c0ffee00c0ffee",
+          "description": "019af232b202000200c0ffee00c0ffee",
+          "name": "019af232b203000300c0ffee00c0ffee",
+          "trash": "019af232b204000400c0ffee00c0ffee",
+          "updated_at": "019af232b205000500c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "pt-fixture",
+        "label": "Fixture",
+        "table": "plan_type",
+        "tombstone": null,
+        "values": {
+          "active": {
+            "int": 1
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "description": {
+            "text": "Dental cover"
+          },
+          "id": {
+            "text": "pt-fixture"
+          },
+          "name": {
+            "text": "Dental"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "plan_type.bin",
+      "name": "451a31d6e8e113978d3177d71845e4cd3a199b0ad10997bb0e893529545fd902",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "active": "019af232b264006400c0ffee00c0ffee",
+          "color": "019af232b265006500c0ffee00c0ffee",
+          "created_at": "019af232b266006600c0ffee00c0ffee",
+          "description": "019af232b267006700c0ffee00c0ffee",
+          "icon": "019af232b268006800c0ffee00c0ffee",
+          "name": "019af232b269006900c0ffee00c0ffee",
+          "trash": "019af232b26a006a00c0ffee00c0ffee",
+          "updated_at": "019af232b26b006b00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "at-fixture",
+        "label": "Fixture",
+        "table": "activity_type",
+        "tombstone": null,
+        "values": {
+          "active": {
+            "int": 1
+          },
+          "color": {
+            "text": "green"
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "description": {
+            "text": "Home visit"
+          },
+          "icon": {
+            "text": "home"
+          },
+          "id": {
+            "text": "at-fixture"
+          },
+          "name": {
+            "text": "Visit"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "activity_type.bin",
+      "name": "86eab655015dc785708fb36d35a0485d0f87742042f5a18c49429399123f36cf",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "address": "019af232b2c800c800c0ffee00c0ffee",
+          "birth_date": "019af232b2c900c900c0ffee00c0ffee",
+          "county_fips": "019af232b2ca00ca00c0ffee00c0ffee",
+          "created_at": "019af232b2cb00cb00c0ffee00c0ffee",
+          "current_coverage": "019af232b2cc00cc00c0ffee00c0ffee",
+          "do_not_contact": "019af232b2cd00cd00c0ffee00c0ffee",
+          "email": "019af232b2ce00ce00c0ffee00c0ffee",
+          "first_name": "019af232b2cf00cf00c0ffee00c0ffee",
+          "had_in_force": "019af232b2d000d000c0ffee00c0ffee",
+          "join_date": "019af232b2d100d100c0ffee00c0ffee",
+          "last_name": "019af232b2d200d200c0ffee00c0ffee",
+          "member_id": "019af232b2d300d300c0ffee00c0ffee",
+          "name": "019af232b2d400d400c0ffee00c0ffee",
+          "notes": "019af232b2d500d500c0ffee00c0ffee",
+          "permission": "019af232b2d600d600c0ffee00c0ffee",
+          "permission_channels": "019af232b2d700d700c0ffee00c0ffee",
+          "permission_date": "019af232b2d800d800c0ffee00c0ffee",
+          "permission_refused": "019af232b2d900d900c0ffee00c0ffee",
+          "permission_source": "019af232b2da00da00c0ffee00c0ffee",
+          "phone": "019af232b2db00db00c0ffee00c0ffee",
+          "review": "019af232b2dc00dc00c0ffee00c0ffee",
+          "status": "019af232b2dd00dd00c0ffee00c0ffee",
+          "status_pinned": "019af232b2de00de00c0ffee00c0ffee",
+          "trash": "019af232b2df00df00c0ffee00c0ffee",
+          "updated_at": "019af232b2e000e000c0ffee00c0ffee",
+          "was_client": "019af232b2e100e100c0ffee00c0ffee",
+          "zip": "019af232b2e200e200c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "c-fixture",
+        "label": "Fixture",
+        "table": "customer",
+        "tombstone": null,
+        "values": {
+          "address": {
+            "text": "1 Elm St"
+          },
+          "birth_date": {
+            "text": "1950-02-03"
+          },
+          "county_fips": {
+            "text": "12001"
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "current_coverage": {
+            "text": "Original Medicare"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "do_not_contact": {
+            "int": 0
+          },
+          "email": {
+            "text": "ada@example.test"
+          },
+          "first_name": {
+            "text": "Ada"
+          },
+          "had_in_force": {
+            "int": 1
+          },
+          "id": {
+            "text": "c-fixture"
+          },
+          "join_date": {
+            "text": "2024-01-05"
+          },
+          "last_name": {
+            "text": "Lark"
+          },
+          "member_id": {
+            "text": "A12345678"
+          },
+          "name": {
+            "text": "Ada Lark"
+          },
+          "notes": {
+            "text": "Prefers mornings"
+          },
+          "permission": {
+            "text": "granted"
+          },
+          "permission_channels": {
+            "text": "[\"phone\",\"mail\"]"
+          },
+          "permission_date": {
+            "text": "2024-01-05"
+          },
+          "permission_refused": {
+            "int": 0
+          },
+          "permission_source": {
+            "text": "call"
+          },
+          "phone": {
+            "text": "555-0100"
+          },
+          "review": {
+            "text": "[]"
+          },
+          "status": {
+            "text": "client"
+          },
+          "status_pinned": {
+            "int": 1
+          },
+          "updated_at": {
+            "int": 1765000000000
+          },
+          "was_client": {
+            "int": 1
+          },
+          "zip": {
+            "text": "12345"
+          }
+        }
+      },
+      "file": "customer.bin",
+      "name": "9deab23a26ea618f590fdc05508f10e30b41082db90a726c5393e17d5bdfdf57",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b32c012c00c0ffee00c0ffee",
+          "customer_id": "019af232b32d012d00c0ffee00c0ffee",
+          "plan_type_id": "019af232b32e012e00c0ffee00c0ffee",
+          "trash": "019af232b32f012f00c0ffee00c0ffee",
+          "updated_at": "019af232b330013000c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "ci-fixture",
+        "label": "Fixture",
+        "table": "customer_interest",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "id": {
+            "text": "ci-fixture"
+          },
+          "plan_type_id": {
+            "text": "pt-fixture"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "customer_interest.bin",
+      "name": "2c1cd31b87bf2ff5956c29a13af2f708ef1f63924735a95e78f819303c0e51ea",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "automatic": "019af232b390019000c0ffee00c0ffee",
+          "created_at": "019af232b391019100c0ffee00c0ffee",
+          "customer_id": "019af232b392019200c0ffee00c0ffee",
+          "entered_at": "019af232b393019300c0ffee00c0ffee",
+          "new_status": "019af232b394019400c0ffee00c0ffee",
+          "old_status": "019af232b395019500c0ffee00c0ffee",
+          "policy_id": "019af232b396019600c0ffee00c0ffee",
+          "reason": "019af232b397019700c0ffee00c0ffee",
+          "trash": "019af232b398019800c0ffee00c0ffee",
+          "updated_at": "019af232b399019900c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "sh-fixture",
+        "label": "Fixture",
+        "table": "status_history",
+        "tombstone": null,
+        "values": {
+          "automatic": {
+            "int": 1
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "entered_at": {
+            "int": 1765000000000
+          },
+          "id": {
+            "text": "sh-fixture"
+          },
+          "new_status": {
+            "text": "client"
+          },
+          "old_status": {
+            "text": "prospect"
+          },
+          "policy_id": {
+            "text": "p-fixture"
+          },
+          "reason": {
+            "text": "Policy started"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "status_history.bin",
+      "name": "485b0436741bea4560b74717376715aa00aa902b55800c4ceef24661073a06fa",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "channels": "019af232b3f401f400c0ffee00c0ffee",
+          "created_at": "019af232b3f501f500c0ffee00c0ffee",
+          "customer_id": "019af232b3f601f600c0ffee00c0ffee",
+          "date": "019af232b3f701f700c0ffee00c0ffee",
+          "do_not_contact": "019af232b3f801f800c0ffee00c0ffee",
+          "entered_at": "019af232b3f901f900c0ffee00c0ffee",
+          "permission": "019af232b3fa01fa00c0ffee00c0ffee",
+          "refused": "019af232b3fb01fb00c0ffee00c0ffee",
+          "source": "019af232b3fc01fc00c0ffee00c0ffee",
+          "trash": "019af232b3fd01fd00c0ffee00c0ffee",
+          "updated_at": "019af232b3fe01fe00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "ch-fixture",
+        "label": "Fixture",
+        "table": "consent_history",
+        "tombstone": null,
+        "values": {
+          "channels": {
+            "text": "[\"phone\"]"
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "date": {
+            "text": "2024-01-05"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "do_not_contact": {
+            "int": 0
+          },
+          "entered_at": {
+            "int": 1765000000000
+          },
+          "id": {
+            "text": "ch-fixture"
+          },
+          "permission": {
+            "text": "granted"
+          },
+          "refused": {
+            "int": 0
+          },
+          "source": {
+            "text": "call"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "consent_history.bin",
+      "name": "9c31ca10637a2f47cb3a2cf5f23b3e63b24ab33bf553049a33015d37cf5fb5e3",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b458025800c0ffee00c0ffee",
+          "customer_id": "019af232b459025900c0ffee00c0ffee",
+          "date": "019af232b45a025a00c0ffee00c0ffee",
+          "document_id": "019af232b45b025b00c0ffee00c0ffee",
+          "plan_type_ids": "019af232b45c025c00c0ffee00c0ffee",
+          "trash": "019af232b45d025d00c0ffee00c0ffee",
+          "updated_at": "019af232b45e025e00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "ap-fixture",
+        "label": "Fixture",
+        "table": "appointment_proof",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "date": {
+            "text": "2024-01-05"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "document_id": {
+            "text": "d-fixture"
+          },
+          "id": {
+            "text": "ap-fixture"
+          },
+          "plan_type_ids": {
+            "text": "[\"pt-fixture\"]"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "appointment_proof.bin",
+      "name": "ffefd9a7051e7ca3e719f93ca0efac0b11fc639f8877aaa85b408545fc3361e0",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "carrier": "019af232b4bc02bc00c0ffee00c0ffee",
+          "cms_contract": "019af232b4bd02bd00c0ffee00c0ffee",
+          "cms_plan": "019af232b4be02be00c0ffee00c0ffee",
+          "cms_segment": "019af232b4bf02bf00c0ffee00c0ffee",
+          "coverage": "019af232b4c002c000c0ffee00c0ffee",
+          "created_at": "019af232b4c102c100c0ffee00c0ffee",
+          "default_commission": "019af232b4c202c200c0ffee00c0ffee",
+          "default_residual": "019af232b4c302c300c0ffee00c0ffee",
+          "description": "019af232b4c402c400c0ffee00c0ffee",
+          "document_url": "019af232b4c502c500c0ffee00c0ffee",
+          "name": "019af232b4c602c600c0ffee00c0ffee",
+          "plan_type_id": "019af232b4c702c700c0ffee00c0ffee",
+          "plan_year": "019af232b4c802c800c0ffee00c0ffee",
+          "premium": "019af232b4c902c900c0ffee00c0ffee",
+          "retired_on": "019af232b4ca02ca00c0ffee00c0ffee",
+          "retired_reason": "019af232b4cb02cb00c0ffee00c0ffee",
+          "review": "019af232b4cc02cc00c0ffee00c0ffee",
+          "trash": "019af232b4cd02cd00c0ffee00c0ffee",
+          "updated_at": "019af232b4ce02ce00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "pl-fixture",
+        "label": "Fixture",
+        "table": "plan",
+        "tombstone": null,
+        "values": {
+          "carrier": {
+            "text": "Acme Health"
+          },
+          "cms_contract": {
+            "text": "H1234"
+          },
+          "cms_plan": {
+            "text": "001"
+          },
+          "cms_segment": {
+            "text": "000"
+          },
+          "coverage": {
+            "text": "Dental and vision"
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "default_commission": {
+            "int": 30000
+          },
+          "default_residual": {
+            "int": 2500
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "description": {
+            "text": "A plan"
+          },
+          "document_url": {
+            "text": "docs/gold.pdf"
+          },
+          "id": {
+            "text": "pl-fixture"
+          },
+          "name": {
+            "text": "Gold Plus"
+          },
+          "plan_type_id": {
+            "text": "pt-fixture"
+          },
+          "plan_year": {
+            "int": 2025
+          },
+          "premium": {
+            "int": 4500
+          },
+          "retired_on": {
+            "text": "2026-01-01"
+          },
+          "retired_reason": {
+            "text": "Replaced"
+          },
+          "review": {
+            "text": "[]"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "plan.bin",
+      "name": "ffeb0ff8809fdf1ac0b7fb3065513ab1c378ce8ab46e7aa4a39b13e0b5783896",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "allowance": "019af232b520032000c0ffee00c0ffee",
+          "allowance_on": "019af232b521032100c0ffee00c0ffee",
+          "carrier": "019af232b522032200c0ffee00c0ffee",
+          "cms_id": "019af232b523032300c0ffee00c0ffee",
+          "commission": "019af232b524032400c0ffee00c0ffee",
+          "created_at": "019af232b525032500c0ffee00c0ffee",
+          "customer_id": "019af232b526032600c0ffee00c0ffee",
+          "effective_date": "019af232b527032700c0ffee00c0ffee",
+          "end_date": "019af232b528032800c0ffee00c0ffee",
+          "ever_active": "019af232b529032900c0ffee00c0ffee",
+          "notes": "019af232b52a032a00c0ffee00c0ffee",
+          "plan_id": "019af232b52b032b00c0ffee00c0ffee",
+          "plan_name": "019af232b52c032c00c0ffee00c0ffee",
+          "plan_type": "019af232b52d032d00c0ffee00c0ffee",
+          "plan_year": "019af232b52e032e00c0ffee00c0ffee",
+          "policy_number": "019af232b52f032f00c0ffee00c0ffee",
+          "review": "019af232b530033000c0ffee00c0ffee",
+          "sale_date": "019af232b531033100c0ffee00c0ffee",
+          "snapshot_is_current": "019af232b532033200c0ffee00c0ffee",
+          "status": "019af232b533033300c0ffee00c0ffee",
+          "trash": "019af232b534033400c0ffee00c0ffee",
+          "unmatched_reason": "019af232b535033500c0ffee00c0ffee",
+          "updated_at": "019af232b536033600c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "p-fixture",
+        "label": "Fixture",
+        "table": "policy",
+        "tombstone": null,
+        "values": {
+          "allowance": {
+            "text": "qualified"
+          },
+          "allowance_on": {
+            "text": "2025-01-01"
+          },
+          "carrier": {
+            "text": "Acme Health"
+          },
+          "cms_id": {
+            "text": "H1234-001-000"
+          },
+          "commission": {
+            "int": 30000
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "effective_date": {
+            "text": "2025-01-01"
+          },
+          "end_date": {
+            "text": "2025-12-31"
+          },
+          "ever_active": {
+            "int": 1
+          },
+          "id": {
+            "text": "p-fixture"
+          },
+          "notes": {
+            "text": "Signed at the fair"
+          },
+          "plan_id": {
+            "text": "pl-fixture"
+          },
+          "plan_name": {
+            "text": "Gold Plus"
+          },
+          "plan_type": {
+            "text": "Dental"
+          },
+          "plan_year": {
+            "int": 2025
+          },
+          "policy_number": {
+            "text": "A12345678"
+          },
+          "review": {
+            "text": "[]"
+          },
+          "sale_date": {
+            "text": "2024-12-01"
+          },
+          "snapshot_is_current": {
+            "int": 1
+          },
+          "status": {
+            "text": "active"
+          },
+          "unmatched_reason": {
+            "text": "none"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "policy.bin",
+      "name": "c47167892f9e91acbb5a84037ef522b4118352909f18d67bc098bbd12eeb6a87",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "amount": "019af232b584038400c0ffee00c0ffee",
+          "created_at": "019af232b585038500c0ffee00c0ffee",
+          "from_month": "019af232b586038600c0ffee00c0ffee",
+          "policy_id": "019af232b587038700c0ffee00c0ffee",
+          "trash": "019af232b588038800c0ffee00c0ffee",
+          "updated_at": "019af232b589038900c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "pr-fixture",
+        "label": "Fixture",
+        "table": "policy_residual",
+        "tombstone": null,
+        "values": {
+          "amount": {
+            "int": 2500
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "from_month": {
+            "text": "2026-01"
+          },
+          "id": {
+            "text": "pr-fixture"
+          },
+          "policy_id": {
+            "text": "p-fixture"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "policy_residual.bin",
+      "name": "fa7b18458b7d50cc477a7fc69922d2d474b98d62c3c53a68576b0f27048cf30f",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b5e803e800c0ffee00c0ffee",
+          "effective_on": "019af232b5e903e900c0ffee00c0ffee",
+          "new_status": "019af232b5ea03ea00c0ffee00c0ffee",
+          "old_status": "019af232b5eb03eb00c0ffee00c0ffee",
+          "policy_id": "019af232b5ec03ec00c0ffee00c0ffee",
+          "reason": "019af232b5ed03ed00c0ffee00c0ffee",
+          "recorded_at": "019af232b5ee03ee00c0ffee00c0ffee",
+          "trash": "019af232b5ef03ef00c0ffee00c0ffee",
+          "updated_at": "019af232b5f003f000c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "ph-fixture",
+        "label": "Fixture",
+        "table": "policy_history",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "effective_on": {
+            "text": "2025-01-01"
+          },
+          "id": {
+            "text": "ph-fixture"
+          },
+          "new_status": {
+            "text": "active"
+          },
+          "old_status": {
+            "text": "pending"
+          },
+          "policy_id": {
+            "text": "p-fixture"
+          },
+          "reason": {
+            "text": "Started"
+          },
+          "recorded_at": {
+            "int": 1765000000000
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "policy_history.bin",
+      "name": "06578713381ed67fc98d82ec76fd3bb13c04c9cb8628061bdaa9d95e3707e79e",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "capacity": "019af232b64c044c00c0ffee00c0ffee",
+          "cost_booth": "019af232b64d044d00c0ffee00c0ffee",
+          "cost_giveaway": "019af232b64e044e00c0ffee00c0ffee",
+          "cost_marketing": "019af232b64f044f00c0ffee00c0ffee",
+          "cost_other": "019af232b650045000c0ffee00c0ffee",
+          "created_at": "019af232b651045100c0ffee00c0ffee",
+          "date": "019af232b652045200c0ffee00c0ffee",
+          "description": "019af232b653045300c0ffee00c0ffee",
+          "end_time": "019af232b654045400c0ffee00c0ffee",
+          "kind": "019af232b655045500c0ffee00c0ffee",
+          "location": "019af232b656045600c0ffee00c0ffee",
+          "name": "019af232b657045700c0ffee00c0ffee",
+          "notes": "019af232b658045800c0ffee00c0ffee",
+          "registration": "019af232b659045900c0ffee00c0ffee",
+          "review": "019af232b65a045a00c0ffee00c0ffee",
+          "start_time": "019af232b65b045b00c0ffee00c0ffee",
+          "status": "019af232b65c045c00c0ffee00c0ffee",
+          "trash": "019af232b65d045d00c0ffee00c0ffee",
+          "updated_at": "019af232b65e045e00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "e-fixture",
+        "label": "Fixture",
+        "table": "event",
+        "tombstone": null,
+        "values": {
+          "capacity": {
+            "int": 40
+          },
+          "cost_booth": {
+            "int": 5000
+          },
+          "cost_giveaway": {
+            "int": 2000
+          },
+          "cost_marketing": {
+            "int": 10000
+          },
+          "cost_other": {
+            "int": 0
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "date": {
+            "text": "2025-10-01"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "description": {
+            "text": "Medicare basics"
+          },
+          "end_time": {
+            "text": "12:00"
+          },
+          "id": {
+            "text": "e-fixture"
+          },
+          "kind": {
+            "text": "seminar"
+          },
+          "location": {
+            "text": "Library"
+          },
+          "name": {
+            "text": "Fall seminar"
+          },
+          "notes": {
+            "text": "Good turnout"
+          },
+          "registration": {
+            "int": 1
+          },
+          "review": {
+            "text": "[]"
+          },
+          "start_time": {
+            "text": "10:00"
+          },
+          "status": {
+            "text": "completed"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "event.bin",
+      "name": "1279a65eca73c3377d35aff76c4c795c4507aa47e9bd2f2bea8f1ba733c9b3c2",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "attended": "019af232b6b004b000c0ffee00c0ffee",
+          "created_at": "019af232b6b104b100c0ffee00c0ffee",
+          "customer_id": "019af232b6b204b200c0ffee00c0ffee",
+          "email": "019af232b6b304b300c0ffee00c0ffee",
+          "event_id": "019af232b6b404b400c0ffee00c0ffee",
+          "name": "019af232b6b504b500c0ffee00c0ffee",
+          "notes": "019af232b6b604b600c0ffee00c0ffee",
+          "phone": "019af232b6b704b700c0ffee00c0ffee",
+          "registered": "019af232b6b804b800c0ffee00c0ffee",
+          "registered_on": "019af232b6b904b900c0ffee00c0ffee",
+          "role": "019af232b6ba04ba00c0ffee00c0ffee",
+          "source": "019af232b6bb04bb00c0ffee00c0ffee",
+          "trash": "019af232b6bc04bc00c0ffee00c0ffee",
+          "updated_at": "019af232b6bd04bd00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "ea-fixture",
+        "label": "Fixture",
+        "table": "event_attendee",
+        "tombstone": null,
+        "values": {
+          "attended": {
+            "int": 1
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "email": {
+            "text": "ada@example.test"
+          },
+          "event_id": {
+            "text": "e-fixture"
+          },
+          "id": {
+            "text": "ea-fixture"
+          },
+          "name": {
+            "text": "Ada Lark"
+          },
+          "notes": {
+            "text": "Brought a friend"
+          },
+          "phone": {
+            "text": "555-0100"
+          },
+          "registered": {
+            "int": 1
+          },
+          "registered_on": {
+            "text": "2025-09-20"
+          },
+          "role": {
+            "text": "client"
+          },
+          "source": {
+            "text": "flyer"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "event_attendee.bin",
+      "name": "b03240e02df34d6f10d3ffab62c761cd5ec4dd72bc701b85baae39c49a308898",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b714051400c0ffee00c0ffee",
+          "event_id": "019af232b715051500c0ffee00c0ffee",
+          "is_primary": "019af232b716051600c0ffee00c0ffee",
+          "kind": "019af232b717051700c0ffee00c0ffee",
+          "notes": "019af232b718051800c0ffee00c0ffee",
+          "policy_id": "019af232b719051900c0ffee00c0ffee",
+          "source": "019af232b71a051a00c0ffee00c0ffee",
+          "trash": "019af232b71b051b00c0ffee00c0ffee",
+          "updated_at": "019af232b71c051c00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "ep-fixture",
+        "label": "Fixture",
+        "table": "event_policy",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "event_id": {
+            "text": "e-fixture"
+          },
+          "id": {
+            "text": "ep-fixture"
+          },
+          "is_primary": {
+            "int": 1
+          },
+          "kind": {
+            "text": "direct"
+          },
+          "notes": {
+            "text": "Sold at the seminar"
+          },
+          "policy_id": {
+            "text": "p-fixture"
+          },
+          "source": {
+            "text": "manual"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "event_policy.bin",
+      "name": "d9ec1d31dc78decd7187e761489d9f01a9e87a529cbd085a584f35a0940b8d58",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "attended": "019af232b778057800c0ffee00c0ffee",
+          "clients": "019af232b779057900c0ffee00c0ffee",
+          "created_at": "019af232b77a057a00c0ffee00c0ffee",
+          "event_id": "019af232b77b057b00c0ffee00c0ffee",
+          "follow_up": "019af232b77c057c00c0ffee00c0ffee",
+          "follow_up_notes": "019af232b77d057d00c0ffee00c0ffee",
+          "leads": "019af232b77e057e00c0ffee00c0ffee",
+          "notes": "019af232b77f057f00c0ffee00c0ffee",
+          "override_reason": "019af232b780058000c0ffee00c0ffee",
+          "prospects": "019af232b781058100c0ffee00c0ffee",
+          "rating": "019af232b782058200c0ffee00c0ffee",
+          "trash": "019af232b783058300c0ffee00c0ffee",
+          "updated_at": "019af232b784058400c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "eo-fixture",
+        "label": "Fixture",
+        "table": "event_outcome",
+        "tombstone": null,
+        "values": {
+          "attended": {
+            "int": 30
+          },
+          "clients": {
+            "int": 2
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "event_id": {
+            "text": "e-fixture"
+          },
+          "follow_up": {
+            "int": 1
+          },
+          "follow_up_notes": {
+            "text": "Call the leads"
+          },
+          "id": {
+            "text": "eo-fixture"
+          },
+          "leads": {
+            "int": 5
+          },
+          "notes": {
+            "text": "Ran long"
+          },
+          "override_reason": {
+            "text": "Counted by hand"
+          },
+          "prospects": {
+            "int": 10
+          },
+          "rating": {
+            "int": 4
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "event_outcome.bin",
+      "name": "82ba347f9cd7f9f578f74442fd7456caffe68437814c13b28f63afde25980528",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b7dc05dc00c0ffee00c0ffee",
+          "customer_id": "019af232b7dd05dd00c0ffee00c0ffee",
+          "date": "019af232b7de05de00c0ffee00c0ffee",
+          "event_id": "019af232b7df05df00c0ffee00c0ffee",
+          "notes": "019af232b7e005e000c0ffee00c0ffee",
+          "policy_id": "019af232b7e105e100c0ffee00c0ffee",
+          "time": "019af232b7e205e200c0ffee00c0ffee",
+          "trash": "019af232b7e305e300c0ffee00c0ffee",
+          "type_id": "019af232b7e405e400c0ffee00c0ffee",
+          "updated_at": "019af232b7e505e500c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "a-fixture",
+        "label": "Fixture",
+        "table": "activity",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "date": {
+            "text": "2025-10-02"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "event_id": {
+            "text": "e-fixture"
+          },
+          "id": {
+            "text": "a-fixture"
+          },
+          "notes": {
+            "text": "Follow-up call"
+          },
+          "policy_id": {
+            "text": "p-fixture"
+          },
+          "time": {
+            "text": "09:30"
+          },
+          "type_id": {
+            "text": "at-fixture"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "activity.bin",
+      "name": "9536730354a9a578ee5ae2d56e2c9bdd2a92955fcf0d5f37c585f1927c7cfacc",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "completed_at": "019af232b840064000c0ffee00c0ffee",
+          "created_at": "019af232b841064100c0ffee00c0ffee",
+          "customer_id": "019af232b842064200c0ffee00c0ffee",
+          "due_date": "019af232b843064300c0ffee00c0ffee",
+          "due_time": "019af232b844064400c0ffee00c0ffee",
+          "event_id": "019af232b845064500c0ffee00c0ffee",
+          "is_follow_up": "019af232b846064600c0ffee00c0ffee",
+          "notes": "019af232b847064700c0ffee00c0ffee",
+          "policy_id": "019af232b848064800c0ffee00c0ffee",
+          "priority": "019af232b849064900c0ffee00c0ffee",
+          "purpose": "019af232b84a064a00c0ffee00c0ffee",
+          "source_kind": "019af232b84b064b00c0ffee00c0ffee",
+          "source_ref": "019af232b84c064c00c0ffee00c0ffee",
+          "state": "019af232b84d064d00c0ffee00c0ffee",
+          "title": "019af232b84e064e00c0ffee00c0ffee",
+          "trash": "019af232b84f064f00c0ffee00c0ffee",
+          "updated_at": "019af232b850065000c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "t-fixture",
+        "label": "Fixture",
+        "table": "task",
+        "tombstone": null,
+        "values": {
+          "completed_at": {
+            "int": 1765000000000
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "due_date": {
+            "text": "2025-10-05"
+          },
+          "due_time": {
+            "text": "14:00"
+          },
+          "event_id": {
+            "text": "e-fixture"
+          },
+          "id": {
+            "text": "t-fixture"
+          },
+          "is_follow_up": {
+            "int": 1
+          },
+          "notes": {
+            "text": "About dental"
+          },
+          "policy_id": {
+            "text": "p-fixture"
+          },
+          "priority": {
+            "text": "high"
+          },
+          "purpose": {
+            "text": "follow_up"
+          },
+          "source_kind": {
+            "text": "event"
+          },
+          "source_ref": {
+            "text": "e-fixture"
+          },
+          "state": {
+            "text": "completed"
+          },
+          "title": {
+            "text": "Call back"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "task.bin",
+      "name": "0acb241466252cba044c83942c7e48d4a7d18418698cbac90340f691897e0d4c",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b8a406a400c0ffee00c0ffee",
+          "name": "019af232b8a506a500c0ffee00c0ffee",
+          "parent_id": "019af232b8a606a600c0ffee00c0ffee",
+          "trash": "019af232b8a706a700c0ffee00c0ffee",
+          "updated_at": "019af232b8a806a800c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "f-fixture",
+        "label": "Fixture",
+        "table": "folder",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": {
+            "int": 1765000000001
+          },
+          "deleted_batch": {
+            "text": "b-trash"
+          },
+          "id": {
+            "text": "f-fixture"
+          },
+          "name": {
+            "text": "Forms"
+          },
+          "parent_id": {
+            "text": "f-root"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "folder.bin",
+      "name": "db54ce0952e324a16fe6d178540812c93c6391300a90a9af6fbe57d699d8e5ff",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "category": "019af232b908070800c0ffee00c0ffee",
+          "created_at": "019af232b909070900c0ffee00c0ffee",
+          "current_version_id": "019af232b90a070a00c0ffee00c0ffee",
+          "description": "019af232b90b070b00c0ffee00c0ffee",
+          "folder_id": "019af232b90c070c00c0ffee00c0ffee",
+          "name": "019af232b90d070d00c0ffee00c0ffee",
+          "trash": "019af232b90e070e00c0ffee00c0ffee",
+          "updated_at": "019af232b90f070f00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "d-fixture",
+        "label": "Fixture",
+        "table": "document",
+        "tombstone": null,
+        "values": {
+          "category": {
+            "text": "forms"
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "current_version_id": {
+            "text": "dv-fixture"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "description": {
+            "text": "Signed form"
+          },
+          "folder_id": {
+            "text": "f-fixture"
+          },
+          "id": {
+            "text": "d-fixture"
+          },
+          "name": {
+            "text": "Enrollment"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "document.bin",
+      "name": "5b540af8830fed0cc44c22644a26a207955cca9b96165c58e2b450a4545e36e0",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "created_at": "019af232b96c076c00c0ffee00c0ffee",
+          "document_id": "019af232b96d076d00c0ffee00c0ffee",
+          "kind": "019af232b96e076e00c0ffee00c0ffee",
+          "record_id": "019af232b96f076f00c0ffee00c0ffee",
+          "trash": "019af232b970077000c0ffee00c0ffee",
+          "updated_at": "019af232b971077100c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "dl-fixture",
+        "label": "Fixture",
+        "table": "document_link",
+        "tombstone": null,
+        "values": {
+          "created_at": {
+            "int": 1765000000000
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "document_id": {
+            "text": "d-fixture"
+          },
+          "id": {
+            "text": "dl-fixture"
+          },
+          "kind": {
+            "text": "customer"
+          },
+          "record_id": {
+            "text": "c-fixture"
+          },
+          "updated_at": {
+            "int": 1765000000000
+          }
+        }
+      },
+      "file": "document_link.bin",
+      "name": "90b3f02983ab13dea2b8ee1d1928f0005c0a75578e4fb10bbdf4294b662d923e",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "last4": "019af232b9d007d000c0ffee00c0ffee",
+          "match_tag": "019af232b9d107d100c0ffee00c0ffee",
+          "sealed": "019af232b9d207d200c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "c-fixture/ssn",
+        "label": "Fixture",
+        "table": "protected",
+        "tombstone": null,
+        "values": {
+          "customer_id": {
+            "text": "c-fixture"
+          },
+          "field": {
+            "text": "ssn"
+          },
+          "last4": {
+            "text": "6789"
+          },
+          "match_tag": {
+            "bytes": "b1b2b3b4b5b6b7b8"
+          },
+          "sealed": {
+            "bytes": "01a1a2a3a4a5a6a7a8a9"
+          }
+        }
+      },
+      "file": "protected.bin",
+      "name": "10d418a0ddaa374acfcd8223dd579ec7bd67c7f3d82c743875626034032d2453",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "added_at": "019af232ba34083400c0ffee00c0ffee",
+          "document_id": "019af232ba35083500c0ffee00c0ffee",
+          "file": "019af232ba36083600c0ffee00c0ffee",
+          "mime": "019af232ba37083700c0ffee00c0ffee",
+          "sha256": "019af232ba38083800c0ffee00c0ffee",
+          "size": "019af232ba39083900c0ffee00c0ffee",
+          "wrapped_key": "019af232ba3a083a00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "dv-fixture",
+        "label": "Fixture",
+        "table": "document_version",
+        "tombstone": null,
+        "values": {
+          "added_at": {
+            "int": 1765000000000
+          },
+          "document_id": {
+            "text": "d-fixture"
+          },
+          "file": {
+            "text": "file-fixture"
+          },
+          "id": {
+            "text": "dv-fixture"
+          },
+          "mime": {
+            "text": "application/pdf"
+          },
+          "sha256": {
+            "text": "abababababababababababababababababababababababababababababababab"
+          },
+          "size": {
+            "int": 2048
+          },
+          "wrapped_key": {
+            "bytes": "00112233445566778899aabbccddeeff"
+          }
+        }
+      },
+      "file": "document_version.bin",
+      "name": "848390afe494648967f95a373a1ebf64bfedc38b6376d91206d59dc0914c29fb",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "value": "019af232ba98089800c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "theme",
+        "label": "Fixture",
+        "table": "setting",
+        "tombstone": null,
+        "values": {
+          "name": {
+            "text": "theme"
+          },
+          "value": {
+            "text": "dark"
+          }
+        }
+      },
+      "file": "setting.bin",
+      "name": "df08c8c2e1c3eb102fd70d7a557911dfff5204cba607c9187bdbf68aa24cc084",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "body": "019af232bafc08fc00c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "pins:v1",
+        "label": "Fixture",
+        "table": "draft",
+        "tombstone": null,
+        "values": {
+          "body": {
+            "text": "[\"c-fixture\"]"
+          },
+          "key": {
+            "text": "pins:v1"
+          }
+        }
+      },
+      "file": "draft.bin",
+      "name": "29342d16a1ee6a754838e0ce9894fbf15ae5fa05d536d4eb9cfcc0eb642f22a2",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "notes": "019af232cd581b5800c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "c-long",
+        "label": "Fixture",
+        "table": "customer",
+        "tombstone": null,
+        "values": {
+          "address": {
+            "text": "1 Elm St"
+          },
+          "birth_date": {
+            "text": "1950-02-03"
+          },
+          "county_fips": {
+            "text": "12001"
+          },
+          "created_at": {
+            "int": 1765000000000
+          },
+          "current_coverage": {
+            "text": "Original Medicare"
+          },
+          "deleted_at": null,
+          "deleted_batch": null,
+          "do_not_contact": {
+            "int": 0
+          },
+          "email": {
+            "text": "ada@example.test"
+          },
+          "first_name": {
+            "text": "Ada"
+          },
+          "had_in_force": {
+            "int": 1
+          },
+          "id": {
+            "text": "c-long"
+          },
+          "join_date": {
+            "text": "2024-01-05"
+          },
+          "last_name": {
+            "text": "Lark"
+          },
+          "member_id": {
+            "text": "A12345678"
+          },
+          "name": {
+            "text": "Ada Lark"
+          },
+          "notes": {
+            "text": "Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. Notes from many calls. "
+          },
+          "permission": {
+            "text": "granted"
+          },
+          "permission_channels": {
+            "text": "[\"phone\",\"mail\"]"
+          },
+          "permission_date": {
+            "text": "2024-01-05"
+          },
+          "permission_refused": {
+            "int": 0
+          },
+          "permission_source": {
+            "text": "call"
+          },
+          "phone": {
+            "text": "555-0100"
+          },
+          "review": {
+            "text": "[]"
+          },
+          "status": {
+            "text": "client"
+          },
+          "status_pinned": {
+            "int": 1
+          },
+          "updated_at": {
+            "int": 1765000000000
+          },
+          "was_client": {
+            "int": 1
+          },
+          "zip": {
+            "text": "12345"
+          }
+        }
+      },
+      "file": "customer-long.bin",
+      "name": "0161dc25c6d74342bbe8e606867d66a1984f204a2d4097c27c660ed4edfca4e7",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-purge",
+        "clocks": {
+          "_purged": "019af232d1411f4100c0ffee00c0ffee",
+          "trash": "019af232d1401f4000c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "c-purged",
+        "label": "Empty Trash",
+        "table": "customer",
+        "tombstone": {
+          "base_trash": "019af232d1401f4000c0ffee00c0ffee",
+          "extra": null,
+          "passphrase": true,
+          "purged": "019af232d1411f4100c0ffee00c0ffee"
+        },
+        "values": {}
+      },
+      "file": "tombstone.bin",
+      "name": "273715075fab2c7943cc318af41ecf7deffea751487d5682360e1bd9af863547",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-fixture",
+        "clocks": {
+          "scheme": "019af232d529232900c0ffee00c0ffee",
+          "value": "019af232d528232800c0ffee00c0ffee"
+        },
+        "extra": null,
+        "format": 1,
+        "id": "theme",
+        "label": "Fixture",
+        "table": "setting",
+        "tombstone": null,
+        "values": {
+          "name": {
+            "text": "theme"
+          },
+          "scheme": {
+            "text": "warm"
+          },
+          "value": {
+            "text": "dark"
+          }
+        }
+      },
+      "file": "unknown-column.bin",
+      "name": "df08c8c2e1c3eb102fd70d7a557911dfff5204cba607c9187bdbf68aa24cc084",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    },
+    {
+      "expect": {
+        "batch": "b-new",
+        "clocks": {
+          "cadence": "019af232b201000100c0ffee00c0ffee",
+          "weekdays": "019af232b202000200c0ffee00c0ffee"
+        },
+        "extra": "a2666f726967696ea16361707063392e3007f6",
+        "format": 1,
+        "id": "rr-1",
+        "label": null,
+        "table": "reminder_rule",
+        "tombstone": null,
+        "values": {
+          "cadence": {
+            "text": "weekly"
+          },
+          "flag": {
+            "cbor": "f5"
+          },
+          "huge": {
+            "cbor": "1bffffffffffffffff"
+          },
+          "weekdays": {
+            "cbor": "820103"
+          }
+        }
+      },
+      "file": "unknown-table.bin",
+      "name": "246c7ca1b69f2ef72ae1ef6859aa03a1bfc31c1f035046521a84132d9ffe43af",
+      "zone": "5eeb0850b7157bbd78ce67e32d46202ab312a16337c149f94bd94bb362d6ea1d"
+    }
+  ],
+  "vault_id": "5d0c1f7e-9a3b-4c2d-8e1f-0a1b2c3d4e5f",
+  "vault_key": "4242424242424242424242424242424242424242424242424242424242424242"
+}

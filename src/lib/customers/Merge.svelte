@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { ios } from "$lib/app/device";
+  import { bio } from "$lib/vault/api";
+  import { MediaQuery } from "svelte/reactivity";
   import { goto } from "$app/navigation";
   import { act, asError, explain } from "$lib/app/call";
   import { day, plural } from "$lib/app/format";
@@ -32,6 +35,8 @@
   }
   const all = $derived([...rows, ...preview.protected.map((p) => p.field as string)]);
   const open = $derived(all.filter((f) => !choice(f)));
+  // A phone has no room for two columns of values, so each field stacks its two choices.
+  const phone = new MediaQuery("max-width: 700px");
   const moves = $derived(preview.protected.some((p) => choice(p.field) === "other"));
 
   function show(r: Record_, field: string): string {
@@ -76,6 +81,34 @@
   {/snippet}
 </Hero>
 {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
+{#snippet option(field: string, side: Side, title: string, value: string)}
+  <label class="option"><input type="radio" name={field} checked={choice(field) === side} onchange={() => (picked[field] = side)} />
+    <span class="min-w-0"><span class="text-muted-foreground block text-xs font-bold">{title}</span><span class="block whitespace-pre-wrap break-words">{value}</span></span></label>
+{/snippet}
+{#if phone.current}
+<section class="card grid gap-4">
+  <p class="text-sm">Keeping <a class="font-bold underline" href="/customers/{preview.keep.id}">{preview.keep.name}</a>. Merging in <a class="font-bold underline" href="/customers/{preview.other.id}">{preview.other.name}</a>.</p>
+  {#each rows as field (field)}
+    <fieldset class="field">
+      <legend class="font-bold">{fieldNames[field]}{#if !choice(field)}<span class="text-destructive ml-2 text-sm">Choose one</span>{/if}</legend>
+      {@render option(field, "keep", `Keeping, ${preview.keep.name}`, show(preview.keep, field))}
+      {@render option(field, "other", `Merging in, ${preview.other.name}`, show(preview.other, field))}
+      {#if field === "notes" && preview.keep.notes && preview.other.notes}{@render option("notes", "both", "Both", "Keep both notes")}{/if}
+    </fieldset>
+  {/each}
+  {#each preview.protected as p (p.field)}
+    <fieldset class="field">
+      <legend class="font-bold">{secretName(p.field)}{#if !choice(p.field)}<span class="text-destructive ml-2 text-sm">Choose one</span>{/if}</legend>
+      {@render option(p.field, "keep", `Keeping, ${preview.keep.name}`, p.keep === null ? "Leave empty" : `Ends in ${p.keep}`)}
+      {@render option(p.field, "other", `Merging in, ${preview.other.name}`, `Ends in ${p.other}`)}
+    </fieldset>
+  {/each}
+  <div class="field"><b>Linked</b>
+    <p class="text-sm"><span class="text-muted-foreground font-bold">{preview.keep.name}:</span> {links(preview.keep_links)}</p>
+    <p class="text-sm"><span class="text-muted-foreground font-bold">{preview.other.name}:</span> {links(preview.other_links)}</p>
+  </div>
+</section>
+{:else}
 <section class="card overflow-x-auto">
   <table>
     <thead><tr><td></td><th scope="col">Keeping <a class="underline" href="/customers/{preview.keep.id}">{preview.keep.name}</a></th><th scope="col">Merging in <a class="underline" href="/customers/{preview.other.id}">{preview.other.name}</a></th></tr></thead>
@@ -95,8 +128,9 @@
     </tbody>
   </table>
 </section>
+{/if}
 {#if moves}
-  <section class="card grid max-w-lg gap-2"><h2>Confirm it's you</h2><p>This moves a protected value, so it needs your fingerprint or passphrase.</p>
+  <section class="card grid max-w-lg gap-2"><h2>Confirm it's you</h2><p>This moves a protected value, so it needs {!ios ? "your fingerprint or passphrase" : touch ? `${bio.name} or your passphrase` : "your passphrase"}.</p>
     {#if open.length}<p class="text-muted-foreground">First choose one side for: {open.map((f) => fieldNames[f]).join(", ")}.</p>{:else}<FreshCheck {touch} {busy} problem="" action="Merge" check={merge} />{/if}</section>
 {/if}
 <div class="note flex items-center gap-3"><Nura mood="happy" size={56} /><p>{preview.keep.name} keeps every linked record from both. {preview.other.name} goes to Trash.{#if preview.keep.do_not_contact || preview.other.do_not_contact} Do Not Contact stays on.{/if}</p></div>
@@ -106,4 +140,10 @@
   th { text-align: left; padding: 10px 8px; vertical-align: top; }
   td { padding: 10px 8px; vertical-align: top; }
   tbody tr { border-top: 1px solid var(--secondary); }
+  .field { display: grid; gap: 8px; min-width: 0; }
+  .field + .field { padding-top: 14px; border-top: 1px solid var(--secondary); }
+  legend { margin-bottom: 8px; }
+  .option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; border-radius: 20px; background: var(--background); }
+  .option:has(:checked) { background: var(--section-soft); }
+  .option input { margin-top: 4px; flex: none; }
 </style>

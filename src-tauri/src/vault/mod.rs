@@ -4,6 +4,8 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod files;
+pub mod protect;
+pub mod rekey;
 pub mod seal;
 pub mod store;
 pub mod touch;
@@ -53,6 +55,21 @@ struct KeyFile {
     /// Proves that `field_public` belongs to this vault.
     #[serde_as(as = "Base64")]
     field_tag: [u8; 32],
+    /// The sync generation of these keys. Resetting the encryption keys raises it by one (spec, "Re-keying").
+    /// Key files from before sync have none, which is the first.
+    #[serde(default = "first_generation")]
+    generation: u32,
+}
+
+fn first_generation() -> u32 {
+    crate::sync::keys::FIRST_GENERATION
+}
+
+/// What a passphrase change writes, as the keyring carries it.
+#[derive(Clone, Serialize, Deserialize)]
+struct PassphraseWrap {
+    kdf: Kdf,
+    passphrase: Wraps<Sealed>,
 }
 
 /// Why a passphrase did not open the key file.
@@ -85,8 +102,17 @@ impl KeyFile {
         if public_of(&keys.field) == self.field_public { Ok(()) } else { Err(AppError::Damaged) }
     }
 
+    /// The part of the key file a passphrase change rewrites. The keyring carries it to other devices.
+    fn wrap(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(PassphraseWrap { kdf: self.kdf.clone(), passphrase: self.passphrase.clone() })
+            .map_err(|_| AppError::Storage)
+    }
+
     fn set_passphrase(&mut self, passphrase: &str, keys: &Wraps<Key>) -> Result<()> {
-        let kdf = Kdf::new();
+        self.set_passphrase_with(Kdf::new(), passphrase, keys)
+    }
+
+    fn set_passphrase_with(&mut self, kdf: Kdf, passphrase: &str, keys: &Wraps<Key>) -> Result<()> {
         let key = kdf.derive(passphrase)?;
         self.passphrase = Wraps {
             vault: Sealed::new(&key, &self.aad("vault"), &keys.vault),
@@ -103,6 +129,9 @@ pub struct Status {
     pub touch_available: bool,
     pub touch_enabled: bool,
     pub touch_stale: bool,
+    /// What the device calls its biometric unlock: "Touch ID" or "Face ID". The page uses it in every
+    /// sentence about it.
+    pub biometry: &'static str,
     pub wait_seconds: u64,
 }
 
@@ -143,6 +172,9 @@ impl Vault {
         fs::create_dir_all(&root)?;
         let claim = claim(&root)?;
         let vault = Self { root, open: None, _claim: claim };
+        // A key reset that reached its commit point finishes; one that didn't is undone. While an iPhone is
+        // locked the staging folder can't be read; the next unlock finishes it then.
+        let _ = rekey::recover(&vault.root);
         // Setup builds here and renames at the end, so this is always incomplete.
         let staging = vault.staging();
         if staging.exists() {
@@ -200,6 +232,7 @@ impl Vault {
             touch_available: touch::available(),
             touch_enabled: !stale && keys.is_some_and(|k| k.touch.is_some()),
             touch_stale: stale,
+            biometry: touch::name(),
             wait_seconds: Attempts::load(&self.attempts_path()).wait(now()),
         }
     }
@@ -226,6 +259,7 @@ impl Vault {
             touch_stale: false,
             field_tag: field_tag(&keys.vault, &field_public),
             field_public,
+            generation: first_generation(),
         };
         file.set_passphrase(passphrase, &keys)?;
         Self::save_keys(&staging, &file)?;
@@ -256,6 +290,10 @@ impl Vault {
         file.check_tag(&key)?;
         let db = db::open(&self.dir().join("records.db"), &db_key(file, &key))?;
         let mut db = db;
+        // A copy of this vault on another device takes its own device id before it stamps anything. A
+        // failed check leaves the id as it was and must not stop the unlock.
+        let account = crate::sync::device::account(&file.vault_id, &self.root);
+        let _ = crate::sync::device::check(&db, &account, crate::sync::device::me);
         crate::records::settings::load(&db)?;
         crate::records::forget_images(&db)?;
         crate::records::policies::end_passed(&mut db)?;
@@ -289,11 +327,32 @@ impl Vault {
     }
 
     pub fn unlock_passphrase(&mut self, passphrase: &str) -> Result<()> {
+        // A key reset whose swap failed after its commit point finishes before the keys are read.
+        rekey::recover(&self.root)?;
         let file = self.load_keys()?;
         let keys = self.verify(&file, passphrase)?;
+        let capped = file.kdf.capped().map(|kdf| (kdf, keys.clone()));
         self.open_with(&file, keys.vault)?;
         self.note_passphrase();
+        if let Some((kdf, keys)) = capped {
+            self.cap_wrap(file, kdf, passphrase, &keys);
+        }
         Ok(())
+    }
+
+    /// With sync on, a passphrase wrap that needs more memory than an iPhone can spare is made again at
+    /// `crypto::SYNC_MEMORY_KIB` with more iterations, and shared with the other devices. A failure keeps the
+    /// old wrap, which still opens the vault here.
+    fn cap_wrap(&self, mut file: KeyFile, kdf: Kdf, passphrase: &str, keys: &Wraps<Key>) {
+        let on = self.require_open().ok().and_then(|db| crate::sync::enabled(db).ok());
+        if on != Some(true) {
+            return;
+        }
+        if file.set_passphrase_with(kdf, passphrase, keys).is_ok()
+            && Self::save_keys(&self.dir(), &file).is_ok()
+        {
+            self.share_wrap(&file);
+        }
     }
 
     /// Returns what a fingerprint check needs, so the prompt can run without holding the vault.
@@ -317,6 +376,7 @@ impl Vault {
         if self.open.is_some() {
             return Ok(());
         }
+        rekey::recover(&self.root)?;
         let file = self.load_keys()?;
         self.open_with(&file, key)
     }
@@ -351,6 +411,7 @@ impl Vault {
         file.set_passphrase(new, &keys)?;
         Self::save_keys(&self.dir(), &file)?;
         self.note_passphrase();
+        self.share_wrap(&file);
         Ok(())
     }
 
@@ -364,7 +425,94 @@ impl Vault {
         file.set_passphrase(new, &keys)?;
         Self::save_keys(&self.dir(), &file)?;
         self.note_passphrase();
+        self.share_wrap(&file);
         Ok(())
+    }
+
+    /// With sync on, the new passphrase wrap goes into the keyring, so other devices unlock with the new
+    /// passphrase after they sync. The change here is already saved, so a failure only keeps it here.
+    fn share_wrap(&self, file: &KeyFile) {
+        if let (Ok(db), Ok(wrap)) = (self.require_open(), file.wrap()) {
+            let _ = crate::sync::keyring::note_wrap(db, wrap);
+            crate::sync::worker::poke();
+        }
+    }
+
+    /// Takes a passphrase wrap that another device made, from the keyring. It must belong to this vault's
+    /// identity, which the keyring record's encryption already proves, and differ from the one here.
+    /// Touch ID keeps working: it wraps the keys, not the passphrase. Returns whether `keys.json` changed.
+    pub fn adopt_wrap(&mut self, wrap: &serde_json::Value) -> Result<bool> {
+        self.require_open()?;
+        let theirs: PassphraseWrap = serde_json::from_value(wrap.clone()).map_err(|_| AppError::Damaged)?;
+        let mut file = self.load_keys()?;
+        if file.wrap()? == *wrap {
+            return Ok(false);
+        }
+        // The same bounds an unlock checks, so a wrap that couldn't be opened is never taken.
+        theirs.kdf.check()?;
+        file.kdf = theirs.kdf;
+        file.passphrase = theirs.passphrase;
+        Self::save_keys(&self.dir(), &file)?;
+        Ok(true)
+    }
+
+    /// The name of this vault's device nonce in the Keychain (`sync::device`).
+    pub fn device_account(&self) -> Result<String> {
+        Ok(crate::sync::device::account(&self.load_keys()?.vault_id, &self.root))
+    }
+
+    /// The vault identity a member seals to a new device when pairing: `keys.json` without Touch ID, which
+    /// belongs to this device's Secure Enclave. The new device still needs the passphrase to open it.
+    pub fn identity_for_pairing(&self) -> Result<serde_json::Value> {
+        self.require_open()?;
+        let mut file = self.load_keys()?;
+        file.touch = None;
+        file.touch_stale = false;
+        serde_json::to_value(&file).map_err(|_| AppError::Storage)
+    }
+
+    /// Makes this device's vault from an identity a member sealed to it. The passphrase must open it, and
+    /// the records start empty: sync brings them. The vault is open afterwards.
+    pub fn join(&mut self, identity: &str, passphrase: &str) -> Result<()> {
+        if self.dir().exists() {
+            return Err(AppError::AlreadyExists);
+        }
+        let mut file: KeyFile = serde_json::from_str(identity).map_err(|_| AppError::Damaged)?;
+        match file.version {
+            VERSION => {}
+            v if v > VERSION => return Err(AppError::NewerVersion),
+            _ => return Err(AppError::Damaged),
+        }
+        file.touch = None;
+        file.touch_stale = false;
+        let keys = self.verify(&file, passphrase)?;
+        let staging = self.staging();
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        fs::create_dir(&staging)?;
+        Self::save_keys(&staging, &file)?;
+        db::close(db::create(&staging.join("records.db"), &db_key(&file, &keys.vault))?)?;
+        fs::rename(&staging, self.dir())?;
+        files::sync_parent(&self.dir())?;
+        self.open_with(&file, keys.vault.clone())?;
+        self.note_passphrase();
+        Ok(())
+    }
+
+    /// The sync keys of one generation, derived from the vault key. Needs the vault open.
+    #[cfg(test)]
+    pub fn sync_keys(&self, generation: u32) -> Result<crate::sync::keys::SyncKeys> {
+        let open = self.open.as_ref().ok_or(AppError::Locked)?;
+        let file = self.load_keys()?;
+        Ok(crate::sync::keys::SyncKeys::derive(&open.key, &file.vault_id, generation))
+    }
+
+    /// The sync keys of the generation this vault's keys belong to. Needs the vault open.
+    pub fn current_sync_keys(&self) -> Result<crate::sync::keys::SyncKeys> {
+        let open = self.open.as_ref().ok_or(AppError::Locked)?;
+        let file = self.load_keys()?;
+        Ok(crate::sync::keys::SyncKeys::derive(&open.key, &file.vault_id, file.generation))
     }
 
     pub fn require_open(&self) -> Result<&Connection> {
@@ -378,6 +526,11 @@ impl Vault {
     /// The database, the encrypted files, and the files on their way in or out.
     pub fn workspace(&mut self) -> Result<(&mut Connection, &Store, &mut Desk)> {
         self.open.as_mut().map(|o| (&mut o.db, &o.store, &mut o.desk)).ok_or(AppError::Locked)
+    }
+
+    /// The encrypted files of the open vault.
+    pub fn files(&self) -> Result<&Store> {
+        self.open.as_ref().map(|o| &o.store).ok_or(AppError::Locked)
     }
 
     fn files_store(dir: &Path, vault_id: &str, key: &Key) -> Store {
@@ -412,11 +565,15 @@ impl Vault {
             if !held {
                 let _ = fs::remove_file(&hold);
             }
+        } else {
+            crate::sync::restore::swapped(&self.root, crate::sync::restore::SNAPSHOT);
         }
         swapped
     }
 
     pub fn lock(&mut self) {
+        // Changes not sealed yet go to the outbox first, so iCloud gets them while the vault is locked.
+        crate::sync::worker::before_lock(self);
         if let Some(open) = self.open.take() {
             // Committed data is already durable, so a failed checkpoint must not stop locking.
             let _ = db::close(open.db);
@@ -485,6 +642,27 @@ mod tests {
     }
 
     #[test]
+    fn with_sync_on_an_unlock_makes_a_wrap_an_iphone_can_open() {
+        let (_dir, mut vault) = made();
+        let mut file = vault.load_keys().unwrap();
+        let keys = vault.verify(&file, GOOD).unwrap();
+        file.set_passphrase_with(Kdf::with_memory(512 * 1024, 3), GOOD, &keys).unwrap();
+        Vault::save_keys(&vault.dir(), &file).unwrap();
+        vault.lock();
+        vault.unlock_passphrase(GOOD).unwrap();
+        assert_eq!(vault.load_keys().unwrap().kdf.memory_kib(), 512 * 1024, "sync off: nothing changes");
+        crate::sync::enable_joined(vault.require_open_mut().unwrap()).unwrap();
+        vault.lock();
+        vault.unlock_passphrase(GOOD).unwrap();
+        let capped = vault.load_keys().unwrap();
+        assert_eq!(capped.kdf.memory_kib(), crypto::SYNC_MEMORY_KIB);
+        let (_, waiting) = crate::sync::keyring::load(vault.require_open().unwrap()).unwrap();
+        assert!(waiting, "the new wrap goes to the other devices");
+        vault.lock();
+        vault.unlock_passphrase(GOOD).unwrap();
+    }
+
+    #[test]
     fn unlocking_removes_an_unfinished_import_of_an_earlier_build() {
         let (_dir, mut vault) = made();
         vault.lock();
@@ -494,6 +672,23 @@ mod tests {
         vault.unlock_passphrase(GOOD).unwrap();
         assert!(!left.exists());
         assert!(vault.dir().join("records.db").exists());
+    }
+
+    #[test]
+    fn sync_keys_come_from_the_vault_key_and_id_and_need_it_open() {
+        let (_dir, mut vault) = made();
+        let file = vault.load_keys().unwrap();
+        let key = vault.open.as_ref().unwrap().key.clone();
+        let keys = vault.sync_keys(crate::sync::keys::FIRST_GENERATION).unwrap();
+        let expect = crate::sync::keys::SyncKeys::derive(&key, &file.vault_id, 1);
+        assert_eq!(keys.vault_id(), file.vault_id);
+        assert_eq!(
+            keys.zone_name(crate::sync::keys::Zone::Data),
+            expect.zone_name(crate::sync::keys::Zone::Data)
+        );
+        assert_eq!(keys.record_name("customer", "c"), expect.record_name("customer", "c"));
+        vault.lock();
+        assert_eq!(vault.sync_keys(1).err(), Some(AppError::Locked));
     }
 
     #[test]

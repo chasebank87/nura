@@ -26,7 +26,7 @@
 
 <style>
   :global(.pin-toggle[data-slot="button"]) { width: 40px; height: 40px; border-radius: var(--pebble-2); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
-  :global(.pin-toggle[data-slot="button"]:hover) { border-radius: var(--pebble-3); scale: 1.06; }
+  @media (hover: hover) { :global(.pin-toggle[data-slot="button"]:hover) { border-radius: var(--pebble-3); scale: 1.06; } }
   :global(.pin-toggle[data-slot="button"][aria-pressed="true"]) { color: var(--section); }
   @media (prefers-reduced-motion: reduce) { :global(.pin-toggle[data-slot="button"]) { transition: none; } :global(.pin-toggle[data-slot="button"]:hover) { scale: none; } }
   :global(:root[data-motion="off"] .pin-toggle[data-slot="button"]:hover) { scale: none; }

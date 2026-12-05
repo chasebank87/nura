@@ -1,6 +1,6 @@
 [package]
 name = "nura"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.8"
 description = "Nura as a local, encrypted macOS app"
 edition = "2024"
 license = "MIT"
@@ -14,6 +14,10 @@ license = "MIT"
 name = "nura_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The manual two-Mac pairing check (src/sync/live.rs). Never in a release build.
+live = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -26,10 +30,11 @@ hex = "0.4"
 csv = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_with = { version = "3", features = ["base64"] }
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
-uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "functions"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 hkdf = "0.12"
+hmac = "0.12"
 sha2 = "0.10"
 argon2 = { version = "0.5", features = ["zeroize"] }
 p256 = { version = "0.13", features = ["ecdh"] }
@@ -37,9 +42,16 @@ getrandom = "0.2"
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = { version = "1.9.2", features = ["derive"] }
 chacha20poly1305 = "0.10"
+ciborium = "0.2"
 tauri-plugin-dialog = "2"
 libc = "0.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+# Draws the pairing QR code as a grid. No image or file features.
+qrcode = { version = "0.14", default-features = false }
+
+# On macOS a desktop dependency turns on flate2's default backend. Nothing does on iOS.
+[target.'cfg(target_os = "ios")'.dependencies]
+flate2 = { version = "1", features = ["rust_backend"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -52,6 +64,10 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3"
+# `mock_app` gives the capture test real command state without a window.
+tauri = { version = "2", features = ["test"] }
+# The convergence suite (ticket 08) generates command lists and shrinks a failure to a short one.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Argon2 and SQLCipher are too slow unoptimized.
 [profile.dev.package."*"]

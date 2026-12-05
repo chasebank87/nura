@@ -42,6 +42,10 @@ fn register() -> &'static [&'static str] {
     let paths: Vec<String> = found.iter().map(|(m, f)| format!("{m}::{f}")).collect();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("handler.rs");
     fs::write(out, format!("tauri::generate_handler![{}]", paths.join(", "))).unwrap();
+    // The same list by name, for the test that runs every command.
+    let names: Vec<String> = found.iter().map(|(_, f)| format!("{f:?}")).collect();
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("commands.rs");
+    fs::write(out, format!("&[{}]", names.join(", "))).unwrap();
     let mut grants: Vec<String> =
         found.iter().map(|(_, f)| format!("    \"allow-{}\"", f.replace('_', "-"))).collect();
     grants.sort();
@@ -65,8 +69,12 @@ fn run(command: &mut Command) -> String {
 
 fn build_swift() {
     println!("cargo:rerun-if-changed=swift");
-    let mut sources: Vec<_> =
-        fs::read_dir("swift").expect("swift folder").map(|e| e.unwrap().path()).collect();
+    // `swift/ios` and `swift/Package.swift` are the iOS build, which Xcode compiles.
+    let mut sources: Vec<_> = ["swift/shared", "swift/macos"]
+        .into_iter()
+        .flat_map(|dir| fs::read_dir(dir).expect("swift folder").map(|e| e.unwrap().path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "swift"))
+        .collect();
     sources.sort();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -78,7 +86,7 @@ fn build_swift() {
     run(Command::new("xcrun")
         .args(["swiftc", "-emit-library", "-static", "-parse-as-library", "-O"])
         .args(["-module-name", "NuraBridge", "-sdk", &sdk])
-        .args(["-target", &format!("{arch}-apple-macosx13.3")])
+        .args(["-target", &format!("{arch}-apple-macosx14.0")])
         .arg("-o")
         .arg(out.join("libnurabridge.a"))
         .args(&sources));
@@ -90,6 +98,7 @@ fn build_swift() {
     println!("cargo:rustc-link-lib=static=nurabridge");
     for framework in [
         "AppKit",
+        "CloudKit",
         "CryptoKit",
         "Foundation",
         "ImageCaptureCore",
@@ -104,9 +113,28 @@ fn build_swift() {
     }
 }
 
+/// `cargo build --lib` also links the cdylib, which iOS never uses and which can't see the Swift
+/// package. Its link may leave exactly the package's `@_cdecl` functions undefined.
+fn ios_swift_symbols() {
+    println!("cargo:rerun-if-changed=swift");
+    for dir in ["swift/shared", "swift/ios"] {
+        for path in fs::read_dir(dir).expect("swift folder").map(|e| e.unwrap().path()) {
+            let source = fs::read_to_string(&path).unwrap();
+            for name in source.split("@_cdecl(\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+                println!("cargo:rustc-cdylib-link-arg=-Wl,-U,_{name}");
+            }
+        }
+    }
+}
+
 fn main() {
-    assert_eq!(env::var("CARGO_CFG_TARGET_OS").unwrap(), "macos", "Nura supports macOS only");
-    build_swift();
+    match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "macos" => build_swift(),
+        // Xcode builds the Swift package in `swift/` (shared and ios sources) and links it with
+        // this crate's static library, so the `ns_*` symbols resolve in the app's final link.
+        "ios" => ios_swift_symbols(),
+        other => panic!("Nura supports macOS and iOS, not {other}"),
+    }
     let commands = register();
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands)),

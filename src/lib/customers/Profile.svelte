@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MediaQuery } from "svelte/reactivity";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import Ask from "$lib/app/Ask.svelte";
@@ -24,6 +25,8 @@
   import Timeline from "./Timeline.svelte";
 
   let { id }: { id: string } = $props();
+  // A phone has no room for the policy table, so policies show as a list there.
+  const phone = new MediaQuery("max-width: 700px");
   const tabs = ["Overview", "Policies", "Tasks", "Documents", "Events", "Timeline"];
   const tab = $derived(tabs.find((t) => t === page.url.searchParams.get("tab")) ?? "Overview");
   const customer = new Loaded(() => customers.get(id));
@@ -88,7 +91,7 @@
       <div class="note flex flex-wrap items-center gap-2" role="status"><span class="flex-1"><b>Possible duplicate.</b> <a class="underline" href="/customers/{twins.data[0].id}">{twins.data[0].name}</a> has {matchText(twins.data[0])}{twins.data.length > 1 ? `, and ${plural(twins.data.length - 1, "more match", "more match")}` : ""}.</span><Button size="sm" variant="secondary" href="/customers/merge?keep={id}&other={twins.data[0].id}">Compare</Button></div>
     {/if}
     <Tabs.Root value={tab} onValueChange={choose}>
-      <Tabs.List class="h-auto! flex-wrap rounded-full p-1">{#each tabs as t (t)}<Tabs.Trigger value={t} class="rounded-full px-4 py-1.5">{t}</Tabs.Trigger>{/each}</Tabs.List>
+      <Tabs.List class="profile-tabs h-auto! flex-wrap rounded-full p-1">{#each tabs as t (t)}<Tabs.Trigger value={t} class="rounded-full px-4 py-1.5">{t}</Tabs.Trigger>{/each}</Tabs.List>
       <!-- Built only while it shows, so a revealed value goes away with the tab. -->
       <Tabs.Content value="Overview" class="mt-2">{#if tab === "Overview"}<div class="split">
         <div class="grid gap-3.5">
@@ -136,8 +139,13 @@
           {#if x.policies.length === 0}<Empty title="No policies yet" detail="Add the first policy for {r.name}."><Button href="/policies/new?customer={id}">New policy</Button><Button variant="secondary" href="/plans/compare?customer={id}">Compare plans</Button></Empty>
           {:else}
             <div class="mb-2 flex items-center gap-2"><h2 class="flex-1">Policies</h2><Button size="sm" variant="secondary" href="/plans/compare?customer={id}">Compare plans</Button><Button size="sm" href="/policies/new?customer={id}">New policy</Button></div>
+            {#if phone.current}
+              <ul class="grid gap-3">{#each x.policies as p (p.id)}{@const s = standings[String(p.standing)]}<li class="flex items-start gap-3"><span class="min-w-0 flex-1"><a class="font-bold" href="/policies/{p.id}">{p.plan_name}</a>
+                <span class="text-muted-foreground block text-sm">{[p.carrier, p.effective_date ? `Effective ${day(String(p.effective_date))}` : "Effective date not set", p.end_date ? `last day ${day(String(p.end_date))}` : "", p.residual != null ? `${money(p.residual as number)} a month` : ""].filter(Boolean).join(", ")}</span></span><Chip tone={s[1]}>{s[0]}</Chip></li>{/each}</ul>
+            {:else}
             <div class="overflow-x-auto"><table><thead><tr><th scope="col">Plan</th><th scope="col">Carrier</th><th scope="col">Status</th><th scope="col">Effective</th><th scope="col">Last day</th><th scope="col" class="num">Expected monthly</th></tr></thead>
               <tbody>{#each x.policies as p (p.id)}{@const s = standings[String(p.standing)]}<tr><td><a class="font-bold" href="/policies/{p.id}">{p.plan_name}</a></td><td>{p.carrier}</td><td><Chip tone={s[1]}>{s[0]}</Chip></td><td>{day(p.effective_date as string | null)}</td><td>{day(p.end_date as string | null)}</td><td class="num">{money(p.residual as number | null)}</td></tr>{/each}</tbody></table></div>
+            {/if}
           {/if}
         </section>
       {/snippet}</Section></Tabs.Content>
@@ -182,4 +190,10 @@
   th { text-align: left; font-size: 13px; color: var(--muted-foreground); padding: 8px; }
   td { padding: 10px 8px; border-top: 1px solid var(--secondary); }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
+  /* Phones: the tabs stay on one line and scroll sideways, so none of them lands on top of another. */
+  @media (max-width: 700px) {
+    :global(.profile-tabs) { flex-wrap: nowrap; justify-content: flex-start; width: 100%; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+    :global(.profile-tabs::-webkit-scrollbar) { display: none; }
+    :global(.profile-tabs > *) { flex: none; padding-inline: 0.85rem !important; }
+  }
 </style>

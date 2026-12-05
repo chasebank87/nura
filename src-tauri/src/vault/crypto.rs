@@ -81,6 +81,33 @@ pub struct Kdf {
     lanes: u32,
 }
 
+/// The most memory a passphrase check may use once sync is on, so the oldest supported iPhone (iPhone 12, 4 GB)
+/// can open a wrap that any other device made (spec, "Argon2 on iOS").
+pub const SYNC_MEMORY_KIB: u32 = 256 * 1024;
+/// Memory left over for the rest of the app while Argon2 runs.
+const HEADROOM: u64 = 64 * 1024 * 1024;
+
+// SAFETY: `os_proc_available_memory` from <os/proc.h> in libSystem. It takes nothing.
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn os_proc_available_memory() -> usize;
+}
+
+/// Whether Argon2 at `memory_kib` fits in `free` bytes with room for the app. iOS stops an app that goes
+/// over its limit, so it is better to refuse first. `free` is 0 where the system doesn't say (the Mac and
+/// the Simulator).
+fn fits(free: u64, memory_kib: u32) -> bool {
+    free == 0 || u64::from(memory_kib) * 1024 + HEADROOM <= free
+}
+
+fn free_memory() -> u64 {
+    #[cfg(target_os = "ios")]
+    // SAFETY: see the declaration.
+    return unsafe { os_proc_available_memory() } as u64;
+    #[cfg(not(target_os = "ios"))]
+    0
+}
+
 impl Kdf {
     const MIN_MEMORY_KIB: u32 = 256 * 1024;
     // Bounds stop a changed key file from asking for unlimited memory or time.
@@ -90,13 +117,55 @@ impl Kdf {
         Self { salt: random(), memory_kib: Self::MIN_MEMORY_KIB, iterations: 3, lanes: 4 }
     }
 
-    pub fn derive(&self, passphrase: &str) -> Result<Key> {
+    /// The costliest settings an iPhone can still open: `SYNC_MEMORY_KIB` with the most iterations the bounds
+    /// allow, more than three times a normal wrap. The iCloud recovery record uses them, because anyone who
+    /// gets that record can try passphrases against it without a device.
+    pub fn strong() -> Self {
+        Self { salt: random(), memory_kib: SYNC_MEMORY_KIB, iterations: 10, lanes: 4 }
+    }
+
+    /// Settings for the same passphrase with memory at `SYNC_MEMORY_KIB` and more iterations to keep the cost,
+    /// as far as the bounds allow. `None` when these already fit.
+    pub fn capped(&self) -> Option<Self> {
+        if self.memory_kib <= SYNC_MEMORY_KIB {
+            return None;
+        }
+        let cost = u64::from(self.memory_kib) * u64::from(self.iterations);
+        let iterations = cost.div_ceil(u64::from(SYNC_MEMORY_KIB)).clamp(3, 10) as u32;
+        Some(Self { salt: random(), memory_kib: SYNC_MEMORY_KIB, iterations, lanes: self.lanes })
+    }
+
+    #[cfg(test)]
+    pub fn with_memory(memory_kib: u32, iterations: u32) -> Self {
+        Self { salt: random(), memory_kib, iterations, lanes: 4 }
+    }
+
+    #[cfg(test)]
+    pub fn memory_kib(&self) -> u32 {
+        self.memory_kib
+    }
+
+    #[cfg(test)]
+    pub fn iterations(&self) -> u32 {
+        self.iterations
+    }
+
+    /// Refuses settings outside the bounds, as a changed key file could hold.
+    pub fn check(&self) -> Result<()> {
         let memory = Self::MIN_MEMORY_KIB..=Self::MAX_MEMORY_KIB;
         if !memory.contains(&self.memory_kib)
             || !(3..=10).contains(&self.iterations)
             || !(1..=16).contains(&self.lanes)
         {
             return Err(AppError::Damaged);
+        }
+        Ok(())
+    }
+
+    pub fn derive(&self, passphrase: &str) -> Result<Key> {
+        self.check()?;
+        if !fits(free_memory(), self.memory_kib) {
+            return Err(AppError::LowMemory);
         }
         let params = argon2::Params::new(self.memory_kib, self.iterations, self.lanes, Some(32))
             .map_err(|_| AppError::Damaged)?;
@@ -118,6 +187,28 @@ impl Kdf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_caps_memory_and_keeps_the_cost_with_more_iterations() {
+        let new = Kdf::new();
+        assert!(new.capped().is_none(), "new wraps already fit");
+        let big = Kdf { salt: [1; 16], memory_kib: 1024 * 1024, iterations: 3, lanes: 4 };
+        let capped = big.capped().unwrap();
+        assert_eq!((capped.memory_kib, capped.iterations, capped.lanes), (SYNC_MEMORY_KIB, 10, 4));
+        assert_ne!(capped.salt, big.salt);
+        capped.check().unwrap();
+        let half = Kdf { salt: [1; 16], memory_kib: 512 * 1024, iterations: 3, lanes: 1 };
+        assert_eq!(half.capped().unwrap().iterations, 6);
+    }
+
+    #[test]
+    fn a_passphrase_check_that_would_not_fit_in_memory_is_refused_first() {
+        assert!(fits(0, 1024 * 1024), "unknown means try");
+        let mib = 1024 * 1024;
+        assert!(fits(320 * mib, SYNC_MEMORY_KIB));
+        assert!(!fits(300 * mib, SYNC_MEMORY_KIB), "256 MiB plus 64 MiB of room");
+        assert!(!fits(1024 * mib, 1024 * 1024));
+    }
 
     #[test]
     fn hkdf_matches_rfc_5869_case_1() {

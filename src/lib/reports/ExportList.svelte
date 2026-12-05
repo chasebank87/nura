@@ -1,6 +1,7 @@
 <script lang="ts">
   import { toast } from "svelte-sonner";
   import { asError } from "$lib/app/call";
+  import { ios, saveAction, saved } from "$lib/app/device";
   import { plural } from "$lib/app/format";
   import { Loaded } from "$lib/app/load.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -41,7 +42,7 @@
       const wanted = { list, ids: await ids(), columns: $state.snapshot(columns), protected: $state.snapshot(secret) };
       if (await reports.exportList(wanted, passphrase)) {
         open = false;
-        toast.success(`Saved ${plural(wanted.ids.length, "record")}. The file is not encrypted.`);
+        toast.success(`${saved} ${plural(wanted.ids.length, "record")}. The file is not encrypted.`);
       }
     } catch (error) {
       problem = exportProblem(asError(error));
@@ -72,12 +73,12 @@
       </fieldset>
     {/if}
     {#if secret.length}
-      <FreshCheck {touch} {busy} {problem} action="Choose a place and export" check={save} cancel={() => (open = false)} />
+      <FreshCheck {touch} {busy} {problem} action={ios ? "Share" : "Choose a place and export"} check={save} cancel={() => (open = false)} />
     {:else}
       <p class="problem text-destructive" role="alert">{problem}</p>
       <Dialog.Footer>
         <Button variant="secondary" onclick={() => (open = false)}>Cancel</Button>
-        <Button disabled={busy || !some} onclick={() => save(null)}>Choose where to save</Button>
+        <Button disabled={busy || !some} onclick={() => save(null)}>{saveAction}</Button>
       </Dialog.Footer>
     {/if}
   </Dialog.Content>

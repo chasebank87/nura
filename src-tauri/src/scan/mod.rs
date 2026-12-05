@@ -6,6 +6,7 @@ pub mod commands;
 mod fields;
 mod ink;
 mod layout;
+mod paper;
 mod people;
 mod pieces;
 #[cfg(test)]
@@ -16,7 +17,7 @@ mod records;
 mod secret;
 mod sheet;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod vision;
 
 use std::{

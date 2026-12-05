@@ -261,9 +261,11 @@ fn list(db: &Connection, only_id: Option<&str>) -> Result<Vec<Row>> {
     let mut found = rows(
         db,
         "SELECT d.id, d.name, d.category, d.description, f.id AS folder_id, d.current_version_id, d.version, d.created_at,
-            v.size, v.mime, v.added_at, (SELECT count(*) FROM document_version o WHERE o.document_id = d.id) AS versions
+            v.size, v.mime, v.added_at, (SELECT count(*) FROM document_version o WHERE o.document_id = d.id) AS versions,
+            CASE WHEN b.state = 'fetch' THEN 'cloud' ELSE 'here' END AS local
          FROM document d LEFT JOIN folder f ON f.id = d.folder_id AND f.deleted_at IS NULL
          LEFT JOIN document_version v ON v.id = d.current_version_id
+         LEFT JOIN sync_blob b ON b.file = v.file
          WHERE d.deleted_at IS NULL AND (?1 IS NULL OR d.id = ?1) ORDER BY d.name COLLATE NOCASE, d.created_at, d.id",
         [only_id],
     )?;
@@ -318,7 +320,9 @@ fn get(db: &Connection, id: &str) -> Result<Document> {
         record: list(db, Some(id))?.pop().ok_or(AppError::NotFound)?,
         versions: rows(
             db,
-            "SELECT id, size, mime, added_at FROM document_version WHERE document_id = ?1 ORDER BY added_at DESC, rowid DESC",
+            "SELECT v.id, v.size, v.mime, v.added_at, CASE WHEN b.state = 'fetch' THEN 'cloud' ELSE 'here' END AS local
+             FROM document_version v LEFT JOIN sync_blob b ON b.file = v.file
+             WHERE v.document_id = ?1 ORDER BY v.added_at DESC, v.rowid DESC",
             [id],
         )?,
     })
@@ -343,7 +347,7 @@ fn link(db: &mut Connection, ids: Vec<String>, to: &Link) -> Result<Receipt> {
 
 // Folders
 
-fn save_folder(
+pub(crate) fn save_folder(
     db: &mut Connection,
     id: Option<String>,
     mut patch: Row,
@@ -365,10 +369,12 @@ fn save_folder(
     let merged =
         |field: &str| patch.get(field).or(before.get(field)).and_then(Value::as_str).map(str::to_owned);
     let parent = merged("parent_id");
-    // A folder can't go inside itself.
+    // A folder can't go inside itself. The walk stops at a folder it has seen, so a loop already in the
+    // tree can't hold it forever.
     let mut up = parent.clone();
+    let mut seen = std::collections::BTreeSet::new();
     while let Some(folder) = up {
-        if Some(&folder) == id.as_ref() {
+        if Some(&folder) == id.as_ref() || !seen.insert(folder.clone()) {
             return invalid("parent_id", Reason::NotAllowed);
         }
         up = live(&batch.tx, "folder", &folder)?["parent_id"].as_str().map(str::to_owned);
@@ -421,7 +427,7 @@ fn preview_folder(db: &Connection, id: &str) -> Result<Value> {
 }
 
 /// Removes a folder. What is inside moves up one level, or goes to Trash with it.
-fn delete_folder(db: &mut Connection, id: &str, contents: &str) -> Result<Receipt> {
+pub(crate) fn delete_folder(db: &mut Connection, id: &str, contents: &str) -> Result<Receipt> {
     one_of(&row! { "contents" => contents }, "contents", &["up", "trash"])?;
     let folder = live(db, "folder", id)?;
     let batch = Batch::begin(db, &format!("Delete folder {}", folder["name"].as_str().unwrap_or_default()))?;
@@ -638,6 +644,8 @@ fn receive(shared: &Shared, epoch: u64, paths: Vec<PathBuf>) -> Result<Vec<Picke
 enum Choose {
     File,
     Files,
+    // iOS has no folder panel. Its export goes to the share sheet (records/handoff.rs).
+    #[cfg(desktop)]
     Folder,
 }
 
@@ -648,6 +656,7 @@ fn choose(app: &AppHandle, what: Choose) -> Result<Vec<PathBuf>> {
     match what {
         Choose::File => panel.pick_file(move |p| drop(send.send(p.into_iter().collect()))),
         Choose::Files => panel.pick_files(move |p| drop(send.send(p.unwrap_or_default()))),
+        #[cfg(desktop)]
         Choose::Folder => panel.pick_folder(move |p| drop(send.send(p.into_iter().collect()))),
     }
     let chosen = receive.recv().unwrap_or_default();
@@ -659,20 +668,28 @@ pub fn on_drag(window: &tauri::Window, event: &tauri::DragDropEvent) {
     use tauri::DragDropEvent::{Drop, Enter, Leave};
     let state = match event {
         Enter { .. } => "over",
-        Drop { paths, .. } => {
-            let shared = window.state::<std::sync::Arc<Shared>>();
-            // Never wait here: this is the main thread.
-            let open = shared.vault.try_lock().is_ok_and(|v| v.require_open().is_ok());
-            dropped(open.then(|| paths.clone()));
-            if open { "drop" } else { "leave" }
-        }
+        Drop { paths, .. } => take_drop(&window.state::<std::sync::Arc<Shared>>(), paths.clone()),
         Leave => "leave",
         _ => return,
     };
     if let Some(webview) = window.get_webview_window(window.label()) {
-        let _ = webview
-            .eval(format!("window.dispatchEvent(new CustomEvent('files-drag', {{ detail: '{state}' }}))"));
+        tell_drag(&webview, state);
     }
+}
+
+/// Keeps the paths of a drop while the vault is open. Returns what the page should hear.
+/// iOS calls this for files dropped on the iPad (swift/ios/Drop.swift).
+pub fn take_drop(shared: &Shared, paths: Vec<PathBuf>) -> &'static str {
+    // Never wait here: this is the main thread.
+    let open = shared.vault.try_lock().is_ok_and(|v| v.require_open().is_ok());
+    dropped(open.then_some(paths));
+    if open { "drop" } else { "leave" }
+}
+
+/// `state` is "over", "drop" or "leave".
+pub fn tell_drag(webview: &tauri::WebviewWindow, state: &'static str) {
+    let _ =
+        webview.eval(format!("window.dispatchEvent(new CustomEvent('files-drag', {{ detail: '{state}' }}))"));
 }
 
 #[derive(Serialize)]
@@ -805,7 +822,9 @@ fn run_export(shared: &Shared, epoch: u64, token: &str, clash: Clash) -> Result<
         let found = content(shared.vault().require_open()?, version);
         let written = found.and_then(|c| {
             let version = (c.file.as_str(), c.wrapped.as_slice(), c.size);
-            store.export(version, &export.folder, &name, clash, &alive(shared, epoch), begin, end)
+            let written =
+                store.export(version, &export.folder, &name, clash, &alive(shared, epoch), begin, end);
+            not_downloaded(shared, &store, &c.file, written)
         });
         match written {
             Ok(_) => report.done += 1,
@@ -892,6 +911,50 @@ pub async fn document_pick(app: AppHandle, shared: App<'_>, many: bool) -> Resul
     .await
 }
 
+/// What the document camera gave. Matches swift/ios/ScanDevices.swift.
+#[cfg(target_os = "ios")]
+fn camera_document(path: &std::path::Path) -> Result<Vec<PathBuf>> {
+    use std::ffi::{CString, c_char};
+    // SAFETY: this matches `ns_camera_document` in swift/ios/ScanDevices.swift. Swift copies the path.
+    unsafe extern "C" {
+        fn ns_camera_document(path: *const c_char) -> i32;
+    }
+    let text = CString::new(path.to_str().ok_or(AppError::Storage)?).map_err(|_| AppError::Storage)?;
+    match unsafe { ns_camera_document(text.as_ptr()) } {
+        0 => Ok(vec![]),
+        -1 => Err(AppError::Invalid { field: "camera", reason: Reason::NotAllowed }),
+        n if n > 0 => Ok(vec![path.to_path_buf()]),
+        _ => Err(AppError::Storage),
+    }
+}
+
+/// Scans paper with the document camera into one PDF and puts it on the desk, like a picked file.
+/// Empty when the user cancels. iPhone and iPad only: the Mac adds scans from Continuity Camera as files.
+#[tauri::command]
+pub async fn document_camera(shared: App<'_>) -> Result<Vec<Picked>> {
+    blocking(&shared, |s, epoch| {
+        s.vault().require_open()?;
+        #[cfg(target_os = "ios")]
+        {
+            let folder = super::handoff::incoming_folder()?;
+            let name = format!("Scan {}.pdf", chrono::Local::now().format("%Y-%m-%d %H.%M"));
+            // The vault stays free while the camera is open, so a lock can close it. The camera covers the
+            // page and its taps don't reach it, so the idle lock waits meanwhile; backgrounding still locks.
+            let paths = {
+                let _work = crate::app::LongWork::begin();
+                camera_document(&folder.join(name))?
+            };
+            receive(s, epoch, paths)
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = epoch;
+            Err(AppError::NotFound)
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn document_dropped(shared: App<'_>) -> Result<Vec<Picked>> {
     blocking(&shared, |s, epoch| {
@@ -955,9 +1018,80 @@ pub async fn document_read(shared: App<'_>, version: String) -> Result<Response>
         if !can_preview(&found.mime, found.size) {
             return invalid("file", Reason::NotAllowed);
         }
-        store.read(&found.file, &found.wrapped, found.size, &alive(s, epoch)).map(Response::new)
+        let read = store.read(&found.file, &found.wrapped, found.size, &alive(s, epoch));
+        not_downloaded(s, &store, &found.file, read).map(Response::new)
     })
     .await
+}
+
+/// The name and bytes of one version, for a scan that takes its pages from a document. A file that is
+/// still in iCloud fails with `NotDownloaded`.
+pub fn read_version(
+    shared: &Shared,
+    epoch: u64,
+    version: &str,
+) -> Result<(String, zeroize::Zeroizing<Vec<u8>>)> {
+    let (found, store) = {
+        let mut vault = shared.vault();
+        let (db, store, _) = vault.workspace()?;
+        (content(db, version)?, store.clone())
+    };
+    let read = store.read(&found.file, &found.wrapped, found.size, &alive(shared, epoch));
+    let bytes = not_downloaded(shared, &store, &found.file, read)?;
+    Ok((found.name, zeroize::Zeroizing::new(bytes)))
+}
+
+/// Adds one staged file as a new document, for a scan sent from an iPhone.
+pub fn add_staged(db: &mut Connection, store: &Store, staged: &Staged, name: &str) -> Result<Receipt> {
+    add(db, store, vec![(staged, row! { "name" => name, "category" => "general" }, true)], &[])
+}
+
+/// A file another device added that this one hasn't downloaded is not damaged: it is in iCloud.
+fn not_downloaded<T>(shared: &Shared, store: &Store, file: &str, result: Result<T>) -> Result<T> {
+    match result {
+        Err(AppError::Damaged)
+            if !store.has(file)
+                && crate::sync::blobs::not_downloaded(shared.vault().require_open()?, file)? =>
+        {
+            Err(AppError::NotDownloaded)
+        }
+        other => other,
+    }
+}
+
+/// Where one version's file is: on this device, in iCloud, or on its way down.
+fn download_state(shared: &Shared, version: &str, want: bool) -> Result<crate::sync::blobs::Download> {
+    use crate::sync::{blobs, worker};
+    let mut vault = shared.vault();
+    let keys = vault.current_sync_keys()?;
+    let (db, store, _) = vault.workspace()?;
+    let found = content(db, version)?;
+    if want {
+        blobs::want(db, &found.file)?;
+    }
+    let link = worker::link().filter(|l| l.on());
+    let state = blobs::download(link.map(|l| &l.folder), db, &keys, store, &found.file, blobs::POLICY)?;
+    if want && state.state != "here" {
+        worker::poke();
+        crate::sync::bridge::blobs();
+    }
+    Ok(state)
+}
+
+/// How far the download of a version's file is.
+#[tauri::command]
+pub async fn document_download_state(
+    shared: App<'_>,
+    version: String,
+) -> Result<crate::sync::blobs::Download> {
+    blocking(&shared, move |s, _| download_state(s, &version, false)).await
+}
+
+/// Starts downloading a version's file from iCloud. The Mac downloads every file on its own; iOS only the
+/// ones the user opens.
+#[tauri::command]
+pub async fn document_download(shared: App<'_>, version: String) -> Result<crate::sync::blobs::Download> {
+    blocking(&shared, move |s, _| download_state(s, &version, true)).await
 }
 
 /// Asks for a folder. Give either documents, for their current versions, or one version.
@@ -973,7 +1107,14 @@ pub async fn document_export_choose(
             Some(version) => vec![version],
             None => current_versions(s.vault().require_open()?, ids)?,
         };
+        #[cfg(desktop)]
         let Some(folder) = choose(&app, Choose::Folder)?.pop() else { return Ok(None) };
+        // iOS writes to an empty temporary folder, then offers the files in the share sheet.
+        #[cfg(target_os = "ios")]
+        let folder = {
+            let _ = &app;
+            super::handoff::share_folder()?
+        };
         plan_export(s, epoch, versions, folder).map(Some)
     })
     .await
@@ -987,7 +1128,35 @@ pub async fn document_export_run(shared: App<'_>, token: String, clash: String) 
         "replace" => Clash::Replace,
         _ => return invalid("clash", Reason::NotAllowed),
     };
-    blocking(&shared, move |s, epoch| run_export(s, epoch, &token, clash)).await
+    blocking(&shared, move |s, epoch| export_now(s, epoch, &token, clash)).await
+}
+
+#[cfg(desktop)]
+fn export_now(shared: &Shared, epoch: u64, token: &str, clash: Clash) -> Result<Exported> {
+    run_export(shared, epoch, token, clash)
+}
+
+/// iOS writes the copies to a temporary folder, offers them in the share sheet, then removes them.
+#[cfg(target_os = "ios")]
+fn export_now(shared: &Shared, epoch: u64, token: &str, clash: Clash) -> Result<Exported> {
+    use super::handoff;
+    let folder = {
+        let mut vault = shared.vault();
+        let (_, _, desk) = vault.workspace()?;
+        desk.exports.get(token).map(|e| e.folder.clone())
+    };
+    let report = run_export(shared, epoch, token, clash);
+    let Some(folder) = folder else { return report };
+    let shared_it = report.and_then(|mut report| {
+        // The vault is not held here, so a lock can close the sheet.
+        if report.done > 0 && !handoff::share(&handoff::files(&folder)?)? {
+            // Cancelled, so no copy left the app.
+            report.done = 0;
+        }
+        Ok(report)
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    shared_it
 }
 
 #[tauri::command]

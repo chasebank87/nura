@@ -21,6 +21,10 @@ pub enum AppError {
     TouchInvalidated,
     TouchFailed,
     Damaged,
+    /// The passphrase check needs more memory than this device has free right now (iOS).
+    LowMemory,
+    /// A document file another device added that this one hasn't downloaded from iCloud yet.
+    NotDownloaded,
     /// A field has a value the app refuses.
     Invalid {
         field: &'static str,
@@ -47,6 +51,27 @@ pub enum AppError {
     FolderMissing,
     NoSpace {
         needed: u64,
+    },
+    /// Pairing: the code from the other device is more than 5 minutes old.
+    PairExpired,
+    /// Pairing: another device already used this code.
+    PairUsed,
+    /// Pairing: the 6-digit code typed on the member device is not the one this pairing made.
+    PairWrongCode,
+    /// Pairing: the member device said the codes didn't match, or stopped the pairing.
+    PairRefused,
+    /// Pairing: the text is not a pairing code from Nura.
+    PairInvalid,
+    /// iCloud couldn't be reached, with the kind of problem (`worker::problem_of`).
+    Cloud {
+        problem: &'static str,
+    },
+    /// Resetting the encryption keys or the iCloud recovery record can't go ahead now, with why: `off` (sync
+    /// isn't on here), `busy` (a reset or restore is still running), `files` (documents on other devices
+    /// aren't downloaded here yet), `taken` (another device just reset the keys), `none` (no recovery
+    /// record in iCloud), `weak` (the passphrase is too easy to guess for a recovery record).
+    KeyReset {
+        problem: &'static str,
     },
     Storage,
 }

@@ -1,17 +1,32 @@
 import { invoke } from "@tauri-apps/api/core";
+import { ios } from "$lib/app/device";
 
 export type Status = {
   state: "new" | "locked" | "open";
   touch_available: boolean;
   touch_enabled: boolean;
   touch_stale: boolean;
+  /** What this device calls its biometric unlock: "Touch ID", "Face ID" or "Optic ID". */
+  biometry: string;
   wait_seconds: number;
 };
+
+/** The biometric unlock's name, from the latest status. Until one loads, the likely name for the device. */
+export const bio = { name: ios ? "Face ID" : "Touch ID" };
+
+/** What changes when the biometric unlock must be set up again, for "...which is expected if ...". */
+export function enrolledChanged(name = bio.name): string {
+  return name === "Touch ID" ? "your fingerprints changed" : `your ${name} changed`;
+}
 
 export type AppError = { code: string; reason?: string; wait_seconds?: number };
 
 export const vault = {
-  status: () => invoke<Status>("vault_status"),
+  status: () =>
+    invoke<Status>("vault_status").then((status) => {
+      bio.name = status.biometry;
+      return status;
+    }),
   create: (passphrase: string) => invoke<void>("vault_create", { passphrase }),
   unlock: (passphrase: string) =>
     invoke<void>("vault_unlock_passphrase", { passphrase }),
@@ -44,13 +59,15 @@ export function explain(error: AppError): string {
     case "wait":
       return "Too many tries. Wait a moment.";
     case "touch_unavailable":
-      return "Touch ID isn't available right now. Use your passphrase.";
+      return `${bio.name} isn't available right now. Use your passphrase.`;
     case "touch_cancelled":
-      return "Touch ID was cancelled.";
+      return `${bio.name} was cancelled.`;
     case "touch_invalidated":
-      return "Touch ID must be set up again, which is expected if your fingerprints changed. Use your passphrase.";
+      return `${bio.name} must be set up again, which is expected if ${enrolledChanged()}. Use your passphrase.`;
     case "touch_failed":
-      return "Touch ID didn't work. Try again or use your passphrase.";
+      return `${bio.name} didn't work. Try again or use your passphrase.`;
+    case "low_memory":
+      return "This device needs more free memory to check the passphrase. Close other apps, then try again.";
     case "damaged":
       return "Part of your vault is damaged. Nothing was changed.";
     case "newer_version":

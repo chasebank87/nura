@@ -29,8 +29,8 @@
 </main>
 
 <style>
-  .sea { position: relative; min-height: 100vh; overflow: hidden; display: grid; place-items: center; padding: 40px 24px 140px; background: linear-gradient(#b7dffb, #e7edff 55%, #fde6f1); color: #352d48; }
-  .content { position: relative; display: grid; justify-items: center; gap: 16px; width: 100%; text-align: center; }
+  .sea { position: relative; min-height: 100dvh; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: max(40px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(140px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: linear-gradient(#b7dffb, #e7edff 55%, #fde6f1); color: #352d48; }
+  .content { position: relative; display: grid; justify-items: center; gap: 16px; width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); text-align: center; }
   .art { position: absolute; inset: 0; width: 100%; height: 100%; }
   .night { display: none; fill: #fff; }
   .far { fill: #a9d4f6; }

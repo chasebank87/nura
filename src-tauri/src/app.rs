@@ -138,6 +138,8 @@ pub async fn write<T: Send + 'static>(
         let db = vault.require_open_mut()?;
         let out = work(db)?;
         crate::reminders::sync(db, false);
+        // The worker seals the change for iCloud, if sync is on.
+        crate::sync::worker::poke();
         Ok(out)
     })
     .await

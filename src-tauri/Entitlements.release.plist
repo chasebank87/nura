@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The notarized Developer ID release with iCloud sync (scripts/package-macos.sh). Every key here must be
+     allowed by the "Nura Developer ID" provisioning profile, which the app embeds as
+     Contents/embedded.provisionprofile. Without that profile macOS refuses to start the app. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>MZSC4FTLNA.com.chasebank87.nura</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>MZSC4FTLNA</string>
+	<key>com.apple.developer.aps-environment</key>
+	<string>production</string>
+	<key>com.apple.developer.icloud-container-environment</key>
+	<string>Production</string>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.com.chasebank87.nura</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+</dict>
+</plist>

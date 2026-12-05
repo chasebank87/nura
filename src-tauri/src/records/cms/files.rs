@@ -59,6 +59,9 @@ pub struct Request {
     pub landscape: Input,
     pub pbp: Option<Input>,
     pub origin: Origin,
+    /// Two-digit state FIPS codes to keep, or every state. An iPhone keeps only the states where the
+    /// agent's customers live (owner decision 8).
+    pub states: Option<BTreeSet<String>>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -382,6 +385,14 @@ pub fn read(request: &Request) -> Parsed {
     if found.year_found.is_some_and(|f| f != year) {
         preview.refused.push(Refused { year: found.year_found, ..Refused::new("landscape", "wrong_year") });
         return parsed(preview);
+    }
+
+    // Only the plans sold in the chosen states, before the PBP files are read, so those keep fewer rows.
+    if let Some(states) = &request.states {
+        found.areas.retain(|(_, county)| county.get(..2).is_some_and(|state| states.contains(state)));
+        let sold: BTreeSet<&Id> = found.areas.iter().map(|(id, _)| id).collect();
+        found.plans.retain(|id, _| sold.contains(id));
+        found.unmatched.clear();
     }
 
     // PBP: which plans it has, and which of them are for employers only.
@@ -711,9 +722,15 @@ pub async fn cms_files_pick(app: tauri::AppHandle, shared: App<'_>, folder: bool
         let (send, receive) = std::sync::mpsc::channel();
         let panel = app.dialog().file();
         if folder {
+            // iOS has no folder panel, so it imports a zip only (spec, Mac-only feature replacements).
+            #[cfg(desktop)]
             panel.pick_folder(move |p| drop(send.send(p)));
+            #[cfg(mobile)]
+            drop((panel, send.send(None)));
         } else {
-            panel.add_filter("CMS files", &["zip", "csv"]).pick_file(move |p| drop(send.send(p)));
+            // iOS takes a zip only (spec, Mac-only feature replacements).
+            let kinds: &[&str] = if cfg!(target_os = "ios") { &["zip"] } else { &["zip", "csv"] };
+            panel.add_filter("CMS files", kinds).pick_file(move |p| drop(send.send(p)));
         }
         let Some(path) = receive.recv().ok().flatten() else { return Ok(None) };
         let path = path.into_path().map_err(|_| AppError::Storage)?;
@@ -750,6 +767,7 @@ fn run(
         landscape: picked(s, landscape)?,
         pbp: pbp.map(|t| picked(s, t)).transpose()?,
         origin: Origin::File,
+        states: None,
     };
     // Reading takes seconds, so the vault stays free meanwhile and idle lock waits for it.
     let _long = LongWork::begin();
@@ -763,6 +781,8 @@ fn run(
         return preview(db, &parsed);
     }
     let done = store(db, &parsed)?;
+    // Files hold every state, so the year is no longer limited to some.
+    super::download::set_scope(db, year, None)?;
     crate::reminders::sync(db, false);
     Ok(done)
 }
@@ -933,6 +953,7 @@ mod tests {
             landscape: Input { path: land, last_modified: None },
             pbp,
             origin: Origin::File,
+            states: None,
         }
     }
 
@@ -1048,6 +1069,7 @@ mod tests {
             landscape: Input { path, last_modified: None },
             pbp: None,
             origin: Origin::File,
+            states: None,
         };
         let mut db = memory();
         let p = import(&mut db, &request).unwrap();
@@ -1089,6 +1111,7 @@ mod tests {
             landscape: Input { path: csv, last_modified: None },
             pbp: None,
             origin: Origin::File,
+            states: None,
         };
         let p = read(&plain).preview;
         assert_eq!((p.year_found, p.refused[0].reason), (Some(2027), "wrong_year"));
@@ -1135,6 +1158,7 @@ mod tests {
             landscape: Input { path: other.clone(), last_modified: None },
             pbp: Some(Input { path: other, last_modified: None }),
             origin: Origin::File,
+            states: None,
         };
         let p = read(&request).preview;
         let expected: Vec<_> = p.refused.iter().map(|r| (r.file, r.expected)).collect();
@@ -1158,6 +1182,7 @@ mod tests {
             landscape: Input { path: land, last_modified: None },
             pbp: None,
             origin: Origin::File,
+            states: None,
         };
         let p = read(&request).preview;
         assert_eq!((p.refused[0].reason, p.plans), ("unsafe_path", 0));

@@ -4,6 +4,7 @@
   import { asError, changed, explain } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
+  import { here, ios } from "$lib/app/device";
   import { bytes, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import Pick from "$lib/app/Pick.svelte";
@@ -15,7 +16,9 @@
   import { cms, cmsDownload, cmsFiles, figureNames, salesYear, type ChosenFiles, type CmsFilesPreview, type Dataset, type Files, type ImportPreview } from "$lib/plans/api";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
   import { Switch } from "$lib/components/ui/switch";
-  import { failureText, FILES, HOST, lossText, outcomeText, PAGES, when, type DownloadStatus, type Review } from "$lib/plans/download";
+  import { failureText, FILES, HOST, lossText, outcomeText, PAGES, progressText, when, type DownloadStatus, type Progress, type Review } from "$lib/plans/download";
+  import { page } from "$app/state";
+  import { counties, type State } from "$lib/customers/api";
 
   const sets = new Loaded(cms.datasets);
   const uid = $props.id();
@@ -75,9 +78,53 @@
     }
   }
 
+  // The check runs in the foreground, so the page says what it is doing.
+  let step = $state.raw<Progress | null>(null);
+  let stepTimer: ReturnType<typeof setInterval> | undefined;
+  function follow(on: boolean) {
+    clearInterval(stepTimer);
+    step = null;
+    if (on) stepTimer = setInterval(() => void cmsDownload.progress().then((p) => (step = p)).catch(() => {}), 1000);
+  }
+  $effect(() => () => clearInterval(stepTimer));
+
+  // iPhone and iPad keep the plans of some states only (owner decision 8).
+  let states = $state.raw<State[]>([]);
+  let adding = $state("");
+  if (ios) void counties().then((all) => (states = all)).catch(() => {});
+  const stateName = (fips: string) => states.find((s) => s.fips === fips)?.name ?? fips;
+  const listed = (codes: string[]) => (codes.length === 0 ? "none yet" : codes.map(stateName).join(", "));
+  async function keepStates(more: string[]) {
+    try {
+      download = await cmsDownload.states(more);
+      return true;
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+      return false;
+    }
+  }
+  async function addState(fips: string) {
+    if (!fips || !download || download.more.includes(fips)) return;
+    if (!(await keepStates([...download.more, fips]))) return;
+    adding = "";
+    if (download.on) void checkNow(true);
+  }
+  // Compare plans sends ?add=<state> when it has no plans for a county in another state.
+  const asked = page.url.searchParams.get("add");
+  if (ios && asked) {
+    void (async () => {
+      await loadDownload();
+      if (!download) return;
+      if (!download.more.includes(asked) && !download.states?.includes(asked)) await keepStates([...download.more, asked]);
+      if (download.on) void checkNow(true);
+      else downloadAsking = true;
+    })();
+  }
+
   async function checkNow(manual: boolean) {
     downloadBusy = true;
     downloadNote = downloadProblem = "";
+    follow(true);
     try {
       const done = await cmsDownload.check(manual);
       download = done.status;
@@ -87,6 +134,7 @@
       downloadProblem = explain(asError(error));
     } finally {
       downloadBusy = false;
+      follow(false);
     }
   }
 
@@ -97,7 +145,8 @@
       downloadProblem = explain(asError(error));
       return true;
     }
-    void checkNow(false);
+    // A phone asked for plan data now, so it doesn't wait for the weekly check.
+    void checkNow(ios);
     return true;
   }
 
@@ -180,7 +229,7 @@
 
   async function checkCms() {
     resetCms();
-    if (!landscape) return void (cmsProblem = "Choose a Landscape zip or folder.");
+    if (!landscape) return void (cmsProblem = ios ? "Choose a Landscape zip." : "Choose a Landscape zip or folder.");
     cmsBusy = true;
     try {
       cmsPreview = await cmsFiles.preview(cmsYear, landscape.token, pbp?.token ?? null);
@@ -251,7 +300,7 @@
 <Section from={sets}>
   {#snippet children(rows)}
     <section class="card">
-      <h2>On this Mac</h2>
+      <h2>On {here}</h2>
       {#if rows.length === 0}<Empty mood="happy" title="No plan data yet" detail="Import CMS data so Nura can match plans to customers' counties." />{/if}
       <ul class="mt-2 grid gap-3">
         {#each rows as s (s.plan_year)}
@@ -266,7 +315,7 @@
     </section>
   {/snippet}
 </Section>
-<section class="card grid gap-4" aria-labelledby="{uid}-download">
+<section class="card grid grid-cols-1 gap-4" aria-labelledby="{uid}-download">
   <div class="flex items-start gap-3">
     <div class="flex-1">
       <h2 id="{uid}-download">Download from cms.gov</h2>
@@ -280,7 +329,22 @@
     {#if download.failure}<p class="note bad" role="alert">{failureText(download.failure)} Your plan data is unchanged.</p>{/if}
     <div class="flex flex-wrap items-center gap-3">
       <Button variant="secondary" disabled={downloadBusy} onclick={() => checkNow(true)}>{downloadBusy ? "Checking" : "Check now"}</Button>
-      {#if downloadBusy}<span class="text-muted-foreground text-sm" role="status">Downloading can take a few minutes.</span>{/if}
+      {#if downloadBusy}<span class="text-muted-foreground text-sm" role="status">{step ? `${progressText(step)}. ` : ""}Downloading can take a few minutes. Keep Nura open until it is done.</span>{/if}
+    </div>
+  {/if}
+  {#if download?.states}
+    {@const d = download}
+    <div class="grid gap-2">
+      <p>On {here}, Nura downloads the full files and keeps only the plans sold in the states where your customers live, so they take less room. States kept: {listed(d.states ?? [])}.</p>
+      {#if d.more.length}
+        <ul class="flex flex-wrap gap-2" aria-label="States you added">{#each d.more as fips (fips)}<li class="flex items-center gap-1"><Chip>{stateName(fips)}</Chip><Button variant="ghost" size="sm" disabled={downloadBusy} aria-label="Stop adding {stateName(fips)}" onclick={() => keepStates(d.more.filter((m) => m !== fips))}>Remove</Button></li>{/each}</ul>
+        <p class="text-muted-foreground text-sm">Plans already downloaded stay until the next release.</p>
+      {/if}
+      <div class="flex flex-wrap items-end gap-2">
+        <div class="grid gap-1.5"><Label for="{uid}-state">Also keep a state</Label>
+          <Pick id="{uid}-state" bind:value={adding} disabled={downloadBusy} options={[["", "Choose a state"], ...states.filter((s) => !d.states?.includes(s.fips)).map((s) => [s.fips, s.name] as const)]} /></div>
+        <Button variant="secondary" disabled={!adding || downloadBusy} onclick={() => addState(adding)}>Add state</Button>
+      </div>
     </div>
   {/if}
   {#if downloadNote}<p role="status">{downloadNote}</p>{/if}
@@ -310,10 +374,10 @@
     <p>The requests hold no customer data: no names, ZIP codes, counties or plan choices. Nura checks once a week when it opens, and when you select Check now. You can turn it off at any time, and your plan data stays.</p>
   </div>
 </Ask>
-<section class="card grid gap-4">
+<section class="card grid grid-cols-1 gap-4">
   <div>
     <h2>Import CMS files</h2>
-    <p>Use the Landscape zip and the PBP benefits zip that CMS publishes for a plan year. You can pick each zip as downloaded or a folder with its files unzipped. The PBP file is optional. Without it, benefit figures like copays and extras are unknown.</p>
+    <p>Use the Landscape zip and the PBP benefits zip that CMS publishes for a plan year. {ios ? "Pick each zip as downloaded." : "You can pick each zip as downloaded or a folder with its files unzipped."} The PBP file is optional. Without it, benefit figures like copays and extras are unknown.</p>
   </div>
   <div class="grid gap-1.5 sm:max-w-56"><Label for="{uid}-cms-year">Plan year</Label>
     <Pick id="{uid}-cms-year" bind:value={() => String(cmsYear), (v) => (cmsYear = Number(v))} onchange={resetCms} options={[-1, 0, 1].map((n) => [String(thisYear + n), String(thisYear + n)] as const)} /></div>
@@ -324,7 +388,8 @@
         <span class="text-muted-foreground text-sm break-words" aria-live="polite">{chosen ? `${chosen.folder ? "Folder" : "File"}: ${chosen.name}` : "Nothing chosen"}</span>
         <div class="flex flex-wrap gap-2">
           <Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, false)}>Choose zip</Button>
-          <Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, true)}>Choose folder</Button>
+          <!-- iPhone and iPad have no folder picker, so they take a zip only. -->
+          {#if !ios}<Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, true)}>Choose folder</Button>{/if}
           {#if which === "pbp" && chosen}<Button variant="ghost" size="sm" disabled={cmsBusy} onclick={() => { pbp = null; resetCms(); }}>Remove</Button>{/if}
         </div>
       </div>
@@ -374,7 +439,7 @@
     detail={p.replaces ? `The current data has ${plural(p.replaces, "plan")}. It will be replaced as a whole. This can't be undone, but you can import the old files again.` : "Nothing in your catalog changes."}
     action={p.replaces ? "Replace data" : "Import data"} onconfirm={runCms} />
 {/if}
-<form class="card grid gap-4" onsubmit={check}>
+<form class="card grid grid-cols-1 gap-4" onsubmit={check}>
   <div>
     <h2>Import CSV files in Nura's layout</h2>
     <p>Use spreadsheets saved as CSV with the columns listed below. These hold only plan names, carriers and premiums. For files from CMS, use Import CMS files above.</p>

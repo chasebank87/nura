@@ -1,5 +1,6 @@
 // The setup list on Today. Every tick comes from the app's own state, never from a click.
 
+import { device, ios } from "$lib/app/device";
 import type { BackupStatus } from "$lib/settings/api";
 
 export type Reminders = { state: "unavailable" | "ask" | "denied" | "allowed"; prefs: { tasks: boolean; events: boolean; daily: boolean } };
@@ -22,7 +23,8 @@ export const DISMISSED = "setup:dismissed";
 
 export function steps(f: Facts): Step[] {
   const list: Step[] = [];
-  if (f.backup) {
+  // iPhone and iPad leave backups to the Mac.
+  if (f.backup && !ios) {
     const { schedule, folder, folder_available, last_verified } = f.backup;
     const done = folder !== null && folder_available && schedule !== "off" && last_verified !== null;
     const detail = done ? `Nura backs up your vault ${schedule === "daily" ? "every day" : "every week"}, and a backup opened correctly when tested.`
@@ -48,16 +50,17 @@ export function steps(f: Facts): Step[] {
     const done = state === "allowed" && (prefs.tasks || prefs.events || prefs.daily);
     list.push({
       key: "reminders", title: "Turn on reminders", done,
-      detail: done ? `Reminders are on for ${remindersOn(prefs)}.` : "Let your Mac remind you about tasks and events, even while Nura is closed.",
+      detail: done ? `Reminders are on for ${remindersOn(prefs)}.` : `Let your ${device} remind you about tasks and events, even while Nura is closed.`,
       actions: [{ label: "Turn on reminders", href: "/settings/reminders" }],
     });
   }
   if (f.planYears) {
     const done = f.planYears.includes(f.year);
+    // iPhone and iPad download plan data for their customers' states (owner decision 8).
     list.push({
-      key: "plans", title: `Import ${f.year} plan data`, done,
+      key: "plans", title: ios ? `Get ${f.year} plan data` : `Import ${f.year} plan data`, done,
       detail: done ? `CMS plan data for ${f.year} is ready for Compare plans.` : `Compare plans needs CMS plan data for ${f.year} to show what's sold in each county.`,
-      actions: [{ label: "Import plan data", href: "/settings/plan-data" }],
+      actions: [{ label: ios ? "Get plan data" : "Import plan data", href: "/settings/plan-data" }],
     });
   }
   return list;

@@ -87,7 +87,7 @@ test("every link and command points at a page that exists", () => {
 });
 
 test("every settings page is in the settings menu and shows it", () => {
-  const places = read("src/lib/settings/places.ts");
+  const places = read("src/lib/settings/places.svelte.ts");
   for (const dir of readdirSync(join(root, "src/routes/settings"), { withFileTypes: true })) {
     if (!dir.isDirectory()) continue;
     expect(places).toContain(`"/settings/${dir.name}"`);

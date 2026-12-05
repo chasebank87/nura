@@ -54,6 +54,8 @@
   .trace { fill: none; stroke: #fff; stroke-width: 3.5; stroke-linecap: round; stroke-dasharray: 7 13; }
   .coral { transform-box: fill-box; transform-origin: 50% 100%; }
   @container page (width < 740px) { .copy { max-width: 100%; padding-bottom: 170px; } .nura { right: 24px; } .wide { padding-bottom: 58px; } }
+  /* Phones: a shorter scene, with a smaller Nura tucked into the corner under the copy. */
+  @container page (width < 500px) { .scene { min-height: 0; border-radius: 30px; } .copy { padding: 22px 20px 104px; } .nura { right: 10px; bottom: 4px; scale: 0.72; transform-origin: 100% 100%; } }
   @media (prefers-color-scheme: dark) {
     .scene { background: linear-gradient(#302f61, #5d5796 60%, #7a6aa3); color: #fff; }
     .night { display: block; }

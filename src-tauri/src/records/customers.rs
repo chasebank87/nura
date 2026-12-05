@@ -1,5 +1,6 @@
 //! Customers and their status. This is the pattern for the other record modules.
 
+use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -335,7 +336,12 @@ fn set_interests(batch: &Batch, customer: &str, mut wanted: Vec<String>) -> Resu
 
 /// True, false, or unknown when an active policy has no effective date.
 pub fn in_force(db: &Connection, customer: &str) -> Result<Option<bool>> {
-    let day = today().to_string();
+    in_force_on(db, customer, today())
+}
+
+/// The same on a given local day.
+pub fn in_force_on(db: &Connection, customer: &str, day: NaiveDate) -> Result<Option<bool>> {
+    let day = day.to_string();
     let found = rows(
         db,
         "SELECT status, ever_active, effective_date, end_date FROM policy
@@ -361,21 +367,99 @@ pub fn in_force(db: &Connection, customer: &str) -> Result<Option<bool>> {
 /// Applies the automatic status rule. Call it in the same batch as any policy change.
 /// Only a change in whether coverage is in force moves the status.
 pub fn evaluate_status(batch: &Batch, customer: &str, policy: Option<&str>) -> Result<()> {
-    evaluate(batch, customer, policy, false)
+    evaluate(batch, customer, policy, false, today())
+}
+
+/// The same on a given local day.
+pub fn evaluate_status_on(batch: &Batch, customer: &str, policy: Option<&str>, day: NaiveDate) -> Result<()> {
+    evaluate(batch, customer, policy, false, day)
 }
 
 /// The same after an undo. A customer who was a client before gets that status back without a new entry in
 /// the history, because nothing new happened.
 pub fn evaluate_after_undo(batch: &Batch, customer: &str) -> Result<()> {
-    evaluate(batch, customer, None, true)
+    evaluate(batch, customer, None, true, today())
 }
 
-fn evaluate(batch: &Batch, customer: &str, policy: Option<&str>, undoing: bool) -> Result<()> {
+/// What names an automatic status change, from synced data alone, never the local date.
+///
+/// For a change to in force: the first start among the policies in force, and how many times coverage
+/// stopped before, as live automatic history rows. A policy restored from Trash has the dates it had the
+/// first time, and without the count the second change would share the first one's id and leave no row.
+///
+/// For a change out of it: the last end that passed, and the Trash batches that hold the customer's
+/// policies, because a change caused by Trash has no date of its own.
+///
+/// Two devices on different local days, or in time zones 10 hours apart, find the same text.
+fn transition_day(db: &Connection, customer: &str, now_in_force: bool, day: NaiveDate) -> Result<String> {
+    let day = day.to_string();
+    if now_in_force {
+        let found: Option<String> = db.query_row(
+            "SELECT min(effective_date) FROM policy WHERE customer_id = ?1 AND deleted_at IS NULL
+             AND ever_active = 1 AND effective_date <= ?2
+             AND ((end_date IS NOT NULL AND ?2 <= end_date) OR (end_date IS NULL AND status = 'active'))",
+            rusqlite::params![customer, day],
+            |r| r.get(0),
+        )?;
+        let stopped = super::count(
+            db,
+            "SELECT count(*) FROM status_history WHERE customer_id = ?1 AND deleted_at IS NULL
+             AND automatic = 1 AND new_status = 'inactive'",
+            [customer],
+        )?;
+        return Ok(format!("{}|{stopped}", found.unwrap_or_default()));
+    }
+    let ended: Option<String> = db.query_row(
+        "SELECT max(end_date) FROM policy WHERE customer_id = ?1 AND deleted_at IS NULL
+         AND ever_active = 1 AND end_date < ?2",
+        rusqlite::params![customer, day],
+        |r| r.get(0),
+    )?;
+    let mut trashed: Vec<String> = db
+        .prepare_cached(
+            "SELECT DISTINCT deleted_batch FROM policy WHERE customer_id = ?1 AND ever_active = 1
+             AND deleted_at IS NOT NULL AND deleted_batch IS NOT NULL",
+        )?
+        .query_map([customer], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    trashed.sort();
+    Ok(format!("{}|{}", ended.unwrap_or_default(), trashed.join(",")))
+}
+
+/// The history row of an automatic status change. Its id comes from the customer, the new status and the
+/// day of the change, so every device writes the same row (`records::create_automatic`).
+fn record_automatic(
+    batch: &Batch,
+    customer: &str,
+    old: &str,
+    new: &str,
+    policy: Option<&str>,
+    on: &str,
+) -> Result<()> {
+    let id = super::automatic_id(&["status", customer, new, on]);
+    super::create_automatic(
+        batch,
+        "status_history",
+        row! {
+            "id" => id, "customer_id" => customer, "old_status" => old, "new_status" => new,
+            "entered_at" => crate::vault::attempts::now(), "reason" => None::<String>,
+            "automatic" => true, "policy_id" => policy,
+        },
+    )
+}
+
+fn evaluate(
+    batch: &Batch,
+    customer: &str,
+    policy: Option<&str>,
+    undoing: bool,
+    day: NaiveDate,
+) -> Result<()> {
     let row = super::image(&batch.tx, "customer", customer)?;
     if !row["deleted_at"].is_null() {
         return Ok(());
     }
-    let Some(now_in_force) = in_force(&batch.tx, customer)? else { return Ok(()) };
+    let Some(now_in_force) = in_force_on(&batch.tx, customer, day)? else { return Ok(()) };
     let had = row["had_in_force"] == 1;
     let old = row["status"].as_str().unwrap_or("lead").to_owned();
     let mut patch = row! { "had_in_force" => i64::from(now_in_force) };
@@ -387,7 +471,8 @@ fn evaluate(batch: &Batch, customer: &str, policy: Option<&str>, undoing: bool) 
     if row["status_pinned"] == 0 && new != old {
         patch.insert("status".into(), new.into());
         if !(undoing && now_in_force && row["was_client"] == 1) {
-            record_status(batch, customer, Some(&old), new, None, true, policy)?;
+            let on = transition_day(&batch.tx, customer, now_in_force, day)?;
+            record_automatic(batch, customer, &old, new, policy, &on)?;
         }
     }
     if now_in_force {
@@ -399,21 +484,33 @@ fn evaluate(batch: &Batch, customer: &str, policy: Option<&str>, undoing: bool) 
 
 /// Catches effective and end dates that passed. Runs at unlock and when the local day changes.
 pub fn evaluate_all(db: &mut Connection) -> Result<()> {
-    let batch = Batch::begin(db, "Automatic status update")?;
-    evaluate_all_in(&batch)?;
+    evaluate_all_on(db, today())
+}
+
+/// The same on a given local day.
+pub fn evaluate_all_on(db: &mut Connection, day: NaiveDate) -> Result<()> {
+    let batch = Batch::begin(db, AUTOMATIC_LABEL)?;
+    evaluate_all_in_on(&batch, day)?;
     batch.commit(None)?;
     Ok(())
 }
 
+/// The label of a batch the status rule writes by itself.
+pub const AUTOMATIC_LABEL: &str = "Automatic status update";
+
 /// The same inside another change, such as a restore.
 pub fn evaluate_all_in(batch: &Batch) -> Result<()> {
+    evaluate_all_in_on(batch, today())
+}
+
+fn evaluate_all_in_on(batch: &Batch, day: NaiveDate) -> Result<()> {
     for row in rows(
         &batch.tx,
         "SELECT customer_id AS id FROM policy WHERE deleted_at IS NULL AND ever_active = 1
          UNION SELECT id FROM customer WHERE deleted_at IS NULL AND had_in_force = 1",
         [],
     )? {
-        evaluate_status(batch, row["id"].as_str().unwrap_or_default(), None)?;
+        evaluate_status_on(batch, row["id"].as_str().unwrap_or_default(), None, day)?;
     }
     Ok(())
 }

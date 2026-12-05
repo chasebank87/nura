@@ -40,6 +40,8 @@ export const deviceProblem: Record<string, string> = {
   refused: "The scanner didn't answer, or another app is using it.",
   empty: "The feeder is empty. Put the pages in and scan again.",
   failed: "The scan stopped before the end. Pages that came through are here.",
+  no_camera: "This device has no camera Nura can use. You can still add files.",
+  stopped: "Nura was locked, so the camera pages weren't kept. Scan them again.",
 };
 
 /** What a mark means, in words. */

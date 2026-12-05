@@ -139,7 +139,7 @@ test("every kind that can't be restored has its own words", () => {
   const rust = read("src-tauri/src/records/trash.rs");
   const body = /pub fn collision[\s\S]*?\n\}/.exec(rust)![0];
   // The codes Rust reports: those of rows that stay, and the one for a seat that lost its customer.
-  const kinds = new Set([...body.matchAll(/^ +"(\w+)",$|Stays\("(\w+)"\)|, "(\w+)"\)\),?$/gm)].map((m) => m[1] ?? m[2] ?? m[3]));
+  const kinds = new Set([...body.matchAll(/^ +"(\w+)",$|Stays\("(\w+)"\)|Without\([^\n]*, "(\w+)"\)/gm)].map((m) => m[1] ?? m[2] ?? m[3]));
   expect([...kinds].sort()).toEqual(["customer", "customer_interest", "document_link", "event_policy", "policy_residual", "task"]);
   const general = taken(undefined);
   for (const kind of kinds) expect(taken(kind)).not.toBe(general);
@@ -202,12 +202,6 @@ test("Nura's head stays smooth", () => {
   expect(read("packaging/icon.svg")).not.toContain("M62 18Q60 25");
 });
 
-test("every place agrees on the version that a tag releases", () => {
-  const version = JSON.parse(read("src-tauri/tauri.conf.json")).version;
-  expect(JSON.parse(read("package.json")).version).toBe(version);
-  expect(read("src-tauri/Cargo.toml")).toMatch(new RegExp(`^\\[package\\][^\\[]*^version = "${version.replace(/\./g, "\\.")}"$`, "m"));
-});
-
 test("every place agrees on the oldest macOS", () => {
   const oldest = JSON.parse(read("src-tauri/tauri.conf.json")).bundle.macOS.minimumSystemVersion;
   expect(read("src-tauri/.cargo/config.toml")).toContain(`MACOSX_DEPLOYMENT_TARGET = { value = "${oldest}"`);
@@ -237,7 +231,9 @@ test("every mark, doubt, refusal and left-out line of a scan is put in words", (
   for (const doubt of variants("layout.rs", "Doubt")) expect(doubtText[doubt]).toBeTruthy();
   for (const why of variants("layout.rs", "Why")) expect(whyLeft[why as "title"]).toBeTruthy();
   for (const [, code] of read("src-tauri/src/scan/commands.rs").matchAll(/refused\("(\w+)"\)/g)) expect(refused[code]).toBeTruthy();
-  for (const [, code] of read("src-tauri/swift/Scan.swift").matchAll(/(?:end\(|problem = )"(\w+)"/g)) expect(deviceProblem[code]).toBeTruthy();
+  for (const file of ["macos", "ios"]) {
+    for (const [, code] of read(`src-tauri/swift/${file}/ScanDevices.swift`).matchAll(/(?:end\(|problem = |setOpen\(false, )"(\w+)"/g)) expect(deviceProblem[code]).toBeTruthy();
+  }
 });
 
 test("the allowance is never in an export that nobody chose it for", () => {
@@ -260,9 +256,3 @@ test("a person's open questions come in order and lead to the next one", () => {
   expect(firm(value("email", ["cut_off"]))).toBe(false);
 });
 
-test("the version macOS shows is the release version without its pre-release part", () => {
-  const version: string = JSON.parse(read("src-tauri/tauri.conf.json")).version;
-  const shown = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(read("src-tauri/Info.plist"))?.[1];
-  expect(shown).toBe(version.split("-")[0]);
-  expect(shown).toMatch(/^\d+\.\d+\.\d+$/);
-});

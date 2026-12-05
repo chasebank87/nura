@@ -39,7 +39,7 @@ BEGIN
     DELETE FROM protected_undo WHERE batch = NEW.batch;
 END;";
 
-// SAFETY: these match swift/Customers.swift. Swift copies the bytes before returning.
+// SAFETY: these match swift/macos/Customers.swift and swift/ios/Customers.swift. Swift copies the bytes before returning.
 unsafe extern "C" {
     fn ns_clipboard_put(bytes: *const u8, len: isize) -> bool;
     fn ns_customers_lock();

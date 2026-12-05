@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { device, here, ios } from "$lib/app/device";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
@@ -43,7 +44,7 @@
 
   function enable(event: SubmitEvent) {
     event.preventDefault();
-    run(() => vault.enableTouch(current), "Touch ID is on.");
+    run(() => vault.enableTouch(current), `${status.biometry} is on.`);
   }
 
   function change(event: SubmitEvent) {
@@ -62,8 +63,8 @@
 <section class="card grid justify-items-center gap-3 text-center">
   <Nura mood={problem ? "worry" : "joy"} prop="cape" size={160} />
   <h2>Your vault is open</h2>
-  {#if status.touch_stale}<p>Touch ID must be set up again on this Mac.</p>{/if}
-  <p>Touch ID is {status.touch_enabled ? "on" : "off"}. The vault locks after {prefs.idle_minutes} idle {prefs.idle_minutes === 1 ? "minute" : "minutes"}.</p>
+  {#if status.touch_stale}<p>{status.biometry} must be set up again on {here}.</p>{/if}
+  <p>{status.biometry} is {status.touch_enabled ? "on" : "off"}. The vault locks after {prefs.idle_minutes} idle {prefs.idle_minutes === 1 ? "minute" : "minutes"}{ios ? " and when you leave Nura" : ""}.</p>
   <p role="status">{message}</p>
   {#if message === CHANGED}<Button variant="secondary" href="/settings/backup">Make a new backup</Button>{/if}
 
@@ -72,13 +73,13 @@
       <Label for="current">Passphrase</Label>
       <Input id="current" type="password" autocomplete="current-password" bind:value={current} required />
       <p class="problem" role="alert">{problem}</p>
-      <Button type="submit" disabled={busy || !current}>Turn on Touch ID</Button>
+      <Button type="submit" disabled={busy || !current}>Turn on {status.biometry}</Button>
       <Button variant="ghost" onclick={() => show("none")}>Cancel</Button>
     </form>
   {:else if panel !== "none"}
     <form class="panel bg-background" onsubmit={change}>
       {#if panel === "reset"}
-        <p class="text-sm">Your Mac will ask for your fingerprint twice, once for each key.</p>
+        <p class="text-sm">Your {device} will ask for {status.biometry === "Touch ID" ? "your fingerprint" : status.biometry} twice, once for each key.</p>
       {:else}
         <Label for="current">Current passphrase</Label>
         <Input id="current" type="password" autocomplete="current-password" bind:value={current} required />
@@ -91,7 +92,7 @@
       <p class="problem" role="alert">{problem}</p>
       <Button type="submit" disabled={busy || (panel === "passphrase" && !current) || !next || !again}>Change passphrase</Button>
       {#if panel === "passphrase" && status.touch_enabled}
-        <Button variant="ghost" onclick={() => show("reset")}>I forgot it, use Touch ID</Button>
+        <Button variant="ghost" onclick={() => show("reset")}>I forgot it, use {status.biometry}</Button>
       {/if}
       <Button variant="ghost" onclick={() => show("none")}>Cancel</Button>
     </form>
@@ -100,9 +101,9 @@
     <div class="flex flex-wrap justify-center gap-2">
       <Button onclick={() => vault.lock()}>Lock</Button>
       {#if status.touch_enabled}
-        <Button variant="secondary" disabled={busy} onclick={() => run(vault.disableTouch, "Touch ID is off.")}>Turn off Touch ID</Button>
+        <Button variant="secondary" disabled={busy} onclick={() => run(vault.disableTouch, `${status.biometry} is off.`)}>Turn off {status.biometry}</Button>
       {:else if status.touch_available}
-        <Button variant="secondary" onclick={() => show("touch")}>Turn on Touch ID</Button>
+        <Button variant="secondary" onclick={() => show("touch")}>Turn on {status.biometry}</Button>
       {/if}
       <Button variant="secondary" onclick={() => show("passphrase")}>Change passphrase</Button>
     </div>

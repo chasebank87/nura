@@ -82,6 +82,10 @@ export const scan = {
   closeDevices: () => call<void>("scan_devices_close"),
   scanner: (id: string) => call<void>("scan_scanner_start", { id }),
   camera: () => call<void>("scan_camera"),
+  /** Hands the pages to another device as one PDF document. The scan stays here. */
+  send: (name: string) => call<Receipt>("scan_send", { name }),
+  /** Adds the pages of a document, such as a scan sent from an iPhone. */
+  addDocument: (version: string) => call<Added>("scan_add_document", { version }),
 };
 
 export function explainScan(raw: unknown): string {
@@ -89,6 +93,7 @@ export function explainScan(raw: unknown): string {
   if (error.code === "busy") return "Nura is still reading or adding pages. Wait until it is done.";
   if (error.code === "conflict") return "Something changed meanwhile. Look at it again. Nothing was overwritten.";
   if (error.code === "damaged") return "A page picture is missing or damaged. Remove that page and add it again.";
+  if (error.code === "not_downloaded") return "That document is still in iCloud. Open it in Documents once so it downloads, then add its pages.";
   if (error.code !== "invalid") return explain(error);
   if (error.field === "record") return "Some values still need a look.";
   if (error.field === "action") return "This may be someone you already have. Choose what to do first.";

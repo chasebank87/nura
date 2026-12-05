@@ -44,6 +44,8 @@ export function explain(error: AppError): string {
       return "The file wasn't saved, and an unfinished copy couldn't be removed. The copy is not encrypted. It is hidden in that folder and its name ends in .partial. Nura tries to remove it again at the next unlock.";
     case "locked":
       return "The vault is locked.";
+    case "not_downloaded":
+      return "This file is in iCloud and isn't downloaded to this device yet.";
     default:
       return "Something went wrong and nothing was changed.";
   }
@@ -52,6 +54,8 @@ export function explain(error: AppError): string {
 /** Tells other views on screen that records changed. */
 export const changed = new EventTarget();
 const announce = () => changed.dispatchEvent(new Event("change"));
+// Rust sends this after it applied changes from another device, so views refresh as after a local change.
+if (typeof document !== "undefined") document.addEventListener("nura-sync", announce);
 
 /** Everything that can be undone until the app locks. */
 export const undos = new Undos((batch) => call("record_undo", { batch }));
