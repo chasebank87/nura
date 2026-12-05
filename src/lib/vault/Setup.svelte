@@ -10,14 +10,21 @@
   import { sync } from "$lib/settings/api";
   import { asError, explain, vault } from "./api";
   import Join from "./Join.svelte";
+  import Recover from "./Recover.svelte";
 
   let { touchAvailable, biometry = "Touch ID", done }: { touchAvailable: boolean; biometry?: string; done: () => void } = $props();
   const finger = $derived(biometry === "Touch ID");
 
-  let step = $state<"welcome" | "passphrase" | "touch" | "restore" | "join" | "pair">("welcome");
+  let step = $state<"welcome" | "passphrase" | "touch" | "restore" | "join" | "pair" | "recover">("welcome");
   // Joining by pairing code needs a build that can reach iCloud. Without it, only a backup joins.
   let canPair = $state(false);
   void sync.pairAvailable().then((yes) => (canPair = yes), () => {});
+  // The iCloud recovery record exists only if the owner turned it on, so the option shows only then.
+  let canRecover = $state(false);
+  function join() {
+    step = "join";
+    void sync.recoveryExists().then((yes) => (canRecover = yes), () => {});
+  }
   // A device without Touch ID or Face ID has no third step.
   const steps = $derived(touchAvailable ? ["welcome", "passphrase", "touch"] : ["welcome", "passphrase"]);
   let passphrase = $state("");
@@ -75,7 +82,7 @@
     <p class="max-w-sm">I'm a beluga, and I keep your book of business safe on {here}. Let's set up your vault.</p>
     <Button size="lg" onclick={() => (step = "passphrase")}>Create my vault</Button>
     {#if canPair}
-      <Button variant="ghost" onclick={() => (step = "join")}>Join a vault</Button>
+      <Button variant="ghost" onclick={join}>Join a vault</Button>
     {:else}
       <Button variant="ghost" onclick={() => (step = "restore")}>Restore a backup</Button>
     {/if}
@@ -86,15 +93,19 @@
     <div class="grid gap-2">
       <Button size="lg" onclick={() => (step = "pair")}>Use a pairing code</Button>
       <Button variant="secondary" onclick={() => (step = "restore")}>Restore a backup</Button>
+      {#if canRecover}<Button variant="secondary" onclick={() => (step = "recover")}>Restore from iCloud</Button>{/if}
       <Button variant="ghost" onclick={() => (step = "welcome")}>Back</Button>
     </div>
+  {:else if step === "recover"}
+    <Nura prop="key" size={120} />
+    <Recover done={finish} cancel={() => (step = "join")} />
   {:else if step === "pair"}
     <Nura prop="key" size={120} />
-    <Join done={finish} cancel={() => (step = "join")} />
+    <Join done={finish} cancel={join} />
   {:else if step === "restore"}
     <Nura size={120} />
     <h1>Restore a backup</h1>
-    <Restore hasVault={false} cancel={() => (step = canPair ? "join" : "welcome")} />
+    <Restore hasVault={false} cancel={() => (canPair ? join() : (step = "welcome"))} />
   {:else if step === "passphrase"}
     <Nura prop="key" size={120} />
     <h1>Pick a recovery passphrase</h1>

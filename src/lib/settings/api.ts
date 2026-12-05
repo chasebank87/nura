@@ -1,4 +1,5 @@
 import { asError, call, explain as explainRecord, type AppError, type Receipt } from "$lib/app/call";
+import { here } from "$lib/app/device";
 import { bytes } from "$lib/app/format";
 import { explain as explainVault } from "$lib/vault/api";
 import type { Restored as Restored_ } from "./restored";
@@ -63,6 +64,10 @@ export type Transport = {
   waiting: number; too_large: number; damaged: number; files_up: number; files_down: number; damaged_files: number;
   /** A restore is taking in iCloud's copy, and nothing goes out until it has. */
   restoring: boolean;
+  /** A key reset made here: `upload` while everything goes to the new zones, `delete` while the old ones go. */
+  rekeying: "upload" | "delete" | null;
+  /** The iCloud recovery record still holds an older passphrase. */
+  recovery_stale: boolean;
 };
 export type SyncStatus = {
   enabled: boolean; pending: number; transport: Transport;
@@ -79,6 +84,7 @@ export type OfferStage =
   | { stage: "sent"; device: Hello }
   | { stage: "done"; device: Hello };
 export type Join = { code: string; expires_at: number };
+export type Recovery = { on: boolean; stale: boolean };
 
 export const sync = {
   status: () => call<SyncStatus>("sync_status"),
@@ -96,7 +102,42 @@ export const sync = {
   join: (text: string) => call<Join>("sync_pair_join", { text }),
   joinPoll: () => call<boolean>("sync_pair_join_poll"),
   joinFinish: (passphrase: string) => call<void>("sync_pair_join_finish", { passphrase }),
+  /** Resets the encryption keys (owner decision 13). */
+  resetKeys: (passphrase: string) => call<SyncStatus>("sync_keys_reset", { passphrase }),
+  /** Asks for every document that isn't on this device, so a key reset can go ahead. */
+  downloadAll: () => call<number>("sync_documents_download_all"),
+  /** Keeps this vault aside and starts over at Setup, to pair again after a key reset elsewhere. */
+  pairAgain: (passphrase: string) => call<void>("sync_pair_again", { passphrase }),
+  recovery: () => call<Recovery>("sync_recovery"),
+  recoveryOn: (passphrase: string) => call<Recovery>("sync_recovery_on", { passphrase }),
+  recoveryOff: () => call<Recovery>("sync_recovery_off"),
+  recoveryExists: () => call<boolean>("sync_recovery_exists"),
+  recoveryRestore: (passphrase: string) => call<void>("sync_recovery_restore", { passphrase }),
 };
+
+/** Plain words for problems with a key reset or the recovery record. */
+export function sayKeys(raw: unknown): string {
+  const error = asError(raw) as AppError & { problem?: string };
+  if (error.code === "key_reset") {
+    switch (error.problem) {
+      case "off":
+        return "Turn on sync first.";
+      case "busy":
+        return "A key reset or a restore is still finishing. Try again once it's done.";
+      case "files":
+        return `Some documents from your other devices aren't on ${here} yet. Download them first, so none are lost when the old copies in iCloud go.`;
+      case "taken":
+        return `Another device just reset the keys. ${here[0].toUpperCase()}${here.slice(1)} switches to the new keys on its own in a minute or two.`;
+      case "none":
+        return "There's no recovery record in iCloud. Pair with another device or restore a backup instead.";
+      case "weak":
+        return "Your passphrase is too easy to guess for a recovery record. Change it to a longer one first.";
+      case "moved":
+        return `The keys were reset on another device. Pair ${here} again.`;
+    }
+  }
+  return sayPairing(raw);
+}
 
 /** Plain words for pairing problems. */
 /** What the camera read for joining. */

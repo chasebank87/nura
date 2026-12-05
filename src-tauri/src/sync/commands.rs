@@ -10,8 +10,8 @@ use super::{
     folder::Config,
     hlc,
     keyring::{self, Me},
-    keys::FIRST_GENERATION,
     pairing::{self, Current, Hello, Joining, Offer, OfferStage, Rendezvous},
+    recovery, rekey,
     worker::{self, Link},
 };
 use crate::{
@@ -134,8 +134,13 @@ pub async fn sync_turn_on(shared: App<'_>) -> Result<Status> {
 
 pub fn turn_on(s: &crate::app::Shared) -> Result<Status> {
     let link = worker::link().filter(|_| bridge::available()).ok_or(AppError::Storage)?;
+    // Another device reset the keys while this one was away: this vault's zones are gone for good, and
+    // turning sync on would only make them again. Pairing again is the way back.
+    if link.transport(true).problem.as_deref() == Some("pair_again") {
+        return Err(AppError::KeyReset { problem: "moved" });
+    }
     let mut vault = s.vault();
-    let keys = vault.sync_keys(FIRST_GENERATION)?;
+    let keys = vault.current_sync_keys()?;
     let account = vault.device_account()?;
     let db = vault.require_open_mut()?;
     let config = link.turn_on(db, &keys)?;
@@ -268,7 +273,7 @@ pub fn join_finish(
     me: impl Fn() -> Me,
 ) -> Result<Config> {
     vault.join(identity, passphrase)?;
-    let keys = vault.sync_keys(FIRST_GENERATION)?;
+    let keys = vault.current_sync_keys()?;
     let account = vault.device_account()?;
     let db = vault.require_open_mut()?;
     super::enable_joined(db)?;
@@ -392,6 +397,147 @@ pub async fn sync_device_remove(shared: App<'_>, id: String) -> Result<Vec<keyri
         keyring::remove(db, &id)?;
         worker::poke();
         keyring::list(db)
+    })
+    .await
+}
+
+// Resetting the encryption keys and the iCloud recovery record (ticket 19).
+
+#[tauri::command]
+pub async fn sync_keys_reset(shared: App<'_>, passphrase: String) -> Result<Status> {
+    let passphrase = Zeroizing::new(passphrase);
+    blocking(&shared, move |s, _| reset_keys(s, &passphrase)).await
+}
+
+/// Resets the encryption keys from Settings, behind the passphrase (owner decision 13). The transport
+/// moves to the new zones at once, and the recovery record, when on, is written again under the new keys.
+pub fn reset_keys(s: &crate::app::Shared, passphrase: &str) -> Result<Status> {
+    let link = worker::link().filter(|_| bridge::available()).ok_or(AppError::KeyReset { problem: "off" })?;
+    let cloud = bridge::Cloud::keys()?;
+    let mut vault = s.vault();
+    let config = rekey::reset(&mut vault, link, &cloud, passphrase, hlc::wall_ms())?;
+    bridge::start(&link.folder, &config)?;
+    after_passphrase(&vault, passphrase);
+    link.wake();
+    status(vault.require_open()?)
+}
+
+/// With the recovery record on, writes it again with the passphrase in use from now on. A failure is kept
+/// for Settings to show, since nothing else can write it without the passphrase.
+pub fn after_passphrase(vault: &Vault, passphrase: &str) {
+    let Some(link) = worker::link() else { return };
+    if !recovery::on(vault).unwrap_or(false) {
+        return;
+    }
+    let written = bridge::Cloud::keys().and_then(|cloud| recovery::write(vault, &cloud, passphrase));
+    link.note_recovery(written.is_err());
+}
+
+/// Asks for every document that isn't on this device yet, so a key reset can go ahead. Returns how many.
+#[tauri::command]
+pub async fn sync_documents_download_all(shared: App<'_>) -> Result<u64> {
+    blocking(&shared, |s, _| {
+        let vault = s.vault();
+        let asked = super::blobs::want_all(vault.require_open()?)?;
+        worker::poke();
+        bridge::blobs();
+        Ok(asked)
+    })
+    .await
+}
+
+/// After another device reset the keys while this one was away: keeps this vault aside, with the other
+/// replaced vaults, and leaves the device ready to join by pairing.
+#[tauri::command]
+pub async fn sync_pair_again(app: tauri::AppHandle, shared: App<'_>, passphrase: String) -> Result<()> {
+    let passphrase = Zeroizing::new(passphrase);
+    blocking(&shared, move |s, _| {
+        let mut vault = s.vault();
+        vault.set_aside(&passphrase)?;
+        if let Some(link) = worker::link() {
+            link.folder.reset()?;
+            link.switched();
+            bridge::stop();
+        }
+        Ok(())
+    })
+    .await?;
+    // The window starts again, at Setup.
+    crate::lock(&app);
+    Ok(())
+}
+
+/// Whether the recovery record is on, for Settings.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub on: bool,
+    /// Writing it again after a passphrase change failed, so it still opens with an older passphrase.
+    pub stale: bool,
+}
+
+#[tauri::command]
+pub async fn sync_recovery(shared: App<'_>) -> Result<Recovery> {
+    read(&shared, |db| {
+        let stale = worker::link().is_some_and(|l| l.transport(true).recovery_stale);
+        Ok(Recovery { on: keyring::recovery(db)?, stale })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_recovery_on(shared: App<'_>, passphrase: String) -> Result<Recovery> {
+    let passphrase = Zeroizing::new(passphrase);
+    blocking(&shared, move |s, _| {
+        let cloud = bridge::Cloud::keys()?;
+        let vault = s.vault();
+        recovery::turn_on(&vault, &cloud, &passphrase)?;
+        if let Some(link) = worker::link() {
+            link.note_recovery(false);
+        }
+        Ok(Recovery { on: true, stale: false })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_recovery_off(shared: App<'_>) -> Result<Recovery> {
+    blocking(&shared, |s, _| {
+        let cloud = bridge::Cloud::keys()?;
+        let vault = s.vault();
+        recovery::turn_off(&vault, &cloud)?;
+        if let Some(link) = worker::link() {
+            link.note_recovery(false);
+        }
+        Ok(Recovery { on: false, stale: false })
+    })
+    .await
+}
+
+/// Whether iCloud holds a recovery record, for Setup on a device with no vault. False in a build without
+/// iCloud.
+#[tauri::command]
+pub async fn sync_recovery_exists(shared: App<'_>) -> Result<bool> {
+    blocking(&shared, |_, _| match bridge::Cloud::keys() {
+        Ok(cloud) => recovery::exists(&cloud),
+        Err(_) => Ok(false),
+    })
+    .await
+}
+
+/// Restores the vault from the recovery record with the passphrase alone, starts sync and keeps the vault
+/// open.
+#[tauri::command]
+pub async fn sync_recovery_restore(shared: App<'_>, passphrase: String) -> Result<()> {
+    let passphrase = Zeroizing::new(passphrase);
+    blocking(&shared, move |s, epoch| {
+        let link =
+            worker::link().filter(|_| bridge::available()).ok_or(AppError::Cloud { problem: "setup" })?;
+        let cloud = bridge::Cloud::keys()?;
+        let mut vault = s.vault();
+        let config = recovery::restore(&mut vault, link, &cloud, &passphrase, device::me)?;
+        bridge::start(&link.folder, &config)?;
+        link.wake();
+        s.keep_open(&mut vault, epoch)
     })
     .await
 }

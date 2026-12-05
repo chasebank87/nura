@@ -63,7 +63,14 @@ pub async fn vault_disable_touch(shared: App<'_>) -> Result<()> {
 #[tauri::command]
 pub async fn vault_change_passphrase(shared: App<'_>, current: String, new: String) -> Result<()> {
     let (current, new) = (Zeroizing::new(current), Zeroizing::new(new));
-    blocking(&shared, move |s, _| s.vault().change_passphrase(&current, &new)).await
+    blocking(&shared, move |s, _| {
+        let mut vault = s.vault();
+        vault.change_passphrase(&current, &new)?;
+        // The iCloud recovery record, when on, opens with the new passphrase from now on.
+        crate::sync::commands::after_passphrase(&vault, &new);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -84,7 +91,9 @@ pub async fn vault_reset_passphrase(shared: App<'_>, new: String) -> Result<()> 
         if s.epoch.load(Ordering::SeqCst) != epoch {
             return Err(AppError::Locked);
         }
-        vault.reset_passphrase(key, field, &new)
+        vault.reset_passphrase(key, field, &new)?;
+        crate::sync::commands::after_passphrase(&vault, &new);
+        Ok(())
     })
     .await
 }

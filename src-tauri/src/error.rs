@@ -66,6 +66,13 @@ pub enum AppError {
     Cloud {
         problem: &'static str,
     },
+    /// Resetting the encryption keys or the iCloud recovery record can't go ahead now, with why: `off` (sync
+    /// isn't on here), `busy` (a reset or restore is still running), `files` (documents on other devices
+    /// aren't downloaded here yet), `taken` (another device just reset the keys), `none` (no recovery
+    /// record in iCloud), `weak` (the passphrase is too easy to guess for a recovery record).
+    KeyReset {
+        problem: &'static str,
+    },
     Storage,
 }
 

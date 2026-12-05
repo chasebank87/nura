@@ -126,6 +126,19 @@ impl Vault {
         Ok(fs::remove_dir_all(self.replaced_path(id)?)?)
     }
 
+    /// Moves the vault aside, with the replaced vaults and for as long, after a passphrase check. The app
+    /// is then as on a new device, ready to join a vault by pairing. Another device reset the keys while
+    /// this one was away is the reason: its own copy stays here to look at or bring back.
+    pub fn set_aside(&mut self, passphrase: &str) -> Result<()> {
+        self.confirm_passphrase(passphrase)?;
+        fs::create_dir_all(replaced_dir(&self.root))?;
+        let place = replaced_dir(&self.root).join(new_id(now()));
+        self.lock();
+        fs::rename(self.dir(), &place)?;
+        files::sync_parent(&place)?;
+        Ok(())
+    }
+
     /// Brings a replaced vault back and keeps the current one in its place.
     pub fn return_replaced(&mut self, id: &str, passphrase: &str) -> Result<()> {
         self.confirm_passphrase(passphrase)?;

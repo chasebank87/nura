@@ -21,10 +21,10 @@ use super::{
     blobs,
     folder::{self, Config, Folder},
     inbox, keyring,
-    keys::{FIRST_GENERATION, SyncKeys, Zone},
+    keys::{SyncKeys, Zone},
     outbox,
     record::{self, ZoneHeader},
-    restore,
+    rekey, restore,
 };
 use crate::{
     error::Result,
@@ -52,10 +52,12 @@ pub mod event {
     pub const ZONE_GONE: i32 = 6;
     /// Records reached the inbox.
     pub const RECEIVED: i32 = 7;
-    /// `ZONE_GONE` codes.
+    /// `ZONE_GONE` codes. A deleted zone means a key reset on another device (`rekey`).
     pub const ZONE_DELETED: i32 = 0;
     pub const ZONE_PURGED: i32 = 1;
     pub const ZONE_RESET: i32 = 2;
+    /// The blob zone alone was deleted.
+    pub const ZONE_BLOB_DELETED: i32 = 3;
 }
 
 /// What the transport remembers between launches, in `sync/status.json`. Kinds of problems only.
@@ -79,6 +81,8 @@ struct Saved {
     damaged_files: u64,
     /// The last `CKError` code, shown handled or not, so a support question can be answered.
     last_code: Option<i32>,
+    /// The recovery record in iCloud still holds an older passphrase, because writing it again failed.
+    recovery_stale: bool,
 }
 
 /// What Settings shows about the transport on this device.
@@ -101,6 +105,11 @@ pub struct Transport {
     pub damaged_files: u64,
     /// A restore is taking in iCloud's copy, and nothing goes out until it has.
     pub restoring: bool,
+    /// A key reset made here: `upload` while everything goes to the new zones, `delete` while the old ones
+    /// go. `None` once the old zones are gone.
+    pub rekeying: Option<&'static str>,
+    /// The recovery record in iCloud still holds an older passphrase.
+    pub recovery_stale: bool,
 }
 
 /// The kind of problem a `CKError` code means, or `None` for codes the transport handles itself.
@@ -280,6 +289,9 @@ impl Link {
                 self.resend.store(true, Ordering::SeqCst);
                 self.blob_reset.store(true, Ordering::SeqCst);
             }
+            // Deleted by another device that reset the keys. The worker looks for the re-key record.
+            event::ZONE_GONE if code == event::ZONE_DELETED => rekey::note_gone(&self.folder, false),
+            event::ZONE_GONE if code == event::ZONE_BLOB_DELETED => rekey::note_gone(&self.folder, true),
             event::ZONE_GONE if code == event::ZONE_PURGED => {
                 // The user deleted Nura's iCloud data. Nothing goes up again until they turn sync on.
                 let _ = self.folder.forget_config();
@@ -287,13 +299,10 @@ impl Link {
                 self.stop.store(true, Ordering::SeqCst);
                 self.update(|s| s.problem = Some("deleted".into()));
             }
-            // Deleted by another device, or reset with the iCloud account's encrypted data. A reset takes the
-            // blob zone too.
+            // Reset with the iCloud account's encrypted data, which takes the blob zone too.
             event::ZONE_GONE => {
                 self.resend.store(true, Ordering::SeqCst);
-                if code == event::ZONE_RESET {
-                    self.blob_reset.store(true, Ordering::SeqCst);
-                }
+                self.blob_reset.store(true, Ordering::SeqCst);
             }
             // The inbox has records: the wake below is all it needs.
             event::RECEIVED => {}
@@ -309,6 +318,35 @@ impl Link {
         self.on.store(false, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
         self.wake();
+    }
+
+    /// A key reset moved this device to new zones (`rekey::switch` already reset the folder): what this
+    /// link remembered belongs to the old ones.
+    pub fn switched(&self) {
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = Saved::default();
+        self.resend.store(false, Ordering::SeqCst);
+        self.blob_reset.store(true, Ordering::SeqCst);
+        self.on.store(self.folder.config().is_some(), Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// The zones of this device's keys are gone and no re-key record says where they went: another device
+    /// reset the keys while this one was offline. Sync stops here until the device pairs again.
+    pub fn lost(&self) {
+        self.off();
+        self.update(|s| s.problem = Some("pair_again".into()));
+    }
+
+    /// The blob zone was deleted on its own, not by a key reset: every file goes up again into a new one.
+    pub fn blob_zone_gone(&self) {
+        let _ = folder::remove(&self.folder.blobs().join("token"));
+        self.blob_reset.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Whether writing the recovery record again failed after a passphrase change or a key reset.
+    pub fn note_recovery(&self, stale: bool) {
+        self.update(|s| s.recovery_stale = stale);
     }
 
     /// Whether Swift asked the transport to stop, once.
@@ -336,6 +374,12 @@ impl Link {
             files_down: Folder::names(&self.folder.blobs().join(blobs::Part::Want.dir())).len() as u64,
             damaged_files: saved.damaged_files,
             restoring: self.on() && restore::pending(&self.folder),
+            rekeying: rekey::plan(&self.folder).and_then(|p| match p.stage {
+                rekey::Stage::Upload => Some("upload"),
+                rekey::Stage::Delete => Some("delete"),
+                rekey::Stage::Done => None,
+            }),
+            recovery_stale: saved.recovery_stale,
         }
     }
 
@@ -424,6 +468,12 @@ impl Link {
         let flushed = outbox::flush(&self.folder, db, keys)?;
         out.queued = flushed.queued + usize::from(keyring::flush(&self.folder, db, keys)?);
         self.update(|s| s.too_large = flushed.too_large.len() as u64);
+        // A key reset made here retires the old zones once everything is in the new ones.
+        if rekey::plan(&self.folder).is_some_and(|p| p.stage == rekey::Stage::Upload)
+            && rekey::uploaded(&self.folder, db, out.queued)?
+        {
+            rekey::note_uploaded(&self.folder)?;
+        }
         Ok(out)
     }
 
@@ -486,9 +536,7 @@ pub fn before_lock(vault: &Vault) {
     if !link.on() {
         return;
     }
-    if let (Ok(keys), Ok(db), Ok(store)) =
-        (vault.sync_keys(FIRST_GENERATION), vault.require_open(), vault.files())
-    {
+    if let (Ok(keys), Ok(db), Ok(store)) = (vault.current_sync_keys(), vault.require_open(), vault.files()) {
         // New document files are measured and their pieces queued first, so their records can go too.
         let files = match super::enabled(db) {
             Ok(true) if !restore::pending(&link.folder) => {
@@ -524,11 +572,29 @@ pub fn run(link: &'static Arc<Link>, shared: Arc<crate::app::Shared>, changed: i
                 was_open = false;
                 continue;
             }
+            // A key reset: retire the old zones of one made here, or follow one made elsewhere.
+            if rekey::due(&link.folder, now)
+                && let Ok(cloud) = super::bridge::Cloud::keys()
+            {
+                let passed = rekey::pass(&mut shared.vault(), link, &cloud, now);
+                if let Ok(passed) = passed {
+                    if let Some(config) = &passed.followed {
+                        let _ = super::bridge::start(&link.folder, config);
+                        changed();
+                    }
+                    if passed.lost {
+                        changed();
+                    }
+                }
+                if !link.on() {
+                    continue;
+                }
+            }
             let epoch = shared.epoch.load(Ordering::SeqCst);
             let alive = || shared.epoch.load(Ordering::SeqCst) == epoch;
             let (stepped, files) = {
                 let mut vault = shared.vault();
-                let keys = vault.sync_keys(FIRST_GENERATION);
+                let keys = vault.current_sync_keys();
                 let (stepped, files) = match (keys, vault.workspace()) {
                     (Ok(keys), Ok((db, store, _))) => {
                         let stepped = link.step(db, &keys, !was_open);

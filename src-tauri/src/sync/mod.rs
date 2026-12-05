@@ -25,6 +25,8 @@ pub mod live;
 pub mod outbox;
 pub mod pairing;
 pub mod record;
+pub mod recovery;
+pub mod rekey;
 pub mod repair;
 pub mod restore;
 pub mod triggers;
@@ -44,6 +46,8 @@ mod format_tests;
 mod merge_tests;
 #[cfg(test)]
 mod pairing_tests;
+#[cfg(test)]
+mod rekey_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]

@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod db;
 pub mod files;
 pub mod protect;
+pub mod rekey;
 pub mod seal;
 pub mod store;
 pub mod touch;
@@ -54,6 +55,14 @@ struct KeyFile {
     /// Proves that `field_public` belongs to this vault.
     #[serde_as(as = "Base64")]
     field_tag: [u8; 32],
+    /// The sync generation of these keys. Resetting the encryption keys raises it by one (spec, "Re-keying").
+    /// Key files from before sync have none, which is the first.
+    #[serde(default = "first_generation")]
+    generation: u32,
+}
+
+fn first_generation() -> u32 {
+    crate::sync::keys::FIRST_GENERATION
 }
 
 /// What a passphrase change writes, as the keyring carries it.
@@ -163,6 +172,8 @@ impl Vault {
         fs::create_dir_all(&root)?;
         let claim = claim(&root)?;
         let vault = Self { root, open: None, _claim: claim };
+        // A key reset that reached its commit point finishes; one that didn't is undone.
+        rekey::recover(&vault.root)?;
         // Setup builds here and renames at the end, so this is always incomplete.
         let staging = vault.staging();
         if staging.exists() {
@@ -247,6 +258,7 @@ impl Vault {
             touch_stale: false,
             field_tag: field_tag(&keys.vault, &field_public),
             field_public,
+            generation: first_generation(),
         };
         file.set_passphrase(passphrase, &keys)?;
         Self::save_keys(&staging, &file)?;
@@ -314,6 +326,8 @@ impl Vault {
     }
 
     pub fn unlock_passphrase(&mut self, passphrase: &str) -> Result<()> {
+        // A key reset whose swap failed after its commit point finishes before the keys are read.
+        rekey::recover(&self.root)?;
         let file = self.load_keys()?;
         let keys = self.verify(&file, passphrase)?;
         let capped = file.kdf.capped().map(|kdf| (kdf, keys.clone()));
@@ -361,6 +375,7 @@ impl Vault {
         if self.open.is_some() {
             return Ok(());
         }
+        rekey::recover(&self.root)?;
         let file = self.load_keys()?;
         self.open_with(&file, key)
     }
@@ -485,10 +500,18 @@ impl Vault {
     }
 
     /// The sync keys of one generation, derived from the vault key. Needs the vault open.
+    #[cfg(test)]
     pub fn sync_keys(&self, generation: u32) -> Result<crate::sync::keys::SyncKeys> {
         let open = self.open.as_ref().ok_or(AppError::Locked)?;
         let file = self.load_keys()?;
         Ok(crate::sync::keys::SyncKeys::derive(&open.key, &file.vault_id, generation))
+    }
+
+    /// The sync keys of the generation this vault's keys belong to. Needs the vault open.
+    pub fn current_sync_keys(&self) -> Result<crate::sync::keys::SyncKeys> {
+        let open = self.open.as_ref().ok_or(AppError::Locked)?;
+        let file = self.load_keys()?;
+        Ok(crate::sync::keys::SyncKeys::derive(&open.key, &file.vault_id, file.generation))
     }
 
     pub fn require_open(&self) -> Result<&Connection> {

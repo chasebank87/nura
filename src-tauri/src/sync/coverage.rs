@@ -53,6 +53,15 @@ const NOT_RUN: &[(&str, &str)] = &[
         "sync_pair_join_finish",
         "needs iCloud and a device with no vault; pairing_tests run `join_finish`, which stamps nothing",
     ),
+    (
+        "sync_keys_reset",
+        "needs iCloud for the re-key record; rekey_tests run `rekey::reset`, which stamps the re-sealed \
+         values and file key wraps and changes no other value",
+    ),
+    ("sync_pair_again", "moves the whole vault aside; rekey_tests run `set_aside`; no synced write"),
+    ("sync_recovery_on", "needs iCloud for the record; writes the device-only keyring"),
+    ("sync_recovery_off", "needs iCloud for the record; writes the device-only keyring"),
+    ("sync_recovery_restore", "needs iCloud and a device with no vault; rekey_tests run `recovery::restore`"),
     ("vault_lock", "takes a Wry AppHandle to close windows; the test locks the vault the same way"),
     ("vault_unlock_touch", "needs Touch ID; unlocks like vault_unlock_passphrase, which runs"),
     ("vault_enable_touch", "needs Touch ID; writes keys.json only"),
@@ -310,6 +319,9 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("sync_status", super::commands::sync_status(st()));
     run.ok("sync_restored", super::commands::sync_restored(st()));
     run.ok("sync_devices", super::commands::sync_devices(st()));
+    run.ok("sync_recovery", super::commands::sync_recovery(st()));
+    run.ok("sync_recovery_exists", super::commands::sync_recovery_exists(st()));
+    run.ok("sync_documents_download_all", super::commands::sync_documents_download_all(st()));
     // No such device: the keyring is device-only, so this only checks that nothing synced is stamped.
     run.any("sync_device_remove", super::commands::sync_device_remove(st(), "0000000000000000".into()));
     run.ok("vault_ping", async {

@@ -48,9 +48,24 @@ impl Engine {
         self.pending.extend(Folder::names(&link.folder.outbox()));
     }
 
+    /// The data zone this engine sends to.
+    pub(super) fn zone(&self) -> &str {
+        &self.zone
+    }
+
+    /// A zone this device read before and that is gone now, as `Sync.swift` reports it: a send or a fetch
+    /// finds it missing and the zone isn't made again.
+    fn gone(&self, link: &Link) -> bool {
+        let gone = self.token > 0 && self.cloud.zone_gone(&self.zone);
+        if gone {
+            link.on_event(event::ZONE_GONE, event::ZONE_DELETED);
+        }
+        gone
+    }
+
     /// `sendChanges`: batches as `nextRecordZoneChangeBatch` builds them, saved one batch at a time.
     pub(super) fn send(&mut self, link: &Link) -> usize {
-        if !self.online {
+        if !self.online || self.gone(link) {
             return 0;
         }
         let mut saved = 0;
@@ -93,7 +108,7 @@ impl Engine {
 
     /// `fetchChanges`: every change since the token goes to the inbox.
     pub(super) fn pull(&mut self, link: &Link) -> usize {
-        if !self.online {
+        if !self.online || self.gone(link) {
             return 0;
         }
         // After a restore, Rust asks for the whole zone again, this device's own saves included.
@@ -400,11 +415,15 @@ fn an_account_change_or_a_deleted_zone_sends_every_row_again() {
     assert_eq!(stepped.queued as u64, rows);
     a.engine.send(&a.link);
     a.engine.tags.clear();
-    for why in [event::ZONE_DELETED, event::ZONE_RESET] {
-        a.engine.send(&a.link);
-        a.link.on_event(event::ZONE_GONE, why);
-        assert_eq!(a.step().queued as u64, rows);
-    }
+    a.engine.send(&a.link);
+    a.link.on_event(event::ZONE_GONE, event::ZONE_RESET);
+    assert_eq!(a.step().queued as u64, rows);
+    // Deleted by another device: that is a key reset, and the worker looks for where the keys went
+    // (`rekey_tests`) instead of sending every row again.
+    a.engine.send(&a.link);
+    a.link.on_event(event::ZONE_GONE, event::ZONE_DELETED);
+    assert!(super::rekey::due(&a.link.folder, 0));
+    assert!(a.link.on() && a.link.folder.config().is_some());
     // The user deleted Nura's iCloud data: nothing goes up until sync is turned on again.
     b.link.on_event(event::ZONE_GONE, event::ZONE_PURGED);
     assert!(!b.link.on() && b.link.folder.config().is_none());
@@ -520,10 +539,10 @@ fn sending_every_row_again_puts_the_zone_header_back() {
     customer(&mut a.db, "Ann");
     settle(&mut a, &mut b);
     let header = a.keys.header_name();
-    // The zone was deleted and made again: it holds nothing.
+    // The account's encrypted data was reset: the zone was made again and holds nothing.
     let fresh = FakeCloud::new();
     a.engine = Engine::new(&fresh, &a.keys);
-    a.link.on_event(event::ZONE_GONE, event::ZONE_DELETED);
+    a.link.on_event(event::ZONE_GONE, event::ZONE_RESET);
     a.step();
     assert!(Folder::names(&a.link.folder.outbox()).contains(&header), "the header goes up with the rows");
     a.engine.send(&a.link);

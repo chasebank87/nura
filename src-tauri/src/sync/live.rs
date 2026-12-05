@@ -183,7 +183,7 @@ fn run(shared: &Shared, data: &Path, line: &str) -> Result<serde_json::Value> {
         // Each document version: where its file is, and the sha256 of its content when it is here.
         "docs" => {
             let mut vault = shared.vault();
-            let keys = vault.sync_keys(super::keys::FIRST_GENERATION)?;
+            let keys = vault.current_sync_keys()?;
             let (db, store, _) = vault.workspace()?;
             let versions: Vec<(String, Vec<u8>, i64)> = {
                 let mut query =
@@ -284,8 +284,58 @@ fn run(shared: &Shared, data: &Path, line: &str) -> Result<serde_json::Value> {
             worker::poke();
             Ok(serde_json::Value::Null)
         }
+        // Key resets and the recovery record (ticket 19).
+        "reset" => {
+            commands::reset_keys(shared, arg(1)?)?;
+            Ok(serde_json::Value::Null)
+        }
+        "keys" => {
+            let vault = shared.vault();
+            let transport = worker::link().map(|l| l.transport(bridge::available())).unwrap_or_default();
+            let generation = vault.current_sync_keys().map(|k| k.generation()).ok();
+            Ok(serde_json::json!({
+                "generation": generation,
+                "on": transport.on,
+                "problem": transport.problem,
+                "rekeying": transport.rekeying,
+                "zones": worker::link().and_then(|l| l.folder.config()).map(|c| [c.data_zone, c.blob_zone]),
+                "pending": vault.require_open().ok().map(|db| super::commands::status(db).map(|s| s.pending).unwrap_or(0)),
+            }))
+        }
+        // Records in any zone by name, -1 or null when CloudKit can't list it (a deleted zone).
+        "zone_count" => Ok(serde_json::json!({ "records": bridge::blob_count(arg(1)?) })),
+        "recovery_on" => {
+            let cloud = bridge::Cloud::keys()?;
+            super::recovery::turn_on(&shared.vault(), &cloud, arg(1)?)?;
+            Ok(serde_json::Value::Null)
+        }
+        "recovery_off" => {
+            let cloud = bridge::Cloud::keys()?;
+            super::recovery::turn_off(&shared.vault(), &cloud)?;
+            Ok(serde_json::Value::Null)
+        }
+        "recovery_restore" => {
+            let link = worker::link().ok_or(AppError::Storage)?;
+            let cloud = bridge::Cloud::keys()?;
+            let mut vault = shared.vault();
+            let config = super::recovery::restore(&mut vault, link, &cloud, arg(1)?, super::device::me)?;
+            bridge::start(&link.folder, &config)?;
+            link.wake();
+            shared.keep_open(&mut vault, epoch)?;
+            Ok(serde_json::Value::Null)
+        }
+        "pair_again" => {
+            let mut vault = shared.vault();
+            vault.set_aside(arg(1)?)?;
+            if let Some(link) = worker::link() {
+                link.folder.reset()?;
+                link.switched();
+                bridge::stop();
+            }
+            Ok(serde_json::Value::Null)
+        }
         "pieces" => {
-            let keys = shared.vault().sync_keys(super::keys::FIRST_GENERATION)?;
+            let keys = shared.vault().current_sync_keys()?;
             let count = bridge::blob_count(&keys.zone_name(super::keys::Zone::Blobs));
             Ok(serde_json::json!({ "pieces": count }))
         }

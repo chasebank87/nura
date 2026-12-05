@@ -48,6 +48,8 @@ struct State {
     zones: BTreeMap<String, BTreeMap<String, Stored>>,
     /// Deleted record names by zone, with the tag of the deletion.
     deleted: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Zones deleted whole, as a key reset deletes the old generation's.
+    gone: std::collections::BTreeSet<String>,
     last: u64,
 }
 
@@ -93,6 +95,20 @@ impl FakeCloud {
         let tag = state.last;
         state.deleted.entry(zone.to_owned()).or_default().insert(name.to_owned(), tag);
         true
+    }
+
+    /// Deletes a whole zone, as `modifyRecordZones(deleting:)` does. Devices that read it before find it
+    /// gone (`zone_gone`); nothing in this stand-in makes it again.
+    pub fn delete_zone(&self, zone: &str) {
+        let mut state = self.state();
+        state.zones.remove(zone);
+        state.deleted.remove(zone);
+        state.gone.insert(zone.to_owned());
+    }
+
+    /// Whether a zone was deleted whole.
+    pub fn zone_gone(&self, zone: &str) -> bool {
+        self.state().gone.contains(zone)
     }
 
     /// The names deleted from `zone` after `token`.

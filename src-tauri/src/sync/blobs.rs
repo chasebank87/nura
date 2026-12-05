@@ -240,6 +240,18 @@ pub fn not_downloaded(db: &Connection, file: &str) -> Result<bool> {
         .query_row([file], |r| r.get(0))?)
 }
 
+/// How many files other devices added that aren't downloaded here yet. Resetting the encryption keys
+/// deletes the old blob zone, so it waits until this is 0.
+pub fn not_here(db: &Connection) -> Result<u64> {
+    crate::records::count(db, "SELECT count(*) FROM sync_blob WHERE state = 'fetch'", [])
+}
+
+/// Asks for every file that isn't downloaded here, as if each one were opened. On the Mac they come down
+/// anyway; on iOS this is the way to get them all before a key reset.
+pub fn want_all(db: &Connection) -> Result<u64> {
+    Ok(db.execute("UPDATE sync_blob SET wanted = 1 WHERE state = 'fetch' AND wanted = 0", [])? as u64)
+}
+
 /// Where one file stands on this device, for the document page.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Download {

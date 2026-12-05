@@ -329,6 +329,13 @@ impl Store {
         Ok(Key::from_bytes(plain.as_slice().try_into().map_err(|_| AppError::Damaged)?))
     }
 
+    /// The file key of `file`, wrapped by this store's key, wrapped again by `to`'s key. Resetting the
+    /// encryption keys does this for every file: the file itself doesn't change.
+    pub fn rewrap(&self, to: &Store, file: &str, wrapped: &[u8]) -> Result<Vec<u8>> {
+        let key = self.unwrap(file, wrapped)?;
+        to.wrap(file, &key)
+    }
+
     /// Whether this device holds the file. A file another device added may not be downloaded yet.
     pub fn has(&self, file: &str) -> bool {
         self.path(file).is_ok_and(|path| path.is_file())

@@ -6,7 +6,8 @@
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Label } from "$lib/components/ui/label";
-  import { say } from "$lib/settings/api";
+  import { say, sync } from "$lib/settings/api";
+  import Keys from "$lib/settings/Keys.svelte";
   import Notices from "$lib/settings/Notices.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
@@ -15,6 +16,8 @@
 
   const status = new Loaded(vault.status);
   const loaded = new Loaded(prefs.load);
+  // Key reset and recovery only mean something once sync is on, so nothing changes here before that.
+  const syncing = new Loaded(sync.status);
 
   // Owner decision 6: one minute by default. iOS pauses Nura about 30 seconds after it leaves the screen,
   // and the vault locks then whatever this says.
@@ -78,3 +81,8 @@
     <p class="note bad" role="alert">These settings didn't load. <button type="button" class="underline" onclick={loaded.reload}>Try again</button></p>
   {/if}
 </div>
+{#if syncing.data?.enabled && syncing.data.transport.on && status.data}
+  <div class="split">
+    <Keys status={syncing.data} biometry={status.data.biometry} refresh={syncing.reload} />
+  </div>
+{/if}

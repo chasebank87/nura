@@ -995,9 +995,9 @@ fn not_downloaded<T>(shared: &Shared, store: &Store, file: &str, result: Result<
 
 /// Where one version's file is: on this device, in iCloud, or on its way down.
 fn download_state(shared: &Shared, version: &str, want: bool) -> Result<crate::sync::blobs::Download> {
-    use crate::sync::{blobs, keys::FIRST_GENERATION, worker};
+    use crate::sync::{blobs, worker};
     let mut vault = shared.vault();
-    let keys = vault.sync_keys(FIRST_GENERATION)?;
+    let keys = vault.current_sync_keys()?;
     let (db, store, _) = vault.workspace()?;
     let found = content(db, version)?;
     if want {

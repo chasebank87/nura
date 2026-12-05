@@ -117,6 +117,13 @@ impl Kdf {
         Self { salt: random(), memory_kib: Self::MIN_MEMORY_KIB, iterations: 3, lanes: 4 }
     }
 
+    /// The costliest settings an iPhone can still open: `SYNC_MEMORY_KIB` with the most iterations the bounds
+    /// allow, more than three times a normal wrap. The iCloud recovery record uses them, because anyone who
+    /// gets that record can try passphrases against it without a device.
+    pub fn strong() -> Self {
+        Self { salt: random(), memory_kib: SYNC_MEMORY_KIB, iterations: 10, lanes: 4 }
+    }
+
     /// Settings for the same passphrase with memory at `SYNC_MEMORY_KIB` and more iterations to keep the cost,
     /// as far as the bounds allow. `None` when these already fit.
     pub fn capped(&self) -> Option<Self> {
@@ -136,6 +143,11 @@ impl Kdf {
     #[cfg(test)]
     pub fn memory_kib(&self) -> u32 {
         self.memory_kib
+    }
+
+    #[cfg(test)]
+    pub fn iterations(&self) -> u32 {
+        self.iterations
     }
 
     /// Refuses settings outside the bounds, as a changed key file could hold.

@@ -30,11 +30,11 @@ use crate::{
 const GOOD: &str = "orchard teacup sunday";
 
 /// The blob half of `Sync.swift` on one device: what the zone holds, uploads, deletes and downloads.
-struct Pieces {
+pub(super) struct Pieces {
     cloud: FakeCloud,
     zone: String,
     token: u64,
-    online: bool,
+    pub(super) online: bool,
     /// Pieces saved to the cloud by this device.
     saves: usize,
     /// Stops uploading after this many saves, as a quit in the middle of an upload does.
@@ -44,7 +44,7 @@ struct Pieces {
 }
 
 impl Pieces {
-    fn new(cloud: &FakeCloud, keys: &SyncKeys) -> Self {
+    pub(super) fn new(cloud: &FakeCloud, keys: &SyncKeys) -> Self {
         Self {
             cloud: cloud.clone(),
             zone: keys.zone_name(Zone::Blobs),
@@ -60,9 +60,14 @@ impl Pieces {
         Folder::names(&link.folder.blobs().join(part.dir()))
     }
 
-    /// `blobsNow`: the zone without assets, then uploads, deletes and downloads.
-    fn run(&mut self, link: &Link) {
+    /// `blobsNow`: the zone without assets, then uploads, deletes and downloads. A zone read before and
+    /// gone now is reported, and nothing goes up into it.
+    pub(super) fn run(&mut self, link: &Link) {
         if !self.online {
+            return;
+        }
+        if self.token > 0 && self.cloud.zone_gone(&self.zone) {
+            link.on_event(super::worker::event::ZONE_GONE, super::worker::event::ZONE_BLOB_DELETED);
             return;
         }
         let (changes, token) = self.cloud.changes_since(&self.zone, self.token);

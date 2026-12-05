@@ -55,6 +55,8 @@ unsafe extern "C" {
     fn ns_pair_get(zone: *const c_char, name: *const c_char, context: *mut c_void, out: Bytes) -> i32;
     fn ns_pair_delete(zone: *const c_char, name: *const c_char) -> i32;
     fn ns_pair_sweep(zone: *const c_char, seconds: i64);
+    fn ns_record_set(zone: *const c_char, name: *const c_char, data: *const u8, len: isize) -> i32;
+    fn ns_zone_delete(zone: *const c_char) -> i32;
     #[cfg_attr(not(feature = "live"), allow(dead_code))]
     fn ns_blob_count(zone: *const c_char) -> i64;
 }
@@ -337,18 +339,29 @@ pub fn scan_pairing_code() -> super::commands::Scanned {
     super::commands::Scanned::NoCamera
 }
 
-/// The pairing rendezvous in the user's private iCloud database. Each call waits for CloudKit, for 30
-/// seconds at most, so it runs off the main thread.
+/// One zone of the user's private iCloud database that Nura reads and writes by record name: the pairing
+/// rendezvous, or the keys zone (`rekey`, `recovery`). Each call waits for CloudKit, for 30 seconds at
+/// most, so it runs off the main thread.
 pub struct Cloud {
     zone: CString,
 }
 
 impl Cloud {
+    /// The pairing rendezvous.
     pub fn new() -> Result<Self> {
+        Self::in_zone(super::pairing::zone())
+    }
+
+    /// The keys zone: re-key records and the recovery record.
+    pub fn keys() -> Result<Self> {
+        Self::in_zone(super::rekey::zone())
+    }
+
+    fn in_zone(zone: String) -> Result<Self> {
         if !available() {
             return Err(AppError::Cloud { problem: "setup" });
         }
-        Ok(Self { zone: CString::new(super::pairing::zone()).map_err(|_| AppError::Storage)? })
+        Ok(Self { zone: CString::new(zone).map_err(|_| AppError::Storage)? })
     }
 
     /// Deletes rendezvous records older than a pairing code's lifetime, left by a pairing that didn't end.
@@ -420,6 +433,47 @@ impl super::pairing::Rendezvous for Cloud {
         #[cfg(not(target_vendor = "apple"))]
         let code = {
             let _ = name;
+            -1
+        };
+        answer(code).map(|_| ())
+    }
+}
+
+impl super::rekey::KeyCloud for Cloud {
+    fn put(&self, name: &str, bytes: &[u8]) -> Result<bool> {
+        super::pairing::Rendezvous::put(self, name, bytes)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        super::pairing::Rendezvous::get(self, name)
+    }
+
+    fn set(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let name = CString::new(name).map_err(|_| AppError::Storage)?;
+        #[cfg(target_vendor = "apple")]
+        // SAFETY: the strings and bytes outlive the call, and Swift copies them.
+        let code =
+            unsafe { ns_record_set(self.zone.as_ptr(), name.as_ptr(), bytes.as_ptr(), bytes.len() as isize) };
+        #[cfg(not(target_vendor = "apple"))]
+        let code = {
+            let _ = (name, bytes);
+            -1
+        };
+        answer(code).map(|_| ())
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        super::pairing::Rendezvous::delete(self, name)
+    }
+
+    fn delete_zone(&self, zone: &str) -> Result<()> {
+        let zone = CString::new(zone).map_err(|_| AppError::Storage)?;
+        #[cfg(target_vendor = "apple")]
+        // SAFETY: the string outlives the call, and Swift copies it.
+        let code = unsafe { ns_zone_delete(zone.as_ptr()) };
+        #[cfg(not(target_vendor = "apple"))]
+        let code = {
+            let _ = zone;
             -1
         };
         answer(code).map(|_| ())

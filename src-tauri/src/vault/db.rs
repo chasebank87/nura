@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -336,6 +336,35 @@ fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     })();
     db.pragma_update(None, "foreign_keys", true)?;
     result
+}
+
+/// Writes a copy of the database `db` holds to `target` under another key, with SQLCipher's export, and
+/// waits for the disk. Resetting the encryption keys uses it; `target` must not exist yet.
+pub fn export(db: &Connection, target: &Path, key: &Key) -> Result<()> {
+    // The vault's connection opens files without creating them, and an attached file takes its flags. An
+    // empty file is an empty database to SQLite.
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(target).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists { AppError::AlreadyExists } else { e.into() }
+    })?;
+    let version: i64 = db.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
+    let path = target.to_str().ok_or(AppError::Storage)?;
+    let raw = Zeroizing::new(format!("x'{}'", Zeroizing::new(hex::encode(key.bytes())).as_str()));
+    db.execute("ATTACH DATABASE ?1 AS rekey KEY ?2", rusqlite::params![path, raw.as_str()])?;
+    // Rows are copied table by table, so a key check would see a child before its parent.
+    db.pragma_update(None, "foreign_keys", false)?;
+    let copied = (|| {
+        db.query_row("SELECT sqlcipher_export('rekey')", [], |_| Ok(()))?;
+        db.execute_batch(&format!("PRAGMA rekey.user_version = {version};"))?;
+        Ok::<_, AppError>(())
+    })();
+    let keys = db.pragma_update(None, "foreign_keys", true);
+    let detached = db.execute("DETACH DATABASE rekey", []);
+    copied?;
+    keys?;
+    detached?;
+    fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
+    fs::OpenOptions::new().write(true).open(target)?.sync_all()?;
+    Ok(())
 }
 
 pub fn close(db: Connection) -> Result<()> {

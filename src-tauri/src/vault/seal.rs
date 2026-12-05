@@ -91,16 +91,24 @@ fn wrapping(shared: &[u8; 32], point: &[u8; 32], public: &[u8; 32]) -> Key {
     Key::from_bytes(shared).derive(&salt, "nura/protected-field/v1")
 }
 
+impl Sealer {
+    /// The sealer of a vault identity that isn't the open one yet: a key reset seals every protected value
+    /// again to the new field key before the new keys take over.
+    pub(super) fn of(vault_id: &str, public: [u8; 32], vault: &Key) -> Self {
+        Self {
+            tag: vault.derive(vault_id.as_bytes(), "nura/protected-match/v1"),
+            public,
+            vault_id: vault_id.to_owned(),
+        }
+    }
+}
+
 impl Vault {
     pub fn sealer(&self) -> Result<Sealer> {
         let open = self.open.as_ref().ok_or(AppError::Locked)?;
         let file = self.load_keys()?;
         file.check_tag(&open.key)?;
-        Ok(Sealer {
-            tag: open.key.derive(file.vault_id.as_bytes(), "nura/protected-match/v1"),
-            public: file.field_public,
-            vault_id: file.vault_id,
-        })
+        Ok(Sealer::of(&file.vault_id, file.field_public, &open.key))
     }
 
     /// Releases the field key for one use. Wrong passphrases count toward the delay.

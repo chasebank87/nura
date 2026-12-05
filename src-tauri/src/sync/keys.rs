@@ -90,6 +90,12 @@ impl SyncKeys {
         self.name_of("keyring")
     }
 
+    /// The name of the re-key record that a reset of these keys leaves in the keys zone (`rekey`). Devices
+    /// that still hold these keys find the next generation under it.
+    pub fn rekey_name(&self) -> String {
+        self.name_of("rekey")
+    }
+
     /// The record name of one piece of a stored document file in the blob zone: `HMAC(name key,
     /// "file:<file>:<n>")`, counting from 0. No table is called `file`, so no row can take it.
     pub fn chunk_name(&self, file: &str, n: u32) -> String {
@@ -160,6 +166,7 @@ mod tests {
             keys.zone_name(Zone::Blobs),
             keys.header_name(),
             keys.keyring_name(),
+            keys.rekey_name(),
             keys.record_name("customer", "c-2"),
             name.clone(),
         ];

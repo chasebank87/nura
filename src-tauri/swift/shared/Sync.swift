@@ -36,6 +36,7 @@ private let eventReceived: Int32 = 7
 private let zoneDeleted: Int32 = 0
 private let zonePurged: Int32 = 1
 private let zoneReset: Int32 = 2
+private let zoneBlobDeleted: Int32 = 3
 
 // Notes about one document file piece. These match `note` in src-tauri/src/sync/blobs.rs.
 private let pieceSeen: Int32 = 1
@@ -43,7 +44,6 @@ private let pieceGone: Int32 = 2
 private let pieceSent: Int32 = 3
 private let pieceGot: Int32 = 4
 private let pieceDeleted: Int32 = 5
-private let blobZoneGone: Int32 = 6
 
 public typealias SyncFetched = @convention(c) (UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int) -> Bool
 public typealias SyncSent = @convention(c) (UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int) -> Void
@@ -257,9 +257,10 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
             } catch let error as CKError where error.code == .zoneNotFound {
                 // With no token, the zone was never made: the engine creates it with its first send. With
                 // one, this device read the zone before and it is gone now, whether or not the engine's
-                // fetch reports it. Every row goes again, or the new zone would hold only later changes.
+                // fetch reports it. Another device reset the keys and deleted it, so it isn't made again
+                // here: Rust follows the reset to the new zones or asks the user to pair again. An
+                // encrypted-data reset reaches the engine's fetch first, which drops the token.
                 if token != nil || (refetch != nil && loadToken() != nil) {
-                    dropAllFields()
                     calls.event(eventZoneGone, zoneDeleted)
                 }
                 // A zone that isn't there holds nothing to fetch again.
@@ -364,21 +365,19 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
             checkAccount()
         case .fetchedDatabaseChanges(let changes):
             for deletion in changes.deletions where deletion.zoneID == dataZone || deletion.zoneID == blobZone {
-                let why: Int32
                 switch deletion.reason {
-                case .purged: why = zonePurged
-                case .encryptedDataReset: why = zoneReset
-                default: why = zoneDeleted
+                case .purged:
+                    dropAllFields()
+                    calls.event(eventZoneGone, zonePurged)
+                case .encryptedDataReset:
+                    addZones(syncEngine)
+                    dropAllFields()
+                    calls.event(eventZoneGone, zoneReset)
+                default:
+                    // Another device reset the keys and deleted this generation's zones. They aren't made
+                    // again here: Rust follows the reset to the new zones, or asks the user to pair again.
+                    calls.event(eventZoneGone, deletion.zoneID == dataZone ? zoneDeleted : zoneBlobDeleted)
                 }
-                if why != zonePurged { addZones(syncEngine) }
-                if deletion.zoneID == blobZone && why == zoneDeleted {
-                    // Only the files: every file here goes up again. The records stay where they are.
-                    try? FileManager.default.removeItem(at: blobTokenFile)
-                    _ = calls.piece(blobZoneGone, "")
-                    continue
-                }
-                dropAllFields()
-                calls.event(eventZoneGone, why)
             }
         case .fetchedRecordZoneChanges(let changes):
             var got: Int32 = 0
@@ -403,6 +402,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
             }
             var retry: [CKSyncEngine.PendingRecordZoneChange] = []
             var zoneMissing = false
+            var zoneGone = false
             for failure in sent.failedRecordSaves {
                 let id = failure.record.recordID
                 let name = id.recordName
@@ -419,6 +419,10 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                         dropFields(name)
                         retry.append(.saveRecord(id))
                     }
+                case .zoneNotFound where loadToken() != nil:
+                    // This device read the zone before, so it was deleted: not made again here. A fetch
+                    // tells why (`fetchedDatabaseChanges`, then `pullData`), and Rust decides.
+                    zoneGone = true
                 case .zoneNotFound:
                     zoneMissing = true
                     dropFields(name)
@@ -431,6 +435,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                 }
             }
             if zoneMissing { addZones(syncEngine) }
+            if zoneGone { syncNow() }
             if !retry.isEmpty { syncEngine.state.add(pendingRecordZoneChanges: retry) }
             if !sent.savedRecords.isEmpty { calls.event(eventSent, Int32(sent.savedRecords.count)) }
         default:
@@ -504,10 +509,12 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                 token = nil
                 continue
             } catch let error as CKError where error.code == .zoneNotFound {
-                // With a token, the zone was read before and is gone now: every file here goes up again.
+                // With a token, the zone was read before and is gone now. Nothing goes up until Rust knows
+                // why: a key reset moves this device to new zones, and otherwise Rust drops the token and
+                // every file goes up into a new blob zone.
                 if token != nil {
-                    try? FileManager.default.removeItem(at: blobTokenFile)
-                    _ = calls.piece(blobZoneGone, "")
+                    calls.event(eventZoneGone, zoneBlobDeleted)
+                    return false
                 }
                 return true
             } catch {
@@ -555,6 +562,12 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                     guard calls.piece(pieceSent, name) else { return false }
                 } catch let error as CKError where pieceAlreadyThere(error, record.recordID) {
                     guard calls.piece(pieceSent, name) else { return false }
+                } catch let error as CKError where pieceZoneMissing(error, record.recordID)
+                    && FileManager.default.fileExists(atPath: blobTokenFile.path)
+                {
+                    // Read before and deleted since: not made again here (see `pullBlobs`).
+                    calls.event(eventZoneGone, zoneBlobDeleted)
+                    return false
                 } catch let error as CKError where pieceZoneMissing(error, record.recordID) && !madeZone && attempt == 1 {
                     madeZone = true
                     do {
@@ -971,6 +984,73 @@ public func nsPairSweep(_ zone: UnsafePointer<CChar>, _ seconds: Int64) {
             _ = try? await database.modifyRecords(saving: [], deleting: ids, savePolicy: .allKeys, atomically: false)
         }
     }
+}
+
+/// Saves a record in a zone of the private database over whatever has that name, making the zone if it
+/// isn't there. Rust uses it for the iCloud recovery record, which changes with the passphrase. Returns 0 or
+/// a negated CKError code, or -1000 when CloudKit didn't answer in time.
+@_cdecl("ns_record_set")
+public func nsRecordSet(_ zone: UnsafePointer<CChar>, _ name: UnsafePointer<CChar>, _ data: UnsafePointer<UInt8>?, _ len: Int) -> Int32 {
+    guard nsSyncAvailable(), let id = pairingRecord(String(cString: zone), String(cString: name)), let data, len > 0
+    else { return -1 }
+    let bytes = Data(bytes: data, count: len)
+    let result = waitFor { () async -> Int32 in
+        let database = CKContainer(identifier: containerID).privateCloudDatabase
+        for attempt in 0..<3 {
+            do {
+                // The server's copy keeps its system fields, so the save changes it rather than making another.
+                let record: CKRecord
+                do {
+                    record = try await database.record(for: id)
+                } catch let error as CKError where error.code == .unknownItem {
+                    record = CKRecord(recordType: recordType, recordID: id)
+                }
+                record[bytesKey] = bytes as CKRecordValue
+                let (saved, _) = try await database.modifyRecords(
+                    saving: [record], deleting: [], savePolicy: .changedKeys, atomically: true)
+                if case .failure(let error) = saved[id] { throw error }
+                return 0
+            } catch let error as CKError where error.code == .zoneNotFound && attempt == 0 {
+                do {
+                    _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: id.zoneID)], deleting: [])
+                } catch {
+                    return failure(error)
+                }
+            } catch let error as CKError where error.code == .serverRecordChanged && attempt < 2 {
+                continue
+            } catch {
+                return failure(error)
+            }
+        }
+        return -1
+    }
+    return result ?? -1000
+}
+
+/// Deletes a zone of the private database with everything in it. A zone that is already gone counts as
+/// deleted. A key reset uses it for the zones of the old generation. Returns like `ns_record_set`.
+@_cdecl("ns_zone_delete")
+public func nsZoneDelete(_ zone: UnsafePointer<CChar>) -> Int32 {
+    let zoneName = String(cString: zone)
+    guard nsSyncAvailable(), validName(zoneName) else { return -1 }
+    let result = waitFor { () async -> Int32 in
+        let zoneID = CKRecordZone.ID(zoneName: zoneName)
+        do {
+            let (_, deleted) = try await CKContainer(identifier: containerID).privateCloudDatabase.modifyRecordZones(
+                saving: [], deleting: [zoneID])
+            if case .failure(let error) = deleted[zoneID] { throw error }
+            return 0
+        } catch let error as CKError where error.code == .zoneNotFound {
+            return 0
+        } catch let error as CKError where error.code == .partialFailure {
+            let inner = error.partialErrorsByItemID?[zoneID] as? CKError
+            if inner == nil || inner?.code == .zoneNotFound { return 0 }
+            return failure(inner ?? error)
+        } catch {
+            return failure(error)
+        }
+    }
+    return result ?? -1000
 }
 
 /// How many records the blob zone holds, or -1 when CloudKit didn't answer. Only the two-Mac check

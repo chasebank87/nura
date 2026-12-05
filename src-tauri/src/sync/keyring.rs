@@ -72,8 +72,18 @@ pub struct Keyring {
     pub members: BTreeMap<String, Member>,
     #[serde(default)]
     pub wrap: Option<Wrap>,
+    /// Whether the iCloud recovery record is on (`recovery`), and the clock of the last change to that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Flag>,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A setting every member shares, with the clock of its last change.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Flag {
+    pub on: bool,
+    pub at: String,
 }
 
 /// The device this app runs on, as the keyring lists it.
@@ -104,6 +114,15 @@ impl Keyring {
             };
             if newer {
                 out.wrap = Some(theirs.clone());
+            }
+        }
+        if let Some(theirs) = &other.recovery {
+            let newer = match &out.recovery {
+                Some(ours) => later(&theirs.at, theirs, &ours.at, ours),
+                None => true,
+            };
+            if newer {
+                out.recovery = Some(theirs.clone());
             }
         }
         for (key, value) in &other.extra {
@@ -204,14 +223,30 @@ pub fn note_wrap(db: &Connection, value: serde_json::Value) -> Result<()> {
     save(db, &keyring, true)
 }
 
+/// Notes that the recovery record was turned on or off here, so every member knows.
+pub fn note_recovery(db: &Connection, on: bool) -> Result<()> {
+    let (mut keyring, _) = load(db)?;
+    keyring.recovery = Some(Flag { on, at: now(db)? });
+    save(db, &keyring, true)
+}
+
+/// Whether the recovery record is on, as the keyring says.
+pub fn recovery(db: &Connection) -> Result<bool> {
+    Ok(load(db)?.0.recovery.is_some_and(|f| f.on))
+}
+
 /// Merges a keyring that came from iCloud. Returns the wrap to take into `keys.json` when the merge
 /// brought a newer one. The merged copy goes back to iCloud when it holds more than the one that came.
 pub fn receive(db: &Connection, theirs: &Keyring) -> Result<Option<Wrap>> {
     // This device's next clock comes after the ones it saw, so a removal made here after a device joined
     // wins over that device's entry. A clock more than a day ahead is not taken (spec, "Clock skew").
     let limit = super::hlc::wall_ms().saturating_add(super::apply::PARK_AHEAD_MS);
-    let clocks =
-        theirs.members.values().map(|m| m.at.as_str()).chain(theirs.wrap.iter().map(|w| w.at.as_str()));
+    let clocks = theirs
+        .members
+        .values()
+        .map(|m| m.at.as_str())
+        .chain(theirs.wrap.iter().map(|w| w.at.as_str()))
+        .chain(theirs.recovery.iter().map(|f| f.at.as_str()));
     for at in clocks {
         if super::hlc::Hlc::parse(at).is_some_and(|h| h.ms <= limit) {
             db.query_row("SELECT nura_hlc_observe(?1)", [at], |_| Ok(()))?;

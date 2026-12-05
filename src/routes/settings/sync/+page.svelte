@@ -8,8 +8,9 @@
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
-  import { say, sync, type SyncStatus } from "$lib/settings/api";
+  import { say, sayKeys, sync, type SyncStatus } from "$lib/settings/api";
   import Devices from "$lib/settings/Devices.svelte";
+  import Passphrase from "$lib/settings/Passphrase.svelte";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
 
   const status = new Loaded(sync.status);
@@ -31,14 +32,35 @@
     update_needed: `Another device uses a newer version of Nura. Update Nura on ${here} to keep sending changes.`,
     failed: "The last sync didn't work. Nura tries again on its own.",
     other_vault: `The vault you restored isn't the one ${here} synced before, so sync is off. Turn it on to sync this vault.`,
+    pair_again: `The encryption keys were reset on another device while ${here} was offline, so it can't sync anymore. Pair ${here} again.`,
   };
+
+  // After a key reset elsewhere: this copy goes aside and the app starts over at Setup, to join by pairing.
+  let again = $state("");
+  let againProblem = $state("");
+
+  async function pairAgain(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    againProblem = "";
+    try {
+      await sync.pairAgain(again);
+    } catch (raw) {
+      againProblem = sayKeys(raw);
+    } finally {
+      again = "";
+      busy = false;
+    }
+  }
 
   function look(s: SyncStatus): { chip: string; tone: "good" | "warn" | "bad" | "plain" } {
     const t = s.transport;
+    if (!t.on && t.problem === "pair_again") return { chip: "Needs attention", tone: "bad" };
     if (!t.on) return { chip: "Off", tone: "plain" };
     if (t.problem && t.problem !== "offline" && t.problem !== "busy") return { chip: "Needs attention", tone: "bad" };
     if (t.problem) return { chip: "Waiting", tone: "warn" };
     if (t.restoring) return { chip: "Restoring", tone: "warn" };
+    if (t.rekeying) return { chip: "Moving to new keys", tone: "warn" };
     if (s.pending > 0 || t.waiting > 0) return { chip: "Sending", tone: "warn" };
     return { chip: "Up to date", tone: "good" };
   }
@@ -71,6 +93,7 @@
       {#if t.problem}<p role="status"><b>{problems[t.problem] ?? problems.failed}</b></p>{/if}
       {#if t.on}
         {#if t.restoring}<p role="status">Getting the latest records from iCloud for the restore. Records added on your other devices are kept. Changes made here go out once this is done.</p>{/if}
+        {#if t.rekeying}<p role="status">Uploading everything under the new encryption keys. Your other devices switch to them once this is done.</p>{/if}
         <dl class="facts">
           <dt>Last sync</dt><dd>{t.last_sync ? instant(t.last_sync) : "Not yet"}</dd>
           <dt>Changes waiting to send</dt><dd>{s.pending.toLocaleString()}</dd>
@@ -84,6 +107,12 @@
         {#if t.damaged > 0}<p class="text-sm">{plural(t.damaged, "record")} from iCloud couldn't be opened and {t.damaged === 1 ? "was" : "were"} skipped.</p>{/if}
         {#if t.damaged_files > 0}<p class="text-sm">{plural(t.damaged_files, "document")} from iCloud didn't match what the other device sent, so {t.damaged_files === 1 ? "it wasn't" : "they weren't"} kept. Open {t.damaged_files === 1 ? "it" : "them"} on the device that added {t.damaged_files === 1 ? "it" : "them"}.</p>{/if}
         <p class="text-muted-foreground text-sm">Nura checks for changes when you unlock, when you come back to it and every minute while it is open. Changes made while {here} is locked go out right away and arrive here after the next unlock.</p>
+      {:else if t.problem === "pair_again"}
+        <form class="grid gap-3" onsubmit={pairAgain}>
+          <p>Pairing again keeps this copy of the vault aside for 30 days, under Replaced vaults in Settings &gt; Backup. Then Nura starts over, and you join the vault with a pairing code from one of your other devices. Changes made here that never reached iCloud stay only in the copy set aside.</p>
+          <Passphrase bind:value={again} label="Passphrase for this vault" problem={againProblem} />
+          <div><Button type="submit" disabled={busy || !again}>{busy ? "Setting it aside…" : "Pair this device again"}</Button></div>
+        </form>
       {:else}
         <p>Turn on sync to keep your records the same on every Mac, iPhone and iPad that holds this vault. Each change goes to your iCloud account as encrypted data.</p>
         <p class="text-muted-foreground text-sm">Once sync is on, add another device here with a pairing code. A device can also join by restoring a backup of this vault and turning on sync there.</p>
