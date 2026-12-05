@@ -74,3 +74,16 @@ Left open:
 - The ciborium `Value` tree that holds a decoded record isn't wiped; only the byte buffers are. Record rows elsewhere in the app aren't wiped either.
 - A record whose values fill more than 960 KiB can't sync. Only very long notes could get there. Ticket 05 or 09 should decide what the user sees.
 - Two fixture-checking tests are mentioned in the spec but not here: an older reader seeing `min_reader` from a real zone, and replayed old records. They belong to tickets 05 and 20, which have the fake cloud and the merge.
+
+### 2026-12-04, independent review of tickets 03 and 04
+
+No Critical or High findings in the record format. Checked: the HKDF labels and salt match the spec and use `Key::derive`. The nonce is a fresh random 24 bytes per seal, and a fixed one only exists in tests. The AAD binds vault_id, G, zone, record name and format, with lengths in front. The clear format byte and G are both in the AAD. The record must carry the table and id its HMAC name came from. Padding is zero and checked on open. Every failure on open is `Damaged`.
+
+Added to `malformed_plaintext_is_damage_and_never_a_panic`: an array, a map and a text string that claim 2^64 - 1 entries or bytes. ciborium refuses them without allocating, so these are regression cases, not a fix.
+
+The High finding fixed in this review is in remote apply (ticket 03's code). See ticket 03's comments.
+
+Not fixed (Low):
+
+- `Record::read` puts every clock in `sync_row` into the record, including a stale `_purged` clock on a live row that was deleted and created again. See ticket 03's comments for the merge rule tickets 05 and 06 need.
+- The decoded ciborium `Value` tree is not wiped (already listed above).

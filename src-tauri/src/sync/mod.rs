@@ -92,7 +92,39 @@ fn register(db: &Connection, clock: &Arc<Mutex<Clock>>) -> Result<()> {
         let fields: Vec<String> = names.iter().map(|n| format!("\"{n}\":\"{at}\"")).collect();
         Ok(Some(format!("{{{}}}", fields.join(","))))
     })?;
+    let seen = Arc::clone(clock);
+    db.create_scalar_function("nura_hlc_observe", 1, flags, move |ctx| {
+        let remote = ctx.get::<String>(0).ok().and_then(|t| Hlc::parse(&t));
+        let remote = remote.ok_or_else(|| rusqlite::Error::UserFunctionError("not a clock".into()))?;
+        Ok(take(&seen).observe(remote, hlc::wall_ms()).encode())
+    })?;
+    db.create_scalar_function("nura_clocks_max", 2, flags | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        let (mut ours, theirs) = (clock_map(ctx.get_raw(0))?, clock_map(ctx.get_raw(1))?);
+        for (name, at) in theirs {
+            let newer = match ours.get(&name) {
+                Some(mine) => at.as_str() > mine.as_str(),
+                None => true,
+            };
+            if newer {
+                ours.insert(name, at);
+            }
+        }
+        Ok(serde_json::Value::Object(ours).to_string())
+    })?;
     Ok(())
+}
+
+/// A `sync_row.clocks` object. Every value has to be a clock, so that comparing the text compares clocks.
+fn clock_map(value: ValueRef) -> rusqlite::Result<serde_json::Map<String, serde_json::Value>> {
+    let refused = || rusqlite::Error::UserFunctionError("not a clock map".into());
+    let ValueRef::Text(text) = value else { return Err(refused()) };
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(text).map_err(|_| refused())?;
+    if map.values().all(|v| v.as_str().is_some_and(|s| Hlc::parse(s).is_some())) {
+        Ok(map)
+    } else {
+        Err(refused())
+    }
 }
 
 fn take(clock: &Mutex<Clock>) -> std::sync::MutexGuard<'_, Clock> {
@@ -141,13 +173,25 @@ pub struct Remote<'a> {
     pub clocks: &'a str,
 }
 
-/// Runs `write` in remote-apply mode. The triggers give the row `remote` names its remote clocks instead
-/// of new ones and leave it clean. Other rows that `write` touches, such as cascades, are stamped as usual.
+/// Runs `write` in remote-apply mode. The row `remote` names keeps, for each clock, the newer of its own
+/// and the remote one, and is left clean, even when `write` changes no value. Other rows that `write`
+/// touches, such as cascades, are stamped as usual, after every remote clock: the local clock observes
+/// them first. The caller parks clocks too far ahead (spec, "Clock skew") before calling this.
 pub fn apply_remote<T>(tx: &Connection, remote: &Remote, write: impl FnOnce() -> Result<T>) -> Result<T> {
-    let valid = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(remote.clocks)
-        .is_ok_and(|m| m.values().all(|v| v.as_str().is_some_and(|s| Hlc::parse(s).is_some())));
-    if !valid || classes::table(remote.table).is_none() {
+    let clocks: Vec<String> =
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(remote.clocks)
+            .ok()
+            .and_then(|m| {
+                m.into_iter()
+                    .map(|(_, v)| v.as_str().filter(|s| Hlc::parse(s).is_some()).map(str::to_owned))
+                    .collect()
+            })
+            .ok_or(AppError::Storage)?;
+    if !classes::table(remote.table).is_some_and(|t| t.syncs_key(remote.row_id)) {
         return Err(AppError::Storage);
+    }
+    for at in clocks {
+        tx.query_row("SELECT nura_hlc_observe(?1)", [at], |_| Ok(()))?;
     }
     tx.execute(
         "UPDATE temp.sync_ctx SET remote = 1, tbl = ?1, row_id = ?2, clocks = ?3",
@@ -158,6 +202,13 @@ pub fn apply_remote<T>(tx: &Connection, remote: &Remote, write: impl FnOnce() ->
         tx.execute("UPDATE temp.sync_ctx SET remote = 0, tbl = NULL, row_id = NULL, clocks = NULL", []);
     let out = out?;
     cleared?;
+    // A write that left every value as it was fired no trigger, and the clocks still have to be kept.
+    tx.execute(
+        "INSERT INTO sync_row (tbl, row_id, dirty, clocks) VALUES (?1, ?2, 0, ?3)
+        ON CONFLICT (tbl, row_id) DO UPDATE SET clocks = nura_clocks_max(sync_row.clocks, excluded.clocks)",
+        [remote.table, remote.row_id, remote.clocks],
+    )?;
+    tx.execute("UPDATE sync_meta SET hlc_last = nura_hlc_last() WHERE hlc_last < nura_hlc_last()", [])?;
     Ok(out)
 }
 

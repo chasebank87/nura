@@ -74,7 +74,8 @@ fn updated(table: &Table) -> String {
     flags(table, changed)
 }
 
-/// Writes the stamp. In remote mode the row being applied takes the remote clocks and stays clean.
+/// Writes the stamp. In remote mode the row being applied keeps the newer of each local and remote clock
+/// (only it has `dirty = 0` in `excluded`), and stays clean.
 fn stamp(table: &Table, row: &str, clocks: &str) -> String {
     let name = table.name;
     let key = key(table, row);
@@ -85,7 +86,8 @@ fn stamp(table: &Table, row: &str, clocks: &str) -> String {
             CASE WHEN {remote} THEN c.clocks ELSE coalesce({clocks}, '{{}}') END, c.batch, c.label
         FROM temp.sync_ctx c WHERE true
         ON CONFLICT (tbl, row_id) DO UPDATE SET dirty = max(sync_row.dirty, excluded.dirty),
-            clocks = json_patch(sync_row.clocks, excluded.clocks),
+            clocks = CASE WHEN excluded.dirty = 0 THEN nura_clocks_max(sync_row.clocks, excluded.clocks)
+                ELSE json_patch(sync_row.clocks, excluded.clocks) END,
             last_batch = excluded.last_batch, last_label = excluded.last_label;
         UPDATE sync_meta SET hlc_last = nura_hlc_last() WHERE hlc_last < nura_hlc_last();"
     )

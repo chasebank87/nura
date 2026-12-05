@@ -71,3 +71,29 @@ Left open:
 - A restored backup or a cloned vault carries the same `sync_meta.device_id`. The Keychain nonce check (spec, "Device identity") has to give it a new id.
 - `Clock::observe` exists for receiving remote stamps, but `apply_remote` doesn't call it yet. Ticket 05 should, so later local stamps come after remote ones.
 - On a vault that has the importer columns from early test builds (`customer.imported`, `source_id`), those columns aren't classed and don't sync. The triggers name only the registry's columns, so this does no harm.
+
+### 2026-12-04, independent review of tickets 03 and 04
+
+Fixed (High): remote apply could lose clocks and depended on order.
+
+- `apply_remote` recorded the remote clocks only when its write changed a value. A remote record whose value this device already had left the older local clock in place, so the devices disagreed about the clock of an equal value, and a later edit with a clock between the two would win on one device and lose on the other.
+- In remote mode the trigger used `json_patch`, so an older remote clock replaced a newer local one. Applying the same records in another order gave other clocks.
+- `apply_remote` never moved the local clock past the remote clocks, so the next local edit could be stamped below a clock already stored for that column and lose everywhere else.
+- Fix: a new `nura_clocks_max(a, b)` keeps the newer clock per name. The trigger uses it for the remote row (the only row with `excluded.dirty = 0`), and `apply_remote` upserts the remote clocks with it after the write, so a write that fired no trigger still keeps them. `apply_remote` first passes every remote clock to a new `nura_hlc_observe()` (`Clock::observe`) and saves `hlc_last` after. It also refuses a row whose key doesn't sync, such as `setting/idle_minutes`. The caller still has to park clocks more than 24 hours ahead before calling it.
+- Test: `sync::tests::remote_apply_keeps_the_newest_clocks_whatever_the_order_and_even_when_nothing_changes`, which failed before the fix. `remote_apply_records_the_remote_clocks_and_stays_clean` had asserted the old behaviour (a remote clock from 1970 replacing the local one). It now uses a remote clock that is ahead.
+
+Not fixed (Medium):
+
+- Rows with a natural key (`setting`, `draft`, `protected`) are often deleted and created again: clearing an SSN and then setting it, protected-value undo (delete then insert), saving a saved view as empty. The `_purged` clock stays in `sync_row`, and `Record::read` sends the live row with it. Tickets 05 and 06 must treat existence of these rows as last-writer-wins against the insert clocks, not as the permanent tombstone in the spec.
+- In remote mode `last_batch` and `last_label` take the local `sync_ctx` batch (often NULL), not the remote record's batch. Ticket 05 should set them from the record, or Trash on this device can't restore by the sender's `deleted_batch` label.
+- Restoring a backup or a snapshot puts back the old `sync_meta.hlc_last` and `sync_row`. Already listed above for the restore step. The wall clock normally keeps stamps increasing, but a device whose clock is also behind could issue stamps below ones it already sent.
+
+Not fixed (Low):
+
+- `coverage.rs`: a command that runs while the vault is locked is checked against an empty mark, so any clock passes for it.
+- `capture_keeps_writes_fast` only bounds sync-on against sync-off at 3x. The 10 percent sync-off criterion rests on the manual before and after numbers in the comment above. The sync-off write path is unchanged by this fix (no triggers exist with sync off).
+- `Clock::advance` at the 48-bit millisecond limit with a full counter returns the same millisecond with counter 0, which goes back. Unreachable before the year 10889.
+
+Checked and found sound: capture inside the writing transaction, batch context rollback, undo and the main-schema protected undo trigger, FK `CASCADE` and `SET NULL`, upserts, no `INSERT OR REPLACE` on synced tables, no key-column updates outside a test, single connection per vault, the additive and idempotent migration, and the crash test.
+
+Results after the fix: `cargo test` 550 passed, 0 failed, 5 ignored. `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` are clean. `bun run check` 0 errors, `bun test scripts` 89 pass.

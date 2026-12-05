@@ -227,7 +227,7 @@ fn remote_apply_records_the_remote_clocks_and_stays_clean() {
     let mut db = on();
     let id = customer(&mut db);
     db.execute("UPDATE sync_row SET dirty = 0", []).unwrap();
-    let remote = Hlc { ms: 1, counter: 0, device: 7 }.encode();
+    let remote = Hlc { ms: hlc::wall_ms() + 1_000, counter: 0, device: 7 }.encode();
     let clocks_json = format!("{{\"phone\":\"{remote}\"}}");
     let tx = db.transaction().unwrap();
     let applied = apply_remote(&tx, &Remote { table: "customer", row_id: &id, clocks: &clocks_json }, || {
@@ -249,6 +249,54 @@ fn remote_apply_records_the_remote_clocks_and_stays_clean() {
     assert!(apply_remote(&tx, &bad, || Ok(())).is_err());
     let unknown = Remote { table: "change", row_id: "1", clocks: "{}" };
     assert!(apply_remote(&tx, &unknown, || Ok(())).is_err());
+}
+
+/// Review finding: remote apply recorded clocks only when the write changed a value, overwrote newer local
+/// clocks with older remote ones, and never moved the local clock past the remote one.
+#[test]
+fn remote_apply_keeps_the_newest_clocks_whatever_the_order_and_even_when_nothing_changes() {
+    let mut db = on();
+    let id = customer(&mut db);
+    let apply = |db: &mut Connection, clocks: &str, sql: &str| {
+        let tx = db.transaction().unwrap();
+        apply_remote(&tx, &Remote { table: "customer", row_id: &id, clocks }, || {
+            tx.execute(sql, [&id])?;
+            Ok(())
+        })
+        .unwrap();
+        tx.commit().unwrap();
+    };
+    let local_name = clock(&db, "customer", &id, "name");
+    let wall = hlc::wall_ms();
+    let older = Hlc { ms: 1, counter: 0, device: 7 }.encode();
+    let ahead = Hlc { ms: wall + 600_000, counter: 2, device: 7 }.encode();
+    // The value it brings is the one this device already has, so no trigger fires.
+    apply(
+        &mut db,
+        &format!("{{\"name\":\"{older}\",\"email\":\"{ahead}\"}}"),
+        "UPDATE customer SET name = name WHERE id = ?1",
+    );
+    assert_eq!(clock(&db, "customer", &id, "email"), ahead, "a remote clock for an unchanged value is kept");
+    assert_eq!(
+        clock(&db, "customer", &id, "name"),
+        local_name,
+        "an older remote clock never replaces a newer one"
+    );
+    // The same row applied in the other order ends the same.
+    apply(
+        &mut db,
+        &format!("{{\"email\":\"{older}\"}}"),
+        "UPDATE customer SET email = 'a@example.com' WHERE id = ?1",
+    );
+    assert_eq!(clock(&db, "customer", &id, "email"), ahead);
+    // The next local stamp comes after every clock seen, and the saved clock moved with it.
+    assert!(last_clock(&db).unwrap() > ahead);
+    db.execute("UPDATE customer SET email = 'b@example.com' WHERE id = ?1", [&id]).unwrap();
+    assert!(clock(&db, "customer", &id, "email") > ahead);
+    // A row that doesn't sync is refused.
+    let tx = db.transaction().unwrap();
+    let device_only = Remote { table: "setting", row_id: "idle_minutes", clocks: "{}" };
+    assert!(apply_remote(&tx, &device_only, || Ok(())).is_err());
 }
 
 #[test]
