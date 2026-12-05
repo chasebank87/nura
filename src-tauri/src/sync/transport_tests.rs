@@ -97,13 +97,19 @@ impl Engine {
             return 0;
         }
         let (changes, token) = self.cloud.changes_since(&self.zone, self.token);
+        let mut got = 0;
         for (name, stored) in &changes {
-            self.tags.insert(name.clone(), stored.tag);
+            // This device's own save, coming back: Swift skips a record whose tag it saved.
+            if self.tags.get(name) == Some(&stored.tag) {
+                continue;
+            }
             assert!(link.on_fetched(name, &stored.bytes));
+            self.tags.insert(name.clone(), stored.tag);
+            got += 1;
         }
         self.token = token;
         link.on_event(event::FETCHED, 0);
-        changes.len()
+        got
     }
 }
 
@@ -436,6 +442,86 @@ fn ckerror_codes_become_plain_problem_kinds() {
     // The status survives a restart.
     let again = Link::new(Folder::new(a.link.folder.root().to_owned()));
     assert!(again.transport(true).last_sync.is_some());
+}
+
+#[test]
+fn a_fetched_copy_stops_a_queued_older_copy_from_going_over_it() {
+    let (cloud, mut a, mut b) = two();
+    let ann = customer(&mut a.db, "Ann");
+    settle(&mut a, &mut b);
+    let name = a.keys.record_name("customer", &ann);
+    // A seals a phone edit, then locks before CloudKit sends it.
+    edit(&mut a.db, "customer", &ann, row! { "phone" => "555 0107" });
+    a.step();
+    a.engine.online = false;
+    assert_eq!(a.engine.send(&a.link), 0);
+    // B changes the email and sends it first.
+    edit(&mut b.db, "customer", &ann, row! { "email" => "ann@example.com" });
+    b.round();
+    // Still locked, A fetches B's copy, which brings the server's newest tag, then reconnects.
+    a.engine.online = true;
+    a.engine.pull(&a.link);
+    a.engine.send(&a.link);
+    // The cloud must still hold B's email: A's queued copy never saw it.
+    let stored = cloud.get(&a.engine.zone, &name).unwrap();
+    let in_cloud = record::open(&a.keys, &a.engine.zone, &name, &stored.bytes).unwrap();
+    // A field prints only its kind and length: "ann@example.com" is 15 bytes.
+    let email = in_cloud.values.get("email").map(|v| format!("{v:?}"));
+    assert_eq!(email.as_deref(), Some("Text(15 bytes)"), "B's email was overwritten");
+    // At unlock A merges and sends both.
+    a.link.step(&mut a.db, &a.keys, true).unwrap();
+    a.engine.queue(&a.link);
+    a.engine.send(&a.link);
+    b.round();
+    for mac in [&a, &b] {
+        assert_eq!(value(&mac.db, "customer", &ann, "phone"), "555 0107");
+        assert_eq!(value(&mac.db, "customer", &ann, "email"), "ann@example.com");
+    }
+    settle(&mut a, &mut b);
+}
+
+#[test]
+fn updating_this_build_lifts_the_newer_reader_block() {
+    let (cloud, mut a, mut b) = two();
+    customer(&mut a.db, "Ann");
+    settle(&mut a, &mut b);
+    let newer = ZoneHeader { min_reader: record::SYNC_FORMAT + 1, ..ZoneHeader::current() };
+    let sealed = record::seal_header(&a.keys, &newer).unwrap();
+    let tag = cloud.get(&sealed.zone, &sealed.name).map(|s| s.tag);
+    assert!(matches!(cloud.save(&sealed.zone, &sealed.name, sealed.bytes, tag), Saved::Done(_)));
+    a.engine.pull(&a.link);
+    a.step();
+    assert_eq!(a.link.transport(true).problem.as_deref(), Some("update_needed"));
+    // The header is fetched once. A build that reads the newer format must not stay blocked by what
+    // an older build remembered. Here the zone's header is lowered again, as for a build that reads it.
+    let status = a.link.folder.status_path();
+    let text = std::fs::read_to_string(&status).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(saved["min_reader"], serde_json::json!(record::SYNC_FORMAT + 1), "{text}");
+    saved["min_reader"] = serde_json::json!(record::SYNC_FORMAT);
+    std::fs::write(&status, saved.to_string()).unwrap();
+    a.link = Link::new(Folder::new(a.link.folder.root().to_owned()));
+    let ann = value_id(&a.db);
+    edit(&mut a.db, "customer", &ann, row! { "phone" => "555 0108" });
+    assert_eq!(a.step().queued, 1);
+    assert_eq!(a.link.transport(true).problem, None);
+}
+
+#[test]
+fn sending_every_row_again_puts_the_zone_header_back() {
+    let (cloud, mut a, mut b) = two();
+    customer(&mut a.db, "Ann");
+    settle(&mut a, &mut b);
+    let header = a.keys.header_name();
+    // The zone was deleted and made again: it holds nothing.
+    let fresh = FakeCloud::new();
+    a.engine = Engine::new(&fresh, &a.keys);
+    a.link.on_event(event::ZONE_GONE, event::ZONE_DELETED);
+    a.step();
+    assert!(Folder::names(&a.link.folder.outbox()).contains(&header), "the header goes up with the rows");
+    a.engine.send(&a.link);
+    assert!(fresh.get(&a.engine.zone, &header).is_some());
+    let _ = cloud;
 }
 
 /// Drives a real vault folder for the two-Mac check with the development build (ticket 09 comments).

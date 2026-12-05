@@ -167,6 +167,24 @@ pub fn on_conflict(folder: &Folder, name: &str) -> Result<()> {
     folder::write(&folder.conflicts().join(name), b"", true)
 }
 
+/// A copy of `name` was fetched. A copy still in the outbox was sealed before this device merged it, so it
+/// is dropped as after a conflict, and the worker seals the row again after the merge. Called by Swift
+/// while the vault may be locked: it only touches the folder.
+pub fn on_fetched(folder: &Folder, name: &str) -> Result<()> {
+    if !valid_name(name) {
+        return Err(AppError::Storage);
+    }
+    let queued = folder.outbox().join(name);
+    {
+        let _files = files();
+        if !queued.exists() {
+            return Ok(());
+        }
+        folder::remove(&queued)?;
+    }
+    folder::write(&folder.conflicts().join(name), b"", true)
+}
+
 /// Clears the dirty flag of each row CloudKit saved, when the saved bytes are the ones last sealed for it.
 /// Returns how many rows that cleared.
 pub fn settle(folder: &Folder, db: &Connection) -> Result<usize> {

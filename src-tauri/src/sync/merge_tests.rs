@@ -75,7 +75,11 @@ pub(super) fn synced(db: &Connection) -> BTreeMap<String, (BTreeMap<String, Sql>
             }
             let values =
                 columns.iter().enumerate().map(|(n, c)| ((*c).to_owned(), row.get(n + 2).unwrap())).collect();
-            out.insert(format!("{}/{id}", table.name), (values, row.get(1).unwrap()));
+            // Clocks compare as a map: a row whose clocks no merge rewrote keeps the triggers' key order.
+            let clocks: String = row.get(1).unwrap();
+            let clocks = serde_json::from_str::<BTreeMap<String, String>>(&clocks)
+                .map_or(clocks, |m| serde_json::to_string(&m).unwrap());
+            out.insert(format!("{}/{id}", table.name), (values, clocks));
         }
     }
     out

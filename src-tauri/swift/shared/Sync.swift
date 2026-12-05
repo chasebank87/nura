@@ -217,7 +217,13 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                 token = nil
                 continue
             } catch let error as CKError where error.code == .zoneNotFound {
-                // The engine creates the zone with its first send.
+                // With no token, the zone was never made: the engine creates it with its first send. With
+                // one, this device read the zone before and it is gone now, whether or not the engine's
+                // fetch reports it. Every row goes again, or the new zone would hold only later changes.
+                if token != nil {
+                    dropAllFields()
+                    calls.event(eventZoneGone, zoneDeleted)
+                }
                 return
             } catch {
                 calls.event(eventError, code(error))

@@ -63,8 +63,9 @@ struct Saved {
     problem: Option<String>,
     /// The iCloud account, when it can't sync: `no_account`, `restricted`, `account_unavailable`.
     account: Option<String>,
-    /// Another device uses a sync format this build can't write.
-    blocked: bool,
+    /// The `min_reader` of the zone header this device last fetched. The header comes once, so this
+    /// is kept, and each build compares it with the format it reads: an update lifts the block.
+    min_reader: Option<u8>,
     /// Fetched records this vault could not open.
     damaged: u64,
     /// Rows too large to send.
@@ -180,6 +181,14 @@ impl Link {
         self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Whether another device uses a sync format this build can't write.
+    fn blocked(&self) -> bool {
+        let min_reader = self.saved().min_reader;
+        min_reader.is_some_and(|min_reader| {
+            record::may_send(Some(&ZoneHeader { min_reader, ..ZoneHeader::current() })).is_err()
+        })
+    }
+
     /// Wakes the worker now.
     pub fn wake(&self) {
         let (rung, bell) = &self.bell;
@@ -197,8 +206,11 @@ impl Link {
     }
 
     /// A fetched record, from Swift. Writes the inbox only.
+    /// A copy of the same record still waiting in the outbox was sealed without this one, so it goes:
+    /// sent on the newer tag that Swift saves next, it would write over this copy. The worker seals the row
+    /// again after it merges.
     pub fn on_fetched(&self, name: &str, bytes: &[u8]) -> bool {
-        inbox::on_fetched(&self.folder, name, bytes).is_ok()
+        inbox::on_fetched(&self.folder, name, bytes).is_ok() && outbox::on_fetched(&self.folder, name).is_ok()
     }
 
     /// A saved record, from Swift. Touches the folder only.
@@ -257,7 +269,7 @@ impl Link {
     /// What Settings shows.
     pub fn transport(&self, available: bool) -> Transport {
         let saved = self.saved();
-        let problem = if saved.blocked {
+        let problem = if self.blocked() {
             Some("update_needed".to_owned())
         } else {
             saved.account.clone().or(saved.problem.clone())
@@ -289,7 +301,7 @@ impl Link {
         outbox::put(&self.folder, &header.name, &header.bytes)?;
         self.update(|s| {
             s.problem = None;
-            s.blocked = false;
+            s.min_reader = None;
         });
         self.on.store(true, Ordering::SeqCst);
         Ok(config)
@@ -304,6 +316,10 @@ impl Link {
         }
         if self.resend.swap(false, Ordering::SeqCst) {
             outbox::resend_all(&self.folder, db)?;
+            // A new or emptied zone needs the header too. Over a header already there, the save conflicts
+            // and this copy is dropped.
+            let header = record::seal_header(keys, &ZoneHeader::current())?;
+            outbox::put(&self.folder, &header.name, &header.bytes)?;
         }
         if first {
             outbox::check(&self.folder, db)?;
@@ -313,13 +329,12 @@ impl Link {
         out.applied = drained.applied;
         out.more = drained.more;
         if let Some(header) = &drained.header {
-            let blocked = record::may_send(Some(header)).is_err();
-            self.update(|s| s.blocked = blocked);
+            self.update(|s| s.min_reader = Some(header.min_reader));
         }
         if drained.damaged > 0 {
             self.update(|s| s.damaged += drained.damaged as u64);
         }
-        if self.saved().blocked {
+        if self.blocked() {
             outbox::hold(&self.folder, db)?;
             return Ok(out);
         }
@@ -331,7 +346,7 @@ impl Link {
 
     /// Seals what is dirty into the outbox, so it can go while the vault is locked.
     pub fn flush(&self, db: &Connection, keys: &SyncKeys) -> Result<usize> {
-        if !self.on() || !super::enabled(db)? || self.saved().blocked {
+        if !self.on() || !super::enabled(db)? || self.blocked() {
             return Ok(0);
         }
         Ok(outbox::flush(&self.folder, db, keys)?.queued)
