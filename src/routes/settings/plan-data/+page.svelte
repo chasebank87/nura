@@ -4,6 +4,7 @@
   import { asError, changed, explain } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
+  import { here, ios } from "$lib/app/device";
   import { bytes, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
@@ -179,7 +180,7 @@
 
   async function checkCms() {
     resetCms();
-    if (!landscape) return void (cmsProblem = "Choose a Landscape zip or folder.");
+    if (!landscape) return void (cmsProblem = ios ? "Choose a Landscape zip." : "Choose a Landscape zip or folder.");
     cmsBusy = true;
     try {
       cmsPreview = await cmsFiles.preview(cmsYear, landscape.token, pbp?.token ?? null);
@@ -250,7 +251,7 @@
 <Section from={sets}>
   {#snippet children(rows)}
     <section class="card">
-      <h2>On this Mac</h2>
+      <h2>On {here}</h2>
       {#if rows.length === 0}<Empty mood="happy" title="No plan data yet" detail="Import CMS data so Nura can match plans to customers' counties." />{/if}
       <ul class="mt-2 grid gap-3">
         {#each rows as s (s.plan_year)}
@@ -265,7 +266,7 @@
     </section>
   {/snippet}
 </Section>
-<section class="card grid gap-4" aria-labelledby="{uid}-download">
+<section class="card grid grid-cols-1 gap-4" aria-labelledby="{uid}-download">
   <div class="flex items-start gap-3">
     <div class="flex-1">
       <h2 id="{uid}-download">Download from cms.gov</h2>
@@ -309,10 +310,10 @@
     <p>The requests hold no customer data: no names, ZIP codes, counties or plan choices. Nura checks once a week when it opens, and when you select Check now. You can turn it off at any time, and your plan data stays.</p>
   </div>
 </Ask>
-<section class="card grid gap-4">
+<section class="card grid grid-cols-1 gap-4">
   <div>
     <h2>Import CMS files</h2>
-    <p>Use the Landscape zip and the PBP benefits zip that CMS publishes for a plan year. You can pick each zip as downloaded or a folder with its files unzipped. The PBP file is optional. Without it, benefit figures like copays and extras are unknown.</p>
+    <p>Use the Landscape zip and the PBP benefits zip that CMS publishes for a plan year. {ios ? "Pick each zip as downloaded." : "You can pick each zip as downloaded or a folder with its files unzipped."} The PBP file is optional. Without it, benefit figures like copays and extras are unknown.</p>
   </div>
   <div class="grid gap-1.5 sm:max-w-56"><Label for="{uid}-cms-year">Plan year</Label>
     <select id="{uid}-cms-year" class="select" bind:value={cmsYear} onchange={resetCms}>{#each [-1, 0, 1] as n (n)}<option value={thisYear + n}>{thisYear + n}</option>{/each}</select></div>
@@ -323,7 +324,8 @@
         <span class="text-muted-foreground text-sm break-words" aria-live="polite">{chosen ? `${chosen.folder ? "Folder" : "File"}: ${chosen.name}` : "Nothing chosen"}</span>
         <div class="flex flex-wrap gap-2">
           <Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, false)}>Choose zip</Button>
-          <Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, true)}>Choose folder</Button>
+          <!-- iPhone and iPad have no folder picker, so they take a zip only. -->
+          {#if !ios}<Button variant="secondary" size="sm" disabled={cmsBusy} onclick={() => choose(which, true)}>Choose folder</Button>{/if}
           {#if which === "pbp" && chosen}<Button variant="ghost" size="sm" disabled={cmsBusy} onclick={() => { pbp = null; resetCms(); }}>Remove</Button>{/if}
         </div>
       </div>
@@ -373,7 +375,7 @@
     detail={p.replaces ? `The current data has ${plural(p.replaces, "plan")}. It will be replaced as a whole. This can't be undone, but you can import the old files again.` : "Nothing in your catalog changes."}
     action={p.replaces ? "Replace data" : "Import data"} onconfirm={runCms} />
 {/if}
-<form class="card grid gap-4" onsubmit={check}>
+<form class="card grid grid-cols-1 gap-4" onsubmit={check}>
   <div>
     <h2>Import CSV files in Nura's layout</h2>
     <p>Use spreadsheets saved as CSV with the columns listed below. These hold only plan names, carriers and premiums. For files from CMS, use Import CMS files above.</p>

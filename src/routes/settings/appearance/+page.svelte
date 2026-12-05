@@ -1,6 +1,7 @@
 <script lang="ts">
   import { toast } from "svelte-sonner";
   import Hero from "$lib/app/Hero.svelte";
+  import { device } from "$lib/app/device";
   import { Loaded } from "$lib/app/load.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
@@ -11,7 +12,7 @@
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
 
   const loaded = new Loaded(prefs.load);
-  const looks = [["system", "Match Mac"], ["dusk", "Dusk"], ["daylight", "Daylight"]] as const;
+  const looks = [["system", `Match ${device}`], ["dusk", "Dusk"], ["daylight", "Daylight"]] as const;
   const view = [["cards", "Cards by default", "Lists you haven't set yet open as cards. Turn off for tables."]] as const;
   const nura = [
     ["show_nura", "Show Nura", "Every status still appears as text. She stays on the lock page."],

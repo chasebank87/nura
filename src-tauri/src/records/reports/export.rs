@@ -1,12 +1,14 @@
 //! CSV files of lists, and the one way an unencrypted report reaches the disk.
 
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::{
     collections::{HashMap, HashSet},
     ffi::CStr,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::atomic::Ordering,
 };
 
@@ -16,7 +18,7 @@ use zeroize::Zeroizing;
 
 use super::{
     super::{
-        consent::{cell, ns_choose_save},
+        consent::cell,
         counties, money,
         protected::{self, Field},
         rows, today,
@@ -355,9 +357,12 @@ fn csv(db: &Connection, wanted: &Wanted, release: Option<(&Sealer, &Key)>) -> Re
 }
 
 /// Asks where to save. None when the user cancels.
+#[cfg(target_os = "macos")]
 fn choose(name: &CStr) -> Result<Option<PathBuf>> {
     let mut path = vec![0u8; 4096];
-    let len = unsafe { ns_choose_save(name.as_ptr(), path.as_mut_ptr(), path.len() as isize) };
+    let len = unsafe {
+        super::super::consent::ns_choose_save(name.as_ptr(), path.as_mut_ptr(), path.len() as isize)
+    };
     if len <= 0 {
         return Ok(None);
     }
@@ -405,6 +410,7 @@ fn write_copy(
 }
 
 /// Asks where to save, then makes the content and writes it. Returns false when the user cancels.
+#[cfg(target_os = "macos")]
 pub fn save_as(
     shared: &Shared,
     epoch: u64,
@@ -415,6 +421,26 @@ pub fn save_as(
     let Some(path) = choose(name)? else { return Ok(false) };
     write_if_open(shared, epoch, &path, make)?;
     Ok(true)
+}
+
+/// iOS has no save panel. Makes the content in a private temporary folder, offers it in the share
+/// sheet (which has Save to Files), then removes it. Returns false when the user cancels.
+#[cfg(target_os = "ios")]
+pub fn save_as(
+    shared: &Shared,
+    epoch: u64,
+    name: &CStr,
+    make: impl FnOnce() -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<bool> {
+    use super::super::handoff;
+    shared.vault().require_open()?;
+    let name = name.to_str().map_err(|_| AppError::Storage)?;
+    let folder = handoff::share_folder()?;
+    let path = folder.join(name);
+    // The vault is not held while the sheet is open, so a lock can close it.
+    let shared_it = write_if_open(shared, epoch, &path, make).and_then(|()| handoff::share(&[path]));
+    let _ = fs::remove_dir_all(&folder);
+    shared_it
 }
 
 fn write_if_open(

@@ -17,9 +17,12 @@
   import SavedViews from "./SavedViews.svelte";
 
   // Search, filters, sorting, selection and totals always cover every row, not just the visible ones.
-  let { name, rows, columns, filters = [], groups, find, href, card, cell, selection, totals, empty, selected = $bindable([]), sort = columns[0].key, exports = name, extra, onextra }: {
+  let { name, rows, columns, filters = [], groups, find, href, card: own, phoneCard, cell, selection, totals, empty, selected = $bindable([]), sort = columns[0].key, exports = name, extra, onextra }: {
     name: string; rows: T[]; columns: Column<T>[]; filters?: Filter<T>[]; groups?: Filter<T>[]; find: (row: T) => string; href?: (row: T) => string;
-    card?: Snippet<[T]>; cell?: Snippet<[T, string]>; selection?: Snippet<[T[]]>; totals?: Snippet<[T[]]>; empty: Snippet;
+    card?: Snippet<[T]>;
+    /** A card for a list that is a table everywhere but a phone. */
+    phoneCard?: Snippet<[T]>;
+    cell?: Snippet<[T, string]>; selection?: Snippet<[T[]]>; totals?: Snippet<[T[]]>; empty: Snippet;
     selected?: string[]; sort?: string; exports?: string;
     /** Filters that the page adds above this list, so a saved view can hold them. */
     extra?: Record<string, string>; onextra?: (extra: Record<string, string>) => void;
@@ -33,9 +36,10 @@
   let text = $state(before?.text ?? "");
   let filter = $state(before?.filter ?? "");
   // svelte-ignore state_referenced_locally
-  let view = $state<"cards" | "table">(card ? (before?.view ?? "cards") : "table");
+  let view = $state<"cards" | "table">(own ? (before?.view ?? "cards") : "table");
   // A phone has no room for a wide table, so lists with cards always show cards there.
   const phone = new MediaQuery("max-width: 700px");
+  const card = $derived(own ?? (phone.current ? phoneCard : undefined));
   const shown_view = $derived(card && phone.current ? "cards" : view);
   // svelte-ignore state_referenced_locally
   let order = $state(before?.order ?? { key: sort, down: false });
@@ -74,15 +78,15 @@
     text = saved.text ?? "";
     filter = saved.filter ?? "";
     if (saved.order && columns.some((c) => c.key === saved.order?.key)) order = { ...saved.order };
-    if (card && saved.view) choose(saved.view);
+    if (own && saved.view) choose(saved.view);
     if (saved.extra) onextra?.(saved.extra);
   }
 
   onMount(async () => {
     const saved = await call<string | null>("draft_load", { key: `view:${name}` }).catch(() => null);
     if (before) return;
-    if (card && (saved === "cards" || saved === "table")) view = saved;
-    else if (card && !prefs.cards) view = "table";
+    if (own && (saved === "cards" || saved === "table")) view = saved;
+    else if (own && !prefs.cards) view = "table";
   });
 
   function choose(next: typeof view) {
@@ -134,12 +138,12 @@
   <section class="card">{@render empty()}</section>
 {:else}
   <div class="grid gap-2.5">
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="tools flex flex-wrap items-center gap-2">
       <Input class="min-w-52 max-w-80 flex-1" type="search" placeholder="Search this list" aria-label="Search this list" bind:value={text} />
       <SavedViews {name} {now} {apply} />
       <div class="ml-auto flex flex-wrap items-center gap-2">
         {#if exportable(exports)}<ExportList list={exports} count={found.length} ids={() => found.map((r) => r.id)} />{/if}
-        {#if card && !phone.current}
+        {#if own && !phone.current}
           <div class="segment" role="group" aria-label="View">
             <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
             <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
@@ -147,16 +151,19 @@
         {/if}
       </div>
     </div>
-    <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filters">
-      {#each choices as c (keyOf(c))}
-        <button type="button" class="pill" aria-pressed={choice === c} onclick={() => (filter = keyOf(c))}>
-          {c.label} {rows.filter(c.match).length.toLocaleString()}
-        </button>
-      {/each}
-    </div>
+    <!-- A phone has no room to spare for "All" when it is the only choice. -->
+    {#if filters.length || !phone.current}
+      <div class="filters flex flex-wrap gap-1.5" role="group" aria-label="Filters">
+        {#each choices as c (keyOf(c))}
+          <button type="button" class="pill" aria-pressed={choice === c} onclick={() => (filter = keyOf(c))}>
+            {c.label} {rows.filter(c.match).length.toLocaleString()}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
   {#if shown_view === "cards" && card && found.length}
-    <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+    <div class="order flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
       {#if selection}
         <label class="flex items-center gap-2 font-semibold"><input type="checkbox" class="tick" checked={chosen.length === found.length} indeterminate={chosen.length > 0 && chosen.length < found.length}
           onchange={(e) => (selected = e.currentTarget.checked ? found.map((r) => r.id) : [])} />Select all {found.length.toLocaleString()}</label>
@@ -237,7 +244,7 @@
   {/if}
   {@render totals?.(found)}
   {#if selection && chosen.length > 0}
-    <div class="note flex flex-wrap items-center gap-2" role="status"><b class="mr-auto">{chosen.length} selected</b>{@render selection(chosen)}</div>
+    <div class="note chosen flex flex-wrap items-center gap-2" role="status"><b class="mr-auto">{chosen.length} selected</b>{@render selection(chosen)}</div>
   {/if}
 {/if}
 
@@ -253,7 +260,7 @@
   .frame { position: relative; }
   /* A fade over columns that are out of view. */
   .more::after { content: ""; position: absolute; inset: 1px 0 1px auto; width: 44px; border-radius: 0 1.9rem 1.9rem 0; background: linear-gradient(to right, transparent, var(--card)); pointer-events: none; }
-  .scroll { max-height: clamp(360px, calc(100vh - 280px), 78vh); overflow: auto; padding: 0 12px; }
+  .scroll { max-height: clamp(360px, calc(100dvh - 280px), 78vh); overflow: auto; padding: 0 12px; }
   table { width: 100%; border-collapse: collapse; }
   th { position: sticky; top: 0; z-index: 1; background: var(--card); padding: 10px 8px; text-align: left; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
   td { padding: 0 8px; border-top: 1px solid var(--secondary); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
@@ -265,8 +272,22 @@
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .check { width: 40px; min-width: 40px; }
   th button { min-height: 24px; font-weight: 600; }
+  @media (pointer: coarse) { th button { min-height: 44px; } }
   /* Tracks the row under the pointer across a wide table, sticky cells included. */
-  .scroll tbody tr:hover > td { background: color-mix(in srgb, var(--section) 6%, var(--card)); }
+  @media (hover: hover) { .scroll tbody tr:hover > td { background: color-mix(in srgb, var(--section) 6%, var(--card)); } }
+  /* Phones: filters scroll sideways in one row, and the bar for selected rows stays in view above the tab bar. */
+  @media (max-width: 700px) {
+    /* The search box takes the first row, and the buttons share the next. */
+    .tools > :global(input[type="search"]) { flex-basis: 100%; max-width: none; }
+    .filters { flex-wrap: nowrap; margin-inline: -12px; padding: 2px 12px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+    .filters::-webkit-scrollbar { display: none; }
+    .filters > :global(*) { flex: none; }
+    .order { gap: 8px; }
+    .order :global(.select) { flex: 1; min-width: 0; }
+    .order > label:has(.select) { flex: 1; min-width: 0; }
+    /* Sticky measures from inside the page's bottom padding, which already clears the tab bar by 10px more than the bar needs. */
+    .chosen { position: sticky; z-index: 5; bottom: -10px; background: var(--popover); box-shadow: var(--shadow-float); }
+  }
   @container page (width < 1000px) {
     th, td { padding-left: 5px; padding-right: 5px; }
     td { max-width: 180px; }

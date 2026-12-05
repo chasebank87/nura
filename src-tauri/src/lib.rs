@@ -32,6 +32,11 @@ use vault::Vault;
 
 static HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn ns_key_commands();
+}
+
 #[cfg(desktop)]
 fn lock(app: &AppHandle) {
     let shared = Arc::clone(&app.state::<Arc<Shared>>());
@@ -87,6 +92,7 @@ fn lock(app: &AppHandle) {
         shared.vault().lock();
         records::protected::on_lock();
         scan::on_lock();
+        records::handoff::clear();
         for window in app.webview_windows().values() {
             let _ = window.eval("location.replace('/')");
         }
@@ -103,6 +109,31 @@ extern "C" fn on_session_end() {
         return;
     }
     lock(app);
+}
+
+// SAFETY: this matches swift/ios/Drop.swift. Swift keeps the callback for the life of the app.
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn ns_drop_watch(callback: extern "C" fn(i32, *const std::os::raw::c_char));
+}
+
+/// Files dragged onto the iPad window. Swift copied them to a temporary folder and sends their
+/// paths as a JSON array. The page hears the same `files-drag` events as on the Mac.
+#[cfg(target_os = "ios")]
+extern "C" fn on_files_drag(state: i32, paths: *const std::os::raw::c_char) {
+    let Some(app) = HANDLE.get() else { return };
+    let state = match state {
+        0 => "over",
+        2 => {
+            let text = unsafe { std::ffi::CStr::from_ptr(paths) }.to_string_lossy();
+            let paths: Vec<PathBuf> = serde_json::from_str(&text).unwrap_or_default();
+            records::documents::take_drop(&app.state::<Arc<Shared>>(), paths)
+        }
+        _ => "leave",
+    };
+    for window in app.webview_windows().values() {
+        records::documents::tell_drag(window, state);
+    }
 }
 
 /// The page may move only within the app itself.
@@ -291,7 +322,19 @@ pub fn run() {
             });
             reminders::start();
             vault::touch::watch_session(on_session_end);
+            #[cfg(target_os = "ios")]
+            {
+                // Files a crash or a quit left behind.
+                records::handoff::clear();
+                unsafe { ns_drop_watch(on_files_drag) };
+            }
             open_window(&handle)?;
+            // The iPad keyboard gets the Mac menu's commands.
+            #[cfg(target_os = "ios")]
+            // SAFETY: a `@_cdecl` function in swift/ios/KeyCommands.swift that takes nothing and keeps nothing.
+            unsafe {
+                ns_key_commands()
+            };
             thread::spawn(move || {
                 let mut checked = Instant::now();
                 let mut day = records::today();

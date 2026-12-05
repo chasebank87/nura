@@ -2,6 +2,7 @@
   import { toast } from "svelte-sonner";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
+  import { ios } from "$lib/app/device";
   import Hero from "$lib/app/Hero.svelte";
   import { changed } from "$lib/app/call";
   import { instant, plural } from "$lib/app/format";
@@ -90,6 +91,14 @@
 {/if}
 <Section from={status}>
   {#snippet children(s)}
+    <!-- iPhone and iPad have no folder to keep backups in, so the Mac makes them (spec, open question 11). -->
+    {#if ios}
+      <section class="card grid gap-3">
+        <h2>Your Mac makes the backups</h2>
+        <p>Turn them on in Nura on your Mac, under Settings, Backup. To bring a backup here, restore it from its file.</p>
+        <div><Button variant="secondary" onclick={() => { known = null; restoring = true; }}>Restore from a file</Button></div>
+      </section>
+    {:else}
     <div class="split">
       <section class="card grid gap-5">
         <div class="flex flex-wrap items-center gap-3">
@@ -152,6 +161,7 @@
         </ul>
       {/if}
     </section>
+    {/if}
   {/snippet}
 </Section>
 <Section from={replaced}>

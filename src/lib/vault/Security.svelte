@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { here } from "$lib/app/device";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
@@ -62,7 +63,7 @@
 <section class="card grid justify-items-center gap-3 text-center">
   <Nura mood={problem ? "worry" : "joy"} prop="cape" size={160} />
   <h2>Your vault is open</h2>
-  {#if status.touch_stale}<p>Touch ID must be set up again on this Mac.</p>{/if}
+  {#if status.touch_stale}<p>Touch ID must be set up again on {here}.</p>{/if}
   <p>Touch ID is {status.touch_enabled ? "on" : "off"}. The vault locks after {prefs.idle_minutes} idle {prefs.idle_minutes === 1 ? "minute" : "minutes"}.</p>
   <p role="status">{message}</p>
   {#if message === CHANGED}<Button variant="secondary" href="/settings/backup">Make a new backup</Button>{/if}

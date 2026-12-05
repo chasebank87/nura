@@ -41,6 +41,14 @@
         {:else if key === "plan"}{p.plan_name}
         {:else if key === "carrier"}{p.carrier}{:else}{p.customer_name}{/if}
       {/snippet}
+      {#snippet phoneCard(p)}
+        <a href="/policies/{p.id}" class="card lift grid content-start gap-2">
+          <span class="flex items-start gap-2"><b class="min-w-0 flex-1 break-words">{p.customer_name}</b><Chip tone={stateTone(p)}>{stateText(p)}</Chip></span>
+          <span class="text-muted-foreground text-sm">{p.plan_name}, {p.carrier}</span>
+          <span class="text-sm">{p.effective_date ? `Effective ${day(p.effective_date)}` : "No effective date"}{p.end_date ? `, last day ${day(p.end_date)}` : ""}</span>
+          {#if p.residual !== null}<span class="text-sm font-semibold">{money(p.residual)} a month</span>{/if}
+        </a>
+      {/snippet}
       {#snippet totals(found)}<TotalsCard rows={found} />{/snippet}
       {#snippet empty()}<Empty prop="cape" mood="happy" title="No policies yet" detail="Add the first policy you sold."><Button href="/policies/new">New policy</Button></Empty>{/snippet}
     </DataList>

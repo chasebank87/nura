@@ -1,6 +1,7 @@
 import { recordAt, type Here } from "./recents";
 
-export type Command = "palette" | "new" | "save" | "find" | "settings" | "undo" | "close" | "log";
+/** "lock" comes only from the iPad keyboard bridge (src-tauri/swift/ios/KeyCommands.swift). */
+export type Command = "palette" | "new" | "save" | "find" | "settings" | "undo" | "close" | "log" | "lock";
 type Keys = { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };
 
 const keys: Record<string, Command> = { k: "palette", n: "new", s: "save", f: "find", ",": "settings", z: "undo", l: "log" };

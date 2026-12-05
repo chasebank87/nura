@@ -33,5 +33,5 @@
 
 <style>
   .pick { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 18px; text-align: left; background: var(--secondary); }
-  .pick:hover { background: var(--section-soft); }
+  @media (hover: hover) { .pick:hover { background: var(--section-soft); } }
 </style>

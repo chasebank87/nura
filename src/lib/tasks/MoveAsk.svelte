@@ -54,7 +54,7 @@
 
 <style>
   .quick { background: var(--secondary); transition: background-color 0.15s, scale 0.4s var(--ease-blubber); }
-  .quick:hover { color: var(--foreground); }
+  @media (hover: hover) { .quick:hover { color: var(--foreground); } }
   .quick:active { scale: 0.95; }
   .quick[aria-pressed="true"] { background: var(--section-soft); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--section) 45%, transparent); }
   .quick:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }

@@ -717,7 +717,9 @@ pub async fn cms_files_pick(app: tauri::AppHandle, shared: App<'_>, folder: bool
             #[cfg(mobile)]
             drop((panel, send.send(None)));
         } else {
-            panel.add_filter("CMS files", &["zip", "csv"]).pick_file(move |p| drop(send.send(p)));
+            // iOS takes a zip only (spec, Mac-only feature replacements).
+            let kinds: &[&str] = if cfg!(target_os = "ios") { &["zip"] } else { &["zip", "csv"] };
+            panel.add_filter("CMS files", kinds).pick_file(move |p| drop(send.send(p)));
         }
         let Some(path) = receive.recv().ok().flatten() else { return Ok(None) };
         let path = path.into_path().map_err(|_| AppError::Storage)?;

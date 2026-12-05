@@ -1,5 +1,6 @@
 <script lang="ts">
   import Hero from "$lib/app/Hero.svelte";
+  import { here } from "$lib/app/device";
   import { plural } from "$lib/app/format";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
@@ -19,7 +20,7 @@
 <Section from={usage}>
   {#snippet children(u)}
     <section class="card">
-      <h2>On this Mac</h2>
+      <h2>On {here}</h2>
       <p class="my-2 text-4xl font-extrabold">{bytes(u.records + u.documents + u.replaced + u.other)}</p>
       <dl class="facts">
         <dt>Documents</dt><dd>{bytes(u.documents)}, {plural(u.document_files, "file")}</dd>

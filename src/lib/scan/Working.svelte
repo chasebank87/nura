@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { device } from "$lib/app/device";
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
   import { vault } from "$lib/vault/api";
@@ -31,7 +32,7 @@
     <h1 id="scan-working">{title}</h1>
     <p role="status">{stopping ? "Stopping after this page" : progress && progress.total > 0 ? `${unit} ${Math.min(progress.done + 1, progress.total).toLocaleString()} of ${progress.total.toLocaleString()}` : "Getting ready"}</p>
     <progress class="w-72" max={Math.max(1, progress?.total ?? 1)} value={progress?.done ?? 0} aria-label={title}></progress>
-    <p class="text-muted-foreground text-sm">{slow && !progress?.done ? "The Mac is getting its text reader ready. The first page can take a minute." : detail}</p>
+    <p class="text-muted-foreground text-sm">{slow && !progress?.done ? `The ${device} is getting its text reader ready. The first page can take a minute.` : detail}</p>
     <div class="flex flex-wrap justify-center gap-2">
       <Button variant="secondary" disabled={stopping} onclick={stop}>Stop</Button>
       <Button variant="secondary" onclick={() => vault.lock()}>Stop and lock</Button>
@@ -40,7 +41,7 @@
 </dialog>
 
 <style>
-  .cover { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; display: grid; place-items: center; background: var(--background); color: var(--foreground); }
+  .cover { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; display: grid; place-items: center; background: var(--background); color: var(--foreground); }
   @media (prefers-reduced-motion: no-preference) { .reader { animation: look 2.4s ease-in-out infinite; } }
   @keyframes look { 25% { transform: translateX(-9px) rotate(-3deg); } 75% { transform: translateX(9px) rotate(3deg); } }
 </style>

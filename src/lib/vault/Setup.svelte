@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { here } from "$lib/app/device";
   import { Button } from "$lib/components/ui/button";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Input } from "$lib/components/ui/input";
@@ -65,7 +66,7 @@
   {#if step === "welcome"}
     <Nura mood="wave" size={190} />
     <h1>Hi, I'm Nura.</h1>
-    <p class="max-w-sm">I'm a beluga, and I keep your book of business safe on this Mac. Let's set up your vault.</p>
+    <p class="max-w-sm">I'm a beluga, and I keep your book of business safe on {here}. Let's set up your vault.</p>
     <Button size="lg" onclick={() => (step = "passphrase")}>Create my vault</Button>
     <Button variant="ghost" onclick={() => (step = "restore")}>Restore a backup</Button>
   {:else if step === "restore"}

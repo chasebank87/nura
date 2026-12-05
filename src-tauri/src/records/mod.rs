@@ -11,6 +11,8 @@ pub mod csv;
 pub mod customers;
 pub mod documents;
 pub mod events;
+#[cfg(any(test, target_os = "ios"))]
+pub mod handoff;
 pub mod matching;
 pub mod merge;
 pub mod money;

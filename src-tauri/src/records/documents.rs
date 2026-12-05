@@ -640,6 +640,8 @@ fn receive(shared: &Shared, epoch: u64, paths: Vec<PathBuf>) -> Result<Vec<Picke
 enum Choose {
     File,
     Files,
+    // iOS has no folder panel. Its export goes to the share sheet (records/handoff.rs).
+    #[cfg(desktop)]
     Folder,
 }
 
@@ -652,9 +654,6 @@ fn choose(app: &AppHandle, what: Choose) -> Result<Vec<PathBuf>> {
         Choose::Files => panel.pick_files(move |p| drop(send.send(p.unwrap_or_default()))),
         #[cfg(desktop)]
         Choose::Folder => panel.pick_folder(move |p| drop(send.send(p.into_iter().collect()))),
-        // iOS has no folder panel. Export moves to the share sheet (spec, Mac-only feature replacements).
-        #[cfg(mobile)]
-        Choose::Folder => drop((panel, send.send(Vec::new()))),
     }
     let chosen = receive.recv().unwrap_or_default();
     chosen.into_iter().map(|p| p.into_path().map_err(|_| AppError::Storage)).collect()
@@ -665,20 +664,28 @@ pub fn on_drag(window: &tauri::Window, event: &tauri::DragDropEvent) {
     use tauri::DragDropEvent::{Drop, Enter, Leave};
     let state = match event {
         Enter { .. } => "over",
-        Drop { paths, .. } => {
-            let shared = window.state::<std::sync::Arc<Shared>>();
-            // Never wait here: this is the main thread.
-            let open = shared.vault.try_lock().is_ok_and(|v| v.require_open().is_ok());
-            dropped(open.then(|| paths.clone()));
-            if open { "drop" } else { "leave" }
-        }
+        Drop { paths, .. } => take_drop(&window.state::<std::sync::Arc<Shared>>(), paths.clone()),
         Leave => "leave",
         _ => return,
     };
     if let Some(webview) = window.get_webview_window(window.label()) {
-        let _ = webview
-            .eval(format!("window.dispatchEvent(new CustomEvent('files-drag', {{ detail: '{state}' }}))"));
+        tell_drag(&webview, state);
     }
+}
+
+/// Keeps the paths of a drop while the vault is open. Returns what the page should hear.
+/// iOS calls this for files dropped on the iPad (swift/ios/Drop.swift).
+pub fn take_drop(shared: &Shared, paths: Vec<PathBuf>) -> &'static str {
+    // Never wait here: this is the main thread.
+    let open = shared.vault.try_lock().is_ok_and(|v| v.require_open().is_ok());
+    dropped(open.then_some(paths));
+    if open { "drop" } else { "leave" }
+}
+
+/// `state` is "over", "drop" or "leave".
+pub fn tell_drag(webview: &tauri::WebviewWindow, state: &'static str) {
+    let _ =
+        webview.eval(format!("window.dispatchEvent(new CustomEvent('files-drag', {{ detail: '{state}' }}))"));
 }
 
 #[derive(Serialize)]
@@ -979,7 +986,14 @@ pub async fn document_export_choose(
             Some(version) => vec![version],
             None => current_versions(s.vault().require_open()?, ids)?,
         };
+        #[cfg(desktop)]
         let Some(folder) = choose(&app, Choose::Folder)?.pop() else { return Ok(None) };
+        // iOS writes to an empty temporary folder, then offers the files in the share sheet.
+        #[cfg(target_os = "ios")]
+        let folder = {
+            let _ = &app;
+            super::handoff::share_folder()?
+        };
         plan_export(s, epoch, versions, folder).map(Some)
     })
     .await
@@ -993,7 +1007,35 @@ pub async fn document_export_run(shared: App<'_>, token: String, clash: String) 
         "replace" => Clash::Replace,
         _ => return invalid("clash", Reason::NotAllowed),
     };
-    blocking(&shared, move |s, epoch| run_export(s, epoch, &token, clash)).await
+    blocking(&shared, move |s, epoch| export_now(s, epoch, &token, clash)).await
+}
+
+#[cfg(desktop)]
+fn export_now(shared: &Shared, epoch: u64, token: &str, clash: Clash) -> Result<Exported> {
+    run_export(shared, epoch, token, clash)
+}
+
+/// iOS writes the copies to a temporary folder, offers them in the share sheet, then removes them.
+#[cfg(target_os = "ios")]
+fn export_now(shared: &Shared, epoch: u64, token: &str, clash: Clash) -> Result<Exported> {
+    use super::handoff;
+    let folder = {
+        let mut vault = shared.vault();
+        let (_, _, desk) = vault.workspace()?;
+        desk.exports.get(token).map(|e| e.folder.clone())
+    };
+    let report = run_export(shared, epoch, token, clash);
+    let Some(folder) = folder else { return report };
+    let shared_it = report.and_then(|mut report| {
+        // The vault is not held here, so a lock can close the sheet.
+        if report.done > 0 && !handoff::share(&handoff::files(&folder)?)? {
+            // Cancelled, so no copy left the app.
+            report.done = 0;
+        }
+        Ok(report)
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    shared_it
 }
 
 #[tauri::command]

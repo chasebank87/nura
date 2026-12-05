@@ -41,7 +41,8 @@
   .mix { --mix-0: #5a52b5; --mix-1: #008a6a; --mix-2: #c25a12; --mix-3: #2f7fd6; --mix-4: #c23b8b; --mix-rest: #83789a; display: grid; justify-items: center; gap: 16px; }
   @media (prefers-color-scheme: dark) { .mix { --mix-0: #9a8cf0; --mix-1: #00a99c; --mix-2: #d97b45; --mix-3: #4f8de0; --mix-4: #d768ad; --mix-rest: #8b91ad; } }
   circle { fill: none; stroke-width: 16; animation: turn 0.5s ease-out backwards; transition: stroke-width 0.2s; }
-  a:hover circle, a:focus-visible circle { stroke-width: 21; }
+  a:focus-visible circle { stroke-width: 21; }
+  @media (hover: hover) { a:hover circle { stroke-width: 21; } }
   svg a:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; border-radius: 20px; }
   text { text-anchor: middle; fill: var(--foreground); }
   ul { display: grid; gap: 10px; width: 100%; }

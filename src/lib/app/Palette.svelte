@@ -98,21 +98,25 @@
 <Dialog.Root bind:open>
   <Dialog.Content class="palette" showCloseButton={false}>
     <Dialog.Title class="sr-only">Search</Dialog.Title>
-    <Input type="search" placeholder="Search people, plans and files" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="hits"
-      aria-activedescendant={items.length ? `hit-${active}` : undefined} bind:value={text} onkeydown={keys} autofocus />
+    <div class="bar">
+      <Input type="search" placeholder="Search people, plans and files" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="hits"
+        aria-activedescendant={items.length ? `hit-${active}` : undefined} bind:value={text} onkeydown={keys} autofocus />
+      <!-- A phone has no Escape key, and the sheet covers the page. -->
+      <button type="button" class="cancel" onclick={() => (open = false)}>Cancel</button>
+    </div>
     <ul id="hits" role="listbox" aria-label="Results" class="max-h-96 overflow-auto">
       {#if searched && searched === text && hits.length === 0}<li class="text-muted-foreground p-2" role="presentation">{failed ? "Search didn't work. Change the words to try again." : "No matching records. You can still run an action below."}</li>{/if}
       {#each items as item, i (item.group + item.key)}
         {#if i === 0 || items[i - 1].group !== item.group}<li role="presentation" class="text-muted-foreground px-3 pt-3 text-sm font-bold">{item.group}</li>{/if}
         {@const pinned = item.record && memory.isPinned(item.record)}
-        <!-- The search box handles the keys. A record row says it can be pinned with ⌘P, so the pin button is for the mouse only. -->
+        <!-- The search box handles the keys, and ⌘P pins the highlighted row. The pin button is for a pointer or a finger, so it stays out of the tab order. -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <li id="hit-{i}" role="option" aria-selected={i === active} aria-keyshortcuts={item.record ? "Meta+P" : undefined}
           aria-describedby={item.record ? (pinned ? "pin-on" : "pin-off") : undefined} onpointermove={() => (active = i)} onclick={() => pick(item)}>
           <span class="hit"><b>{item.title}</b> <span class="text-muted-foreground">{item.detail}</span></span>
           {#if item.record}
             {@const record = item.record}
-            <button type="button" tabindex="-1" aria-hidden="true" class="pin" aria-pressed={pinned} title="{pinned ? 'Unpin' : 'Pin'} (⌘P)"
+            <button type="button" tabindex="-1" class="pin" aria-pressed={pinned} aria-label="Pin {item.title}" title="{pinned ? 'Unpin' : 'Pin'} (⌘P)"
               onclick={(event) => { event.stopPropagation(); toggle(record); }}>{#if pinned}<PinOff size={15} aria-hidden="true" />{:else}<Pin size={15} aria-hidden="true" />{/if}</button>
           {/if}
         </li>
@@ -130,7 +134,29 @@
   [aria-selected="true"] .hit { background: var(--accent); }
   .pin { position: absolute; top: 50%; right: 8px; display: grid; place-items: center; width: 30px; height: 30px; translate: 0 -50%; border-radius: var(--pebble-3); color: var(--muted-foreground); opacity: 0.55; transition: opacity 0.2s, background 0.2s, border-radius 0.4s ease-out; }
   [aria-selected="true"] .pin, .pin[aria-pressed="true"] { opacity: 1; }
-  .pin:hover { background: var(--card); color: var(--foreground); border-radius: var(--pebble-1); }
+  @media (hover: hover) { .pin:hover { background: var(--card); color: var(--foreground); border-radius: var(--pebble-1); } }
   .pin[aria-pressed="true"] { color: var(--section); }
+  /* A finger can't hover to find the pin, so it shows in full at a size a finger can hit. */
+  @media (pointer: coarse) {
+    .hit { padding-block: 12px; }
+    .hit:has(+ .pin) { padding-right: 58px; }
+    .pin { right: 2px; width: 44px; height: 44px; opacity: 1; }
+  }
+  .bar { display: flex; align-items: center; gap: 8px; }
+  .cancel { display: none; flex: none; min-height: 44px; padding: 0 6px; color: var(--section); font-weight: 700; }
+  /* Phones: search fills the screen from under the status bar to the keyboard, and the results take the room that's left. */
+  @media (max-width: 700px) {
+    :global([data-slot="dialog-content"].palette) {
+      top: calc(var(--vv-top, 0px) + env(safe-area-inset-top) + 8px);
+      height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - 8px);
+      max-height: none;
+      grid-template-rows: auto minmax(0, 1fr);
+      translate: none;
+      overflow: hidden;
+      padding: 1rem 0.75rem 0;
+    }
+    #hits { max-height: none; overflow: auto; overscroll-behavior: contain; padding-bottom: calc(env(safe-area-inset-bottom) + 12px); }
+    .cancel { display: block; }
+  }
   @media (prefers-reduced-motion: reduce) { .pin { transition: none; } }
 </style>
