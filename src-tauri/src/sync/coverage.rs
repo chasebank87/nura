@@ -892,9 +892,22 @@ fn every_command_stamps_every_synced_column_it_changes() {
     }
     let summaries = js(&run.ok("scan_records", scan::commands::scan_records(st())));
     let records: Vec<String> = summaries.as_array().unwrap().iter().map(|r| text(r, &["id"])).collect();
-    run.ok("scan_record", scan::commands::scan_record(st(), records[0].clone()));
+    let detail = js(&run.ok("scan_record", scan::commands::scan_record(st(), records[0].clone())));
+    // How sure Vision is differs between macOS versions: macOS 15 leaves a field or two of each person
+    // open. Settling the first person's open fields makes at least one person clear on every version.
+    if summaries.as_array().unwrap().iter().all(|r| r["clear"] != true) {
+        for read in detail["reads"].as_array().unwrap() {
+            if read["settled"] != true {
+                run.any(
+                    "scan_settle",
+                    scan::commands::scan_settle(st(), records[0].clone(), text(read, &["field"]), true),
+                );
+            }
+        }
+    }
+    let summaries = js(&run.ok("scan_records", scan::commands::scan_records(st())));
     let clear = summaries.as_array().unwrap().iter().filter(|r| r["clear"] == true).count();
-    assert!(clear > 0, "nothing read cleanly");
+    assert!(clear > 0, "nothing read cleanly: {summaries}");
     let (first, second, third) = (records[0].clone(), records[1].clone(), records[2].clone());
     run.any("scan_differences", scan::commands::scan_differences(st(), first.clone(), bea.clone()));
     run.any(
