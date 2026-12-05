@@ -1231,3 +1231,32 @@ fn parked_rows(db: &Connection) -> Vec<(String, String, String)> {
     rows.sort();
     rows
 }
+
+/// The Mac puts a type in Trash and its Trash expires before it sends anything. Meanwhile the iPhone,
+/// which still has the type live, logs an activity with it. The expiry tombstone reached the iPhone and
+/// replayed the purge there, and since an activity can't be without its type, the activity was purged
+/// with it: a new record lost on every device, though a local purge of a type in use is refused. The
+/// iPhone now keeps the type, as its local purge would, and sends it again over the tombstone.
+#[test]
+fn an_expiry_purge_of_a_type_keeps_it_for_an_activity_logged_offline_elsewhere() {
+    // The activity reaches the Mac after the tombstone has left it, or before: then it waits there for
+    // its type.
+    let early = [Op::Push { on: 1, fates: vec![] }, Op::Pull { on: 0, how: Delivery::default() }];
+    for (passphrase, activity_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut steps = vec![
+            Op::Trash { on: 0, what: Kind::Type, pick: 0 },
+            Op::Purge { on: 0, pick: 0, passphrase },
+            Op::LogActivity { on: 1, kind: 0, customer: 0 },
+        ];
+        if activity_first {
+            steps.extend(early.iter().cloned());
+        }
+        let world = converged(2, &steps).unwrap();
+        for replica in &world.replicas {
+            let activities = records::count(&replica.db, "SELECT count(*) FROM activity", []).unwrap();
+            // A passphrase purge always wins, and takes what needs the row with it.
+            let expected = u64::from(!passphrase);
+            assert_eq!(activities, expected, "{} with passphrase {passphrase}", replica.name);
+        }
+    }
+}

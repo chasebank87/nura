@@ -39,6 +39,9 @@ pub mod kinds {
     pub const WAITING: &str = "waiting";
     /// A fetched record waited 7 days for a record that never came, and was dropped.
     pub const DROPPED: &str = "dropped";
+    /// Another device's Trash expired and purged this row, but a record here still uses it, so it stayed
+    /// and went back to the other devices.
+    pub const KEPT_IN_USE: &str = "kept_in_use";
 }
 
 /// The `change` label of a repair.
@@ -309,6 +312,14 @@ pub fn arrived(tx: &Connection, table: &str, row_id: &str) -> Result<()> {
 /// Gives the row the loss it took in `make_room` a clock of this device, so it goes to the others.
 pub fn restamp_loss(tx: &Connection, table: &str, id: &str, loss: Loss) -> Result<()> {
     in_batch(tx, &batch_of(table, id), REPAIRED, || restamp(tx, table, id, &[loss.register()]))
+}
+
+/// Keeps a row that an expiry purge from another device would remove while a record here uses it. Its
+/// trash register gets a new clock, newer than the trash the purge saw, so the row wins over the
+/// tombstone everywhere, as a restore made after it does, and the row goes out again whole.
+pub fn kept_in_use(tx: &Connection, table: &str, id: &str) -> Result<()> {
+    in_batch(tx, &batch_of(table, id), REPAIRED, || restamp(tx, table, id, &["trash"]))?;
+    notice(tx, kinds::KEPT_IN_USE, table, id, None)
 }
 
 /// Shows the notice on a device that received a child another device moved to Trash with its owner, so

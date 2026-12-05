@@ -691,6 +691,15 @@ fn purge(
         super::set_dirty(tx, spec.name, &record.id, true)?;
         return Ok(None);
     }
+    if !stone.passphrase && records::trash::in_use(tx, spec.name, &record.id)? {
+        // A record here still links to the row, made after the purging device last saw it, such as an
+        // activity logged offline with a type that expired elsewhere. The local purge would refuse, so
+        // the row stays. A newer trash clock makes it win over the tombstone on every device.
+        let kept = purge_only(stone.purged);
+        apply_remote(tx, &Remote { table: spec.name, row_id: &record.id, clocks: &kept }, || Ok(()))?;
+        repair::kept_in_use(tx, spec.name, &record.id)?;
+        return Ok(None);
+    }
     apply_remote(tx, remote, || {
         records::trash::purge_row(tx, spec.name, &record.id, stone.passphrase)?;
         Ok(())

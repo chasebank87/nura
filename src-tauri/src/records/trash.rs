@@ -410,6 +410,34 @@ pub fn owner_of(db: &Connection, table: &str, id: &str) -> Result<Option<(&'stat
     Ok(None)
 }
 
+/// Whether a record that only links to this one, by a link that may not be empty and that the schema
+/// doesn't clear, still names it, in Trash or not. The local purge refuses such a row with `InUse`, as a
+/// type that an activity, plan or interest uses. A remote expiry purge keeps it for the same reason.
+pub fn in_use(db: &Connection, table: &str, id: &str) -> Result<bool> {
+    for (child, column, parent, needed) in PARENTS {
+        if *needed || *parent != table {
+            continue;
+        }
+        let required = count(
+            db,
+            "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2 AND \"notnull\" = 1",
+            [child, column],
+        )? > 0;
+        let cascades = count(
+            db,
+            "SELECT count(*) FROM pragma_foreign_key_list(?1) WHERE \"from\" = ?2 AND on_delete = 'CASCADE'",
+            [child, column],
+        )? > 0;
+        if required
+            && !cascades
+            && count(db, &format!("SELECT count(*) FROM {child} WHERE {column} = ?1"), [id])? > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The live records that can't be without this one, as (table, id).
 pub fn dependents(db: &Connection, table: &str, id: &str) -> Result<Vec<(&'static str, String)>> {
     let mut out = vec![];
