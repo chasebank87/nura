@@ -6,6 +6,7 @@
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
+  import Chip from "$lib/app/Chip.svelte";
   import { Button } from "$lib/components/ui/button";
   import { customers, statusName } from "$lib/customers/api";
   import { events } from "$lib/events/api";
@@ -45,6 +46,7 @@
     return { report, figure, rows, left: figure.left_out.find((l) => l.reason === part) };
   });
   const dates = { customer: "Joined", policy: "Effective", event: "Date" } as const;
+  const undated = { customer: "No join date", policy: "No effective date", event: "No date" } as const;
   const columns = (f: Figure): Column<Line>[] => [
     { key: "name", label: f.kind === "policy" ? "Customer" : "Name", value: (l) => l.name },
     { key: "about", label: f.kind === "policy" ? "Plan" : f.kind === "event" ? "Location" : "Contact", value: (l) => l.about },
@@ -74,6 +76,13 @@
       <DataList name="figure:{f.key}" exports={f.kind === "customer" ? "customers" : f.kind === "event" ? "events" : "policies"} rows={data.rows} columns={columns(f)} find={(l) => `${l.name} ${l.about} ${l.status}`} href={(l) => l.href}>
         {#snippet cell(l, column)}
           {#if column === "date"}{day(l.date)}{:else if column === "amount"}{amount(f.unit, l.amount)}{:else if column === "about"}{l.about}{:else if column === "status"}{l.status}{:else}{l.name}{/if}
+        {/snippet}
+        {#snippet phoneCard(l)}
+          <a href={l.href} class="card lift grid content-start gap-2">
+            <span class="flex items-start gap-2"><b class="min-w-0 flex-1 break-words">{l.name}</b>{#if l.status}<Chip>{l.status}</Chip>{/if}</span>
+            {#if l.about}<span class="text-muted-foreground truncate text-sm">{l.about}</span>{/if}
+            <span class="text-sm">{l.date ? `${dates[f.kind]} ${day(l.date)}` : undated[f.kind]}{l.amount !== null && part === "counted" ? `, adds ${amount(f.unit, l.amount)}` : ""}</span>
+          </a>
         {/snippet}
         {#snippet empty()}<Empty title="No records" detail="This figure counted nothing in its period." />{/snippet}
       </DataList>

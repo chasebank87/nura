@@ -527,3 +527,49 @@
 		text-align: left;
 	}
 }
+
+/* Phones: dialogs rise from the bottom as sheets and sit on top of the on-screen keyboard. touch.ts keeps the --vv numbers.
+   Width only, so the Mac, whose window is never this narrow, keeps its centred dialogs. */
+@media (max-width: 700px) {
+	[data-slot="dialog-content"] {
+		/* The room under the last line: clear of the home indicator, or a little above the keyboard. */
+		--sheet-end: max(1.5rem, calc(env(safe-area-inset-bottom) + 0.5rem));
+		top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh));
+		left: 0;
+		width: 100%;
+		max-width: none;
+		max-height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - 8px);
+		translate: 0 -100%;
+		overflow: auto;
+		overscroll-behavior: contain;
+		/* A focused field scrolls clear of the button bar along the bottom. */
+		scroll-padding-bottom: 6rem;
+		border-radius: 2rem 2rem 0 0;
+		padding: 1.5rem 1.5rem var(--sheet-end);
+	}
+	:root[data-soft-keys] [data-slot="dialog-content"] {
+		--sheet-end: 0.75rem;
+	}
+	[data-slot="dialog-content"][data-open] {
+		--tw-enter-scale: 1;
+		--tw-enter-translate-y: 30%;
+	}
+	[data-slot="dialog-content"][data-closed] {
+		--tw-exit-scale: 1;
+		--tw-exit-translate-y: 30%;
+	}
+	/* Buttons along the bottom of a sheet share one row that stays in reach while a long form scrolls, the main one last, where a thumb rests.
+	   Sticky measures from inside the sheet's bottom padding, so the bar reaches past it to the edge. */
+	[data-slot="dialog-footer"] {
+		position: sticky;
+		bottom: calc(-1 * var(--sheet-end));
+		z-index: 1;
+		flex-direction: row;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		margin: 0 -1.5rem calc(-1 * var(--sheet-end));
+		padding: 0.75rem 1.5rem var(--sheet-end);
+		border-radius: 0;
+		background: color-mix(in srgb, var(--muted) 50%, var(--popover));
+	}
+}

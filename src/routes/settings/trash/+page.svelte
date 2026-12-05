@@ -68,6 +68,14 @@
         {:else if key === "days_left"}{left(i)}
         {:else}<Button size="sm" variant="secondary" aria-label="Restore {name(i)}" onclick={() => restore(i)}>Restore</Button>{/if}
       {/snippet}
+      {#snippet phoneCard(i)}
+        <div class="card grid content-start gap-2">
+          <b class="break-words pr-9">{name(i)}</b>
+          <span class="text-muted-foreground text-sm"><span class="capitalize">{kindName(i.kind)}</span> {withOthers(i)}</span>
+          <span class="text-sm">Deleted {instant(i.at)}. {left(i)}.</span>
+          <span><Button size="sm" variant="secondary" aria-label="Restore {name(i)}" onclick={() => restore(i)}>Restore</Button></span>
+        </div>
+      {/snippet}
       {#snippet selection(chosen)}
         <Button variant="secondary" onclick={() => restoreAll(chosen)}>Restore {plural(chosen.length, "item")}</Button>
         <Button variant="destructive" onclick={() => askPurge(chosen.map((i) => i.id))}>Remove for good</Button>
