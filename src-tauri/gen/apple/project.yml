@@ -61,6 +61,11 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # The home-screen name. The App Store name is NuraSure.
+        CFBundleDisplayName: Nura
+        # The owner chose the export-compliance exemption, so App Store Connect asks no encryption questions.
+        ITSAppUsesNonExemptEncryption: false
+        # Apple wants numbers here: tauri.conf.json's version without its pre-release part.
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "4"
     entitlements:
