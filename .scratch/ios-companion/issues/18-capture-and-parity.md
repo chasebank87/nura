@@ -70,3 +70,28 @@ Left open:
 - Low (seen, not from this ticket): the iPhone's top-right pill reads "No backup yet" although iOS leaves backups to the Mac.
 
 OCR delegate review (workspace): 29 reviewable files, all reviewed against the default rules. `scripts/app.test.ts`, `transport_tests.rs` and the removed `swift/ios/Scan.swift` were excluded by default. Fixed during the review (Medium): the camera could report itself closed before its pages were queued, so a poll in between stopped taking and dropped the scan; the pages now queue first. Also fixed: a "no camera" message vanished when polling stopped. No Critical or High findings.
+
+### 2026-12-05, agent: independent review (fix commit 5fc09f5)
+
+I read f1bc929 and c6b4bf7. This ticket doesn't change the transport, the outbox, change tokens, pairing or keys. It only adds a fake-cloud test and calls the reminder rebuild that `sync/apply.rs` already ran. So I looked hardest at the camera and page queue threads, plain files on disk, the PDF hand-off and what the Mac shows with sync off.
+
+Fixed (High):
+
+- A second camera capture dropped the first one's pages. `arriveLater` replaced pages that Rust hadn't taken yet. The poll takes a long capture one page at a time, which can take a minute or more for 200 pages, and the camera button stays enabled the whole time. So reopening the camera to add a missed page dropped the rest of the first capture without a word. The queue (`PageQueue` in `shared/ScanRead.swift`) now keeps each capture in order. Test: `scan::vision::tests::a_second_camera_capture_waits_behind_the_first_ones_pages_and_a_lock_drops_them_all`, through a Swift hook (`ns_scan_queue_for_test`) on a queue of its own.
+- A long camera session hit the idle lock. The camera covers the webview, so no tap touched activity, and the scan poll doesn't count as activity either. With the 5-minute default, the lock closed the camera and dropped every page, which rules out the 200-page acceptance scan. Now the iOS state JSON carries `camera: true` while the camera is open, and `scan_devices` touches activity for it. The Mac never sends the field, so a stuck Mac scanner still idle-locks. `document_camera` holds a `LongWork` while it waits for the camera (capped at 2 hours). Going to the background still locks. Test: `scan::vision::tests::only_an_open_ios_camera_counts_as_the_user_at_work`.
+
+Left open:
+
+- Medium (privacy): the documents/new camera PDF is a plain file in `tmp/nura-drop` with the default file protection (`CompleteUntilFirstUserAuthentication`). It stays there after Nura adds and encrypts it, until the next lock or launch. Writing it with `.complete` protection and removing it once it's staged would shorten that.
+- Medium: "Save to Documents" covers protected numbers but not the allowance. `finish` also covers `allowance_spots`, but on the iPhone the columns aren't matched yet. A Medicare ID or SSN on a sent printout is covered, so an iPad review can't read it and the user has to type it. That follows from the documents-are-unprotected rule, but the hand-off text should say so.
+- Medium (from the build comment, confirmed): `scan_add_document` reads the whole document into memory.
+- Low: a lock that comes in after `ns_camera_document` calls the main queue but before `takePages(true)` runs doesn't close the camera. The PDF it writes later fails at `receive` with the old epoch, and the next lock or launch removes the file.
+- Low: `customer_states` slices `county[..2]` by byte. A county value that isn't ASCII panics. Use `get(..2)`.
+- Low: Plan data on the Mac now shows the progress line and "Keep Nura open until it is done" during a check. That is the only change a Mac with sync off shows.
+- Low (test, not from this ticket): `sync::device::tests::a_copy_on_another_machine_takes_a_new_id_and_joins_the_keyring` failed once in a full run and passed alone and in the next full run. It likely shares the global `fake::on_machine` with a parallel test.
+
+Checked and fine: `scan/paper.rs` streams one page at a time and stages straight into the encrypted store, and its JPEG parser can't panic on a short or bad frame. The CMS scope settings (`cms_download_scope`, `cms_download_more`) aren't in the settings sync allowlist. Reminders keep fixed text. The Mac split of `Scan.swift` keeps the old queue behavior. Pages, compare, documents/new and reminders gate their new controls on iOS or sync on.
+
+Test results: `cargo test` 695 passed, 0 failed, 8 ignored. `cargo clippy --all-targets -D warnings` with and without `--features live`, clippy for `aarch64-apple-ios-sim` and `cargo fmt --check` are clean. `bun run check` reports 0 errors and 0 warnings, and `bun test scripts` passes 97 tests. `tauri ios build --target aarch64-sim --debug` succeeded, and `scripts/mac-sync-dev.sh` built and signed the Mac app.
+
+OCR delegate review (workspace): 5 reviewable files, all reviewed (`documents.rs`, `scan/commands.rs`, `scan/vision.rs`, `ios/ScanDevices.swift`, `shared/ScanRead.swift`). The tool excluded `macos/ScanTest.swift`, which is test-only. No findings.
