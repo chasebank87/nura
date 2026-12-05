@@ -210,6 +210,7 @@
     "allow-sync-pair-offer",
     "allow-sync-pair-offer-confirm",
     "allow-sync-pair-offer-poll",
+    "allow-sync-pair-paste",
     "allow-sync-pair-scan",
     "allow-sync-recovery",
     "allow-sync-recovery-exists",
