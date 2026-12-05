@@ -60,13 +60,14 @@ fn inserted(table: &Table, row: &str) -> String {
 }
 
 /// Whether an update changed a column's clock. A derived column counts only while the status is pinned,
-/// and it counts when the pin is set, because its value starts to sync then.
+/// and it counts when the pin is set, because its value starts to sync then. Values compare as bytes: a
+/// `NOCASE` column such as a type name would otherwise hide a change of case from sync.
 fn changed(column: &str, class: Class) -> String {
     match class {
         Class::Derived => format!(
-            "(NEW.status_pinned = 1 AND (OLD.{column} IS NOT NEW.{column} OR OLD.status_pinned IS NOT NEW.status_pinned))"
+            "(NEW.status_pinned = 1 AND (OLD.{column} IS NOT NEW.{column} COLLATE BINARY OR OLD.status_pinned IS NOT NEW.status_pinned))"
         ),
-        _ => format!("OLD.{column} IS NOT NEW.{column}"),
+        _ => format!("OLD.{column} IS NOT NEW.{column} COLLATE BINARY"),
     }
 }
 
@@ -129,22 +130,38 @@ pub fn create(table: &Table) -> String {
     sql
 }
 
+/// The largest `created_at` a seeded creation clock takes, in seconds: its milliseconds fit the 48 bits
+/// of a clock.
+const MAX_SECONDS: i64 = ((1 << 48) - 1) / 1000;
+
 pub fn create_all() -> String {
     SYNCED.iter().map(create).collect()
 }
 
 /// Stamps every row that has no stamp yet, as the first upload when sync is turned on.
+///
+/// The `created_at` register of a record row gets a clock made from the row's own `created_at`, with
+/// device 0, not this device's clock. Every device that turns sync on holds the built-in types, and a
+/// device restored from a backup holds the same rows as the one that made it. Their creation clocks then
+/// agree from the start, so the rules that keep the row made first (spec, "Collisions and repairs") decide
+/// the same way on every device. With a stamp of its own, each device saw a different order until the
+/// clocks converged, and two devices could each put a different one of two types in Trash.
 pub fn seed_all() -> String {
     SYNCED
         .iter()
         .map(|table| {
             let name = table.name;
+            let mut clocks = format!("coalesce(nura_stamp({}), '{{}}')", inserted(table, "r"));
+            if table.columns.iter().any(|(c, _)| *c == "created_at") {
+                clocks = format!(
+                    "json_set({clocks}, '$.created_at', printf('%012x0000%016x', max(0, min(r.created_at, {MAX_SECONDS})) * 1000, 0))"
+                );
+            }
             format!(
                 "INSERT INTO sync_row (tbl, row_id, dirty, clocks)
-                SELECT '{name}', {}, 1, coalesce(nura_stamp({}), '{{}}') FROM main.{name} r {}
+                SELECT '{name}', {}, 1, {clocks} FROM main.{name} r {}
                 ON CONFLICT (tbl, row_id) DO NOTHING;",
                 key(table, "r"),
-                inserted(table, "r"),
                 filter(table, "r").map_or_else(|| "WHERE true".into(), |f| format!("WHERE {f}")),
             )
         })

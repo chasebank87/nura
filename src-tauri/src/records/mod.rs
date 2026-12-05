@@ -298,6 +298,10 @@ pub fn undo(db: &mut Connection, batch: &str) -> Result<()> {
             _ => {}
         }
     }
+    // A folder put back under its old parent can close a loop when that parent has since moved below it.
+    if folder_cycle(tx)? {
+        return Err(AppError::Conflict);
+    }
     tx.execute("UPDATE change SET undone = 1 WHERE batch = ?1", [batch])?;
     if !customers.is_empty() {
         policies::end_passed_in(&undoing, today())?;
@@ -307,6 +311,25 @@ pub fn undo(db: &mut Connection, batch: &str) -> Result<()> {
     }
     undoing.commit(None)?;
     Ok(())
+}
+
+/// Whether a folder is its own ancestor. Folders in Trash count: a restore puts them back as they are.
+fn folder_cycle(db: &Connection) -> Result<bool> {
+    let parents: std::collections::BTreeMap<String, String> = db
+        .prepare_cached("SELECT id, parent_id FROM folder WHERE parent_id IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for start in parents.keys() {
+        let mut at = parents.get(start);
+        for _ in 0..parents.len() {
+            match at {
+                Some(folder) if folder == start => return Ok(true),
+                Some(folder) => at = parents.get(folder),
+                None => break,
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// True when undoing overwrites nothing that came later. The automatic rule may have put a customer's
@@ -739,6 +762,26 @@ mod tests {
         purge(&mut db, &trashed).unwrap();
         assert_eq!(image(&db, "customer", &id), Err(AppError::NotFound));
         assert!(live(&db, "task", &task).unwrap()["customer_id"].is_null());
+    }
+
+    /// Folder B is moved out of A, then A into B. Undoing the first move would put B back inside A, which
+    /// is inside B. Found by the sync convergence suite (ticket 08), where the next folder move then hung.
+    #[test]
+    fn undoing_a_folder_move_that_would_close_a_loop_is_refused() {
+        let mut db = memory();
+        let a = documents::save_folder(&mut db, None, row! { "name" => "A" }, None).unwrap().id.unwrap();
+        let b = documents::save_folder(&mut db, None, row! { "name" => "B", "parent_id" => a.clone() }, None)
+            .unwrap()
+            .id
+            .unwrap();
+        let out =
+            documents::save_folder(&mut db, Some(b.clone()), row! { "parent_id" => None::<String> }, None)
+                .unwrap()
+                .batch;
+        documents::save_folder(&mut db, Some(a.clone()), row! { "parent_id" => b.clone() }, None).unwrap();
+        assert_eq!(undo(&mut db, &out), Err(AppError::Conflict));
+        assert!(live(&db, "folder", &b).unwrap()["parent_id"].is_null());
+        assert!(!folder_cycle(&db).unwrap());
     }
 
     #[test]

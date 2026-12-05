@@ -19,6 +19,8 @@ pub mod repair;
 pub mod triggers;
 
 #[cfg(test)]
+mod convergence_tests;
+#[cfg(test)]
 mod coverage;
 #[cfg(test)]
 pub mod fake_cloud;

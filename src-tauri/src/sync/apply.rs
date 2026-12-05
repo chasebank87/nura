@@ -78,6 +78,7 @@ pub fn apply_at(
     let stale = {
         let tx = db.transaction()?;
         let dropped = repair::drop_stale(&tx, now_s)?;
+        crash::point()?;
         tx.commit()?;
         dropped
     };
@@ -126,6 +127,7 @@ pub fn apply_at(
                 [clamp(skew), now() as i64],
             )?;
         }
+        crash::point()?;
         tx.commit()?;
     }
     let mut touched = BTreeSet::new();
@@ -149,7 +151,58 @@ pub fn apply_at(
         .unwrap_or(usize::MAX);
     recompute(db, &touched, day)?;
     crate::reminders::sync(db, false);
+    // The caller saves its change token after this returns. A crash just before that fetches again.
+    crash::point()?;
     Ok(out)
+}
+
+/// Test builds can stop an apply at any commit, as a crash would, to show that fetching again after a
+/// restart loses nothing and applies nothing twice (ticket 08). Release builds compile it to nothing.
+#[cfg(test)]
+pub mod crash {
+    use std::cell::Cell;
+
+    use crate::error::{AppError, Result};
+
+    thread_local! {
+        static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        static FIRED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Lets `commits` more commit points pass on this thread, then fails the next one. `None` disarms.
+    pub fn arm(commits: Option<usize>) {
+        LEFT.set(commits);
+        FIRED.set(false);
+    }
+
+    /// Whether the armed crash happened.
+    pub fn fired() -> bool {
+        FIRED.get()
+    }
+
+    /// Called just before each commit of an apply and once at its end.
+    pub(super) fn point() -> Result<()> {
+        match LEFT.get() {
+            Some(0) => {
+                LEFT.set(None);
+                FIRED.set(true);
+                Err(AppError::Busy)
+            }
+            Some(left) => {
+                LEFT.set(Some(left - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(not(test))]
+mod crash {
+    #[inline(always)]
+    pub(super) fn point() -> crate::error::Result<()> {
+        Ok(())
+    }
 }
 
 /// How many more passes an apply makes over records that wait for a parent.
@@ -252,16 +305,22 @@ fn apply_group(
             for (parked_id, record) in &records {
                 match parked_id {
                     Some(id) => {
-                        tx.execute(
+                        let cbor = record.encode()?;
+                        let still = tx.execute(
                             "UPDATE sync_parked SET at = CASE WHEN reason = 'waiting' THEN at ELSE ?2 END,
-                                reason = 'waiting', ahead_ms = 0 WHERE id = ?1",
-                            [*id, now() as i64],
+                                reason = 'waiting', ahead_ms = 0 WHERE id = ?1 AND record = ?3",
+                            rusqlite::params![*id, now() as i64, cbor.as_slice()],
                         )?;
+                        // A purge earlier in this apply dropped it: it is out of date and waits for nothing.
+                        if still == 0 {
+                            continue;
+                        }
                     }
                     None => park(&tx, record, "waiting", 0)?,
                 }
                 repair::waiting(&tx, &record.table, &record.id)?;
             }
+            crash::point()?;
             tx.commit()?;
             Ok(())
         }
@@ -290,11 +349,16 @@ fn write_group(
     let mut done = Group::default();
     let mut touched = vec![];
     for (parked_id, record) in records {
-        let change = merge(&applying.tx, record, applying.now())?;
         if let Some(id) = parked_id {
-            applying.tx.execute("DELETE FROM sync_parked WHERE id = ?1", [id])?;
+            // A purge earlier in this apply may have dropped the parked copy. It is out of date then, and
+            // applying it would bring back a row the purge left no trace of here.
+            if !take_parked(&applying.tx, *id, record)? {
+                done.unchanged += 1;
+                continue;
+            }
             repair::arrived(&applying.tx, &record.table, &record.id)?;
         }
+        let change = merge(&applying.tx, record, applying.now())?;
         let Some(change) = change else {
             done.unchanged += 1;
             continue;
@@ -322,6 +386,7 @@ fn write_group(
         repair::folder_cycles(&applying.tx)?;
     }
     repair::adopt(&applying.tx, &touched)?;
+    crash::point()?;
     applying.commit(None)?;
     Ok(done)
 }
@@ -414,6 +479,13 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
     if let Some(stone) = &record.tombstone {
         let gone = row.is_some() && newest_local.is_none_or(|at| at < stone.purged);
         let sql = format!("DELETE FROM main.{} WHERE {}", spec.name, where_key(spec));
+        // A row that stays keeps only the removal clock: the tombstone carries no values for its others.
+        let kept = purge_only(stone.purged);
+        let remote = if gone || row.is_none() {
+            remote
+        } else {
+            Remote { table: spec.name, row_id: &record.id, clocks: &kept }
+        };
         apply_remote(tx, &remote, || {
             if gone {
                 // A document's file goes with its version, as in a local purge.
@@ -435,10 +507,11 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
     let Some(row) = row else {
         if records::TABLES.contains(&spec.name) {
             // A record row purged here comes back only when another device restored it after the trash
-            // the purge saw, and the purge wasn't the passphrase purge. Otherwise the tombstone goes out
-            // again, over the row that came back.
+            // the purge saw, and the purge wasn't the passphrase purge, or when the row is a new one made
+            // after the purge. Otherwise the tombstone goes out again, over the row that came back.
             if let Some(mine) = super::tombstone(tx, spec.name, &record.id)?
                 && !restored(&mine, record.clocks.get("trash"))
+                && !made_after(&mine, record.clocks.get(CREATED))
             {
                 apply_remote(tx, &remote, || Ok(()))?;
                 super::set_dirty(tx, spec.name, &record.id, true)?;
@@ -450,6 +523,15 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
             // Other rows come back when made later.
             apply_remote(tx, &remote, || Ok(()))?;
             return Ok(None);
+        }
+        // The row is gone here. The clocks it left belong to values that went with it, so only the removal
+        // clock stays. Kept, they would give the arriving values the clocks of edits they don't hold.
+        if !local.is_empty() {
+            let kept = local.get(PURGED).map_or_else(|| "{}".to_owned(), |at| purge_only(*at));
+            tx.execute(
+                "UPDATE sync_row SET clocks = ?3 WHERE tbl = ?1 AND row_id = ?2",
+                [spec.name, record.id.as_str(), kept.as_str()],
+            )?;
         }
         return insert(tx, spec, record, &keys, &remote, now).map(Some);
     };
@@ -489,10 +571,18 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
             }
         }
     }
+    // This device holds a register newer than the record. The cloud copy then lacks it, which happens when
+    // a row comes back over an expiry tombstone from a device that never had that edit. Sending the row
+    // again puts the newer register back, so every device ends with it.
+    let behind =
+        local.iter().any(|(name, at)| name != PURGED && record.clocks.get(name).is_none_or(|r| r < at));
     if sets.is_empty() {
         apply_remote(tx, &remote, || Ok(()))?;
         if let Some(loss) = loss {
             repair::restamp_loss(tx, spec.name, &record.id, loss)?;
+        }
+        if behind {
+            super::set_dirty(tx, spec.name, &record.id, true)?;
         }
         return Ok(None);
     }
@@ -518,6 +608,9 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
     })?;
     if let Some(loss) = loss {
         repair::restamp_loss(tx, spec.name, &record.id, loss)?;
+    }
+    if behind {
+        super::set_dirty(tx, spec.name, &record.id, true)?;
     }
     let trashed = sets.iter().find(|(c, _)| *c == "deleted_at").map(|(_, v)| *v != Sql::Null);
     let action = match trashed {
@@ -552,11 +645,23 @@ fn restored(stone: &Stone, trash: Option<&Hlc>) -> bool {
     !stone.passphrase && trash.is_some_and(|at| stone.base_trash.is_none_or(|base| *at > base))
 }
 
+/// The creation register of a record row. It is stamped once, when the row is made.
+const CREATED: &str = "created_at";
+
+/// Whether a row was made after the purge, so it is a new row and not the purged one coming back. Rows an
+/// automatic rule writes get the same id each time the same event happens (`records::automatic_id`), so
+/// a status history row can be written again under the id of one that was purged. Any purge, the
+/// passphrase purge too, leaves such a row alone: what it removed made no part of it.
+fn made_after(stone: &Stone, created: Option<&Hlc>) -> bool {
+    created.is_some_and(|at| *at > stone.purged)
+}
+
 /// Applies the tombstone of a record row (spec, "Trash and purge").
 ///
 /// A row this device never had: nothing happens and nothing is kept. A row purged here too: the stronger
 /// tombstone is kept. A row this device has: the local purge path runs, unless this device restored the
-/// row after the trash the expiry purge saw. Then the restore wins and the whole row goes out again.
+/// row after the trash the expiry purge saw, or the row here was made after the purge. Then the row wins
+/// and goes out again whole.
 fn purge(
     tx: &Connection,
     spec: &Table,
@@ -569,6 +674,7 @@ fn purge(
     let theirs = Stone { purged: stone.purged, base_trash: stone.base_trash, passphrase: stone.passphrase };
     // Older copies of the row waiting here are out of date now.
     tx.execute("DELETE FROM sync_parked WHERE tbl = ?1 AND row_id = ?2", [spec.name, record.id.as_str()])?;
+    repair::arrived(tx, spec.name, &record.id)?;
     if !exists {
         if super::tombstone(tx, spec.name, &record.id)?.is_some() {
             apply_remote(tx, remote, || Ok(()))?;
@@ -576,9 +682,12 @@ fn purge(
         }
         return Ok(None);
     }
-    if restored(&theirs, local.get("trash")) {
+    if restored(&theirs, local.get("trash")) || made_after(&theirs, local.get(CREATED)) {
         // The purge clock is kept beside this device's own, and the row is sent again over the tombstone.
-        apply_remote(tx, remote, || Ok(()))?;
+        // Only that clock: the tombstone has no values for its other clocks, and taking them would give
+        // this device's values the clocks of edits it never saw.
+        let kept = purge_only(stone.purged);
+        apply_remote(tx, &Remote { table: spec.name, row_id: &record.id, clocks: &kept }, || Ok(()))?;
         super::set_dirty(tx, spec.name, &record.id, true)?;
         return Ok(None);
     }
@@ -590,6 +699,11 @@ fn purge(
     // This device now holds what the cloud holds, even if it had an edit waiting to go.
     super::set_dirty(tx, spec.name, &record.id, false)?;
     Ok(Some(Change { action: PURGE, fields: vec![], customers: vec![] }))
+}
+
+/// A clock map with only the removal clock.
+fn purge_only(purged: Hlc) -> String {
+    clocks_json(&BTreeMap::from([(PURGED.to_owned(), purged)]))
 }
 
 /// Whether a uniqueness rule covers the table.
@@ -706,6 +820,7 @@ fn recompute(db: &mut Connection, touched: &BTreeSet<String>, day: NaiveDate) ->
             customers::evaluate_status_on(&batch, id, None, day)?;
         }
     }
+    crash::point()?;
     batch.commit(None)?;
     Ok(())
 }
@@ -717,6 +832,18 @@ fn park(tx: &Connection, record: &Record, reason: &str, ahead: u64) -> Result<()
         rusqlite::params![record.table, record.id, reason, clamp(ahead), cbor.as_slice(), now() as i64],
     )?;
     Ok(())
+}
+
+/// Takes a parked record out, if the row `id` still holds it. Ids of `sync_parked` are used again: when a
+/// purge in this apply drops the parked copy, a record parked after it can get the same id, and taking that
+/// one out instead would lose it.
+fn take_parked(tx: &Connection, id: i64, record: &Record) -> Result<bool> {
+    let cbor = record.encode()?;
+    let taken = tx.execute(
+        "DELETE FROM sync_parked WHERE id = ?1 AND record = ?2",
+        rusqlite::params![id, cbor.as_slice()],
+    )?;
+    Ok(taken > 0)
 }
 
 fn unpark(db: &Connection, id: i64) -> Result<()> {

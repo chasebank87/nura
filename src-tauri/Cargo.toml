@@ -60,6 +60,8 @@ strip = true
 tempfile = "3"
 # `mock_app` gives the capture test real command state without a window.
 tauri = { version = "2", features = ["test"] }
+# The convergence suite (ticket 08) generates command lists and shrinks a failure to a short one.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Argon2 and SQLCipher are too slow unoptimized.
 [profile.dev.package."*"]

@@ -5,6 +5,11 @@
 //! one counter, which also orders changes: a change token is the highest tag a replica has seen. A save
 //! that names an older tag than the server holds is refused with the server's copy, as CloudKit's
 //! `serverRecordChanged` is.
+//!
+//! The network between a replica and the cloud can fail the way ticket 08's suite needs: `push_with` drops
+//! a save, loses its answer, or crashes the device after the save, and `pull_with` delays part of a fetch,
+//! reorders and repeats records, loses the fetch, or crashes the device before or during the apply. A
+//! crash keeps what the vault committed and forgets the rest (`restart`).
 
 use std::{
     collections::BTreeMap,
@@ -15,7 +20,7 @@ use chrono::NaiveDate;
 use rusqlite::Connection;
 
 use super::{
-    apply::{Applied, Devices, apply_at},
+    apply::{Applied, Devices, apply_at, crash},
     hlc,
     keys::{SyncKeys, Zone},
     record::{self, Record},
@@ -96,6 +101,70 @@ impl FakeCloud {
     }
 }
 
+/// What the network does with one save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// Saved, and the device hears back.
+    Deliver,
+    /// Lost on the way: nothing is saved, and the row waits for a later push.
+    Drop,
+    /// Saved, but the answer is lost. The row stays dirty and the device doesn't learn the new tag.
+    LoseAck,
+    /// Saved, then the device dies before it marks the row sent.
+    Crash,
+}
+
+/// How one fetch goes wrong, if it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fail {
+    #[default]
+    None,
+    /// The fetch fails. Nothing changes, and the next fetch starts from the same token.
+    Lost,
+    /// The device dies after the records arrive and before it applies them.
+    BeforeApply,
+    /// The device dies inside the apply, after this many of its commit points.
+    InApply(usize),
+}
+
+/// How the records of one fetch arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Delivery {
+    /// Only this share (out of 255) of the changes waiting on the server arrives now, oldest first. The
+    /// rest come with a later fetch. `None` delivers everything.
+    pub share: Option<u8>,
+    /// Shuffles the records before they apply. 0 keeps the server's order.
+    pub shuffle: u64,
+    /// Every `repeat`-th record arrives twice. 0 repeats none.
+    pub repeat: usize,
+    pub fail: Fail,
+}
+
+/// Whether a push or a pull ran to the end, or the device crashed and restarted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// The fetch was lost. Nothing changed.
+    Lost,
+    Crashed,
+}
+
+/// A tiny deterministic shuffle, for test delivery order only.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    if seed == 0 {
+        return;
+    }
+    let mut state = seed;
+    for at in (1..items.len()).rev() {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let other = usize::try_from(state % (at as u64 + 1)).unwrap_or(0);
+        items.swap(at, other);
+    }
+}
+
 /// The vault identity that every replica of one vault shares.
 pub fn shared_keys() -> (Key, String) {
     (Key::random(), uuid::Uuid::new_v4().to_string())
@@ -114,6 +183,9 @@ pub struct Replica {
     pub devices: Devices,
     /// This device's local date, for the status rule after an apply.
     pub day: NaiveDate,
+    /// The token and tags as the device last saved them to disk. A crash goes back to these.
+    saved_token: u64,
+    saved_tags: BTreeMap<String, u64>,
 }
 
 impl Replica {
@@ -132,7 +204,21 @@ impl Replica {
             tags: BTreeMap::new(),
             devices,
             day: crate::records::today(),
+            saved_token: 0,
+            saved_tags: BTreeMap::new(),
         }
+    }
+
+    /// A crash and a fresh start: what the vault committed stays, the token and tags go back to what was
+    /// saved, the clock starts again from the vault, and the unlock rules run as an unlock runs them.
+    pub fn restart(&mut self) -> Result<()> {
+        self.token = self.saved_token;
+        self.tags = self.saved_tags.clone();
+        super::attach(&self.db)?;
+        crate::records::forget_images(&self.db)?;
+        crate::records::policies::end_passed_on(&mut self.db, self.day)?;
+        crate::records::customers::evaluate_all_on(&mut self.db, self.day)?;
+        Ok(())
     }
 
     pub fn device(&self) -> u64 {
@@ -163,8 +249,16 @@ impl Replica {
     /// Sends every dirty row. A conflict merges the server's copy first and sends again. Returns how many
     /// records were saved.
     pub fn push(&mut self) -> Result<usize> {
-        let zone = self.zone();
         let mut sent = 0;
+        self.push_with(|_| Fate::Deliver, &mut sent)?;
+        Ok(sent)
+    }
+
+    /// Sends every dirty row, with `fate` deciding what happens to the n-th save. `sent` counts the saves
+    /// the device heard back about.
+    pub fn push_with(&mut self, mut fate: impl FnMut(usize) -> Fate, sent: &mut usize) -> Result<Outcome> {
+        let zone = self.zone();
+        let mut attempt = 0;
         for (table, row_id) in super::dirty(&self.db)? {
             loop {
                 let clocks: String = self.db.query_row(
@@ -174,12 +268,27 @@ impl Replica {
                 )?;
                 let Some(record) = Record::read(&self.db, &table, &row_id)? else { break };
                 let sealed = record::seal(&self.keys, &record)?;
-                match self.cloud.save(&zone, &sealed.name, sealed.bytes, self.tags.get(&sealed.name).copied())
-                {
+                let what = fate(attempt);
+                attempt += 1;
+                if what == Fate::Drop {
+                    break;
+                }
+                let saved =
+                    self.cloud.save(&zone, &sealed.name, sealed.bytes, self.tags.get(&sealed.name).copied());
+                match what {
+                    Fate::LoseAck => break,
+                    Fate::Crash => {
+                        self.restart()?;
+                        return Ok(Outcome::Crashed);
+                    }
+                    Fate::Deliver | Fate::Drop => {}
+                }
+                match saved {
                     Saved::Done(tag) => {
-                        self.tags.insert(sealed.name, tag);
+                        self.tags.insert(sealed.name.clone(), tag);
+                        self.saved_tags.insert(sealed.name, tag);
                         super::mark_sent(&self.db, &table, &row_id, &clocks)?;
-                        sent += 1;
+                        *sent += 1;
                         break;
                     }
                     Saved::Conflict(server) => {
@@ -190,21 +299,65 @@ impl Replica {
                 }
             }
         }
-        Ok(sent)
+        Ok(Outcome::Done)
     }
 
     /// Fetches and applies every change since the last fetch.
     pub fn pull(&mut self) -> Result<Applied> {
+        let mut applied = Applied::default();
+        self.pull_with(Delivery::default(), &mut applied)?;
+        Ok(applied)
+    }
+
+    /// Fetches and applies changes since the last fetch, delivered as `how` says. The token and tags are
+    /// saved only after the apply, so a crash before then fetches the same changes again.
+    pub fn pull_with(&mut self, how: Delivery, applied: &mut Applied) -> Result<Outcome> {
+        if how.fail == Fail::Lost {
+            return Ok(Outcome::Lost);
+        }
         let zone = self.zone();
-        let (changes, token) = self.cloud.changes_since(&zone, self.token);
+        let (mut changes, last) = self.cloud.changes_since(&zone, self.token);
+        let token = match how.share {
+            Some(share) if last > self.token => {
+                let cut = self.token + ((last - self.token) * u64::from(share)).div_ceil(255);
+                changes.retain(|(_, stored)| stored.tag <= cut);
+                cut
+            }
+            _ => last,
+        };
         let mut records = vec![];
         for (name, stored) in changes {
             self.tags.insert(name.clone(), stored.tag);
             records.push(record::open(&self.keys, &zone, &name, &stored.bytes)?);
         }
-        let applied = self.apply(records)?;
+        if how.repeat > 0 {
+            let again: Vec<Record> = records.iter().step_by(how.repeat).cloned().collect();
+            records.extend(again);
+        }
+        shuffle(&mut records, how.shuffle);
+        let result = match how.fail {
+            Fail::BeforeApply => {
+                self.restart()?;
+                return Ok(Outcome::Crashed);
+            }
+            Fail::InApply(commits) => {
+                crash::arm(Some(commits));
+                let result = self.apply(records);
+                let fired = crash::fired();
+                crash::arm(None);
+                if fired {
+                    self.restart()?;
+                    return Ok(Outcome::Crashed);
+                }
+                result
+            }
+            Fail::None | Fail::Lost => self.apply(records),
+        };
+        *applied = result?;
         self.token = token;
-        Ok(applied)
+        self.saved_token = token;
+        self.saved_tags = self.tags.clone();
+        Ok(Outcome::Done)
     }
 
     /// Fetches, then sends.

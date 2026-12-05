@@ -173,7 +173,8 @@ const TYPED: &[&str] = &["activity", "plan", "customer_interest"];
 
 /// Moves every record that names a type that lost its name, in Trash or not, to the type that kept it.
 /// A moved row that now breaks a pair rule goes through `make_room` like any other. A losing type that is
-/// live again, because someone brought it back from Trash after freeing the name, keeps its records.
+/// live again, because someone brought it back from Trash after freeing the name, keeps its records, and
+/// so does one whose winner was purged.
 pub fn follow_redirects(tx: &Connection) -> Result<()> {
     let redirects: Vec<(String, String, String)> = tx
         .prepare_cached("SELECT tbl, from_id, to_id FROM sync_redirect")?
@@ -190,7 +191,10 @@ pub fn follow_redirects(tx: &Connection) -> Result<()> {
             &format!("SELECT count(*) FROM {kind} WHERE id = ?1 AND deleted_at IS NULL"),
             [&from],
         )?;
-        if live > 0 {
+        // A type that kept the name and was purged since takes no records: they would name a row that is
+        // gone. They stay with the losing type, as on a device that never saw the two collide.
+        let kept = records::count(tx, &format!("SELECT count(*) FROM {kind} WHERE id = ?1"), [&to])?;
+        if live > 0 || kept == 0 {
             continue;
         }
         for (child, column) in references(kind) {

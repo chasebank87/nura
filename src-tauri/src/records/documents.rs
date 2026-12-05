@@ -343,7 +343,7 @@ fn link(db: &mut Connection, ids: Vec<String>, to: &Link) -> Result<Receipt> {
 
 // Folders
 
-fn save_folder(
+pub(crate) fn save_folder(
     db: &mut Connection,
     id: Option<String>,
     mut patch: Row,
@@ -365,10 +365,12 @@ fn save_folder(
     let merged =
         |field: &str| patch.get(field).or(before.get(field)).and_then(Value::as_str).map(str::to_owned);
     let parent = merged("parent_id");
-    // A folder can't go inside itself.
+    // A folder can't go inside itself. The walk stops at a folder it has seen, so a loop already in the
+    // tree can't hold it forever.
     let mut up = parent.clone();
+    let mut seen = std::collections::BTreeSet::new();
     while let Some(folder) = up {
-        if Some(&folder) == id.as_ref() {
+        if Some(&folder) == id.as_ref() || !seen.insert(folder.clone()) {
             return invalid("parent_id", Reason::NotAllowed);
         }
         up = live(&batch.tx, "folder", &folder)?["parent_id"].as_str().map(str::to_owned);
@@ -421,7 +423,7 @@ fn preview_folder(db: &Connection, id: &str) -> Result<Value> {
 }
 
 /// Removes a folder. What is inside moves up one level, or goes to Trash with it.
-fn delete_folder(db: &mut Connection, id: &str, contents: &str) -> Result<Receipt> {
+pub(crate) fn delete_folder(db: &mut Connection, id: &str, contents: &str) -> Result<Receipt> {
     one_of(&row! { "contents" => contents }, "contents", &["up", "trash"])?;
     let folder = live(db, "folder", id)?;
     let batch = Batch::begin(db, &format!("Delete folder {}", folder["name"].as_str().unwrap_or_default()))?;

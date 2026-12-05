@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// No uniqueness rule is broken: for each, no two covered live rows share a key.
-fn rules_hold(db: &Connection) {
+pub(super) fn rules_hold(db: &Connection) {
     for rule in trash::UNIQUE {
         let rows =
             records::rows(db, &format!("SELECT * FROM {} WHERE deleted_at IS NULL", rule.table), []).unwrap();
