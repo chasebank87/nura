@@ -127,5 +127,5 @@
 
 <style>
   .item { display: grid; justify-items: start; gap: 2px; padding: 10px 12px; border-radius: 22px; background: var(--background); transition: background-color 0.15s; }
-  .item:hover { background: color-mix(in srgb, var(--section) 7%, var(--background)); }
+  @media (hover: hover) { .item:hover { background: color-mix(in srgb, var(--section) 7%, var(--background)); } }
 </style>

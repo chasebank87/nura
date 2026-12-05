@@ -98,7 +98,7 @@
   .folder { position: relative; display: grid; gap: 2px; padding: 60px 20px 18px; text-align: left; border-radius: 24px; }
   .folder svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--section-soft); }
   .folder .flap { fill: var(--section); opacity: 0.32; transform-origin: 50% 100%; transition: transform 0.35s cubic-bezier(0.3, 1.6, 0.5, 1); }
-  .folder:hover .flap { transform: skewX(-5deg) scaleY(0.9); }
+  @media (hover: hover) { .folder:hover .flap { transform: skewX(-5deg) scaleY(0.9); } }
   .folder b, .folder span { position: relative; }
   @media (prefers-reduced-motion: reduce) { .folder .flap { transition: none; } .folder:hover .flap { transform: none; } }
 </style>

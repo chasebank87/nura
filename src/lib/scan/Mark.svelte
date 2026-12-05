@@ -101,7 +101,7 @@
 
 <style>
   .both { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-  .scroll { max-height: calc(100vh - 300px); overflow: auto; border-radius: 20px; background: var(--muted); }
+  .scroll { max-height: calc(100dvh - 300px); overflow: auto; border-radius: 20px; background: var(--muted); }
   .sheet { position: relative; background: #fff; cursor: copy; touch-action: none; }
   img { display: block; width: 100%; height: 100%; }
   .start { position: absolute; left: 0; width: 100%; background: #c14d9b24; border-left: 5px solid #a53782; pointer-events: none; }

@@ -538,9 +538,9 @@
   .review { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 12px; align-items: start; }
   .people { position: sticky; top: 0; display: grid; gap: 7px; min-width: 0; }
   .tight { min-height: 25px; padding: 3px 8px; font-size: 12px; }
-  .rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: max(260px, calc(100vh - 320px)); overflow: auto; padding: 3px; align-content: start; }
+  .rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: max(260px, calc(100dvh - 320px)); overflow: auto; padding: 3px; align-content: start; }
   .row { display: flex; gap: 8px; align-items: center; width: 100%; min-width: 0; padding: 4px 8px 4px 12px; border-radius: 99px; text-align: left; font-size: 14px; font-weight: 600; }
-  .row:hover { background: var(--card); }
+  @media (hover: hover) { .row:hover { background: var(--card); } }
   .row[aria-current] { background: var(--card); box-shadow: inset 0 0 0 2px var(--section); }
   .tag { flex: none; min-width: 22px; padding: 0 7px; border-radius: 99px; font-size: 12px; font-weight: 800; text-align: center; background: var(--muted); color: var(--muted-foreground); }
   .tag.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, var(--card)); }
@@ -550,7 +550,7 @@
   .person:focus { outline: none; }
   .step { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .step + .step { border-radius: var(--pebble-3); }
-  .step:hover { border-radius: var(--pebble-2); }
+  @media (hover: hover) { .step:hover { border-radius: var(--pebble-2); } }
   .step.small { width: 26px; height: 26px; }
   .strips { display: grid; gap: 4px; }
   .values { display: grid; grid-template-columns: 1.35fr 0.8fr 0.95fr 1.7fr; gap: 6px 8px; }

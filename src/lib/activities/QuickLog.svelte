@@ -158,13 +158,14 @@
 </Dialog.Root>
 
 <style>
-  :global([data-slot="dialog-content"].quick) { max-height: calc(100vh - 2rem); overflow: auto; }
+  :global([data-slot="dialog-content"].quick) { max-height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem); overflow: auto; }
   .kind { display: flex; align-items: center; gap: 8px; padding: 5px 14px 5px 8px; border-radius: 99px; background: var(--secondary); font-weight: 600; transition: scale 0.5s var(--ease-blubber); }
   .kind:has(:checked) { background: var(--section-soft); outline: 2px solid var(--section); }
   .kind:has(:focus-visible) { outline: 3px solid var(--ring); outline-offset: 2px; }
   .kind:active { scale: 0.96; }
   .full { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--muted-foreground); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
-  .full:hover { color: var(--foreground); }
+  @media (hover: hover) { .full:hover { color: var(--foreground); } }
+  @media (pointer: coarse) { .kind, .full { min-height: 44px; } }
   kbd { margin-left: 6px; font: inherit; font-size: 12px; opacity: 0.7; }
   @media (prefers-reduced-motion: reduce) { .kind { transition: none; } .kind:active { scale: none; } }
 </style>

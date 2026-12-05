@@ -31,7 +31,7 @@
   .actions { position: relative; display: flex; flex-wrap: wrap; gap: 8px; }
   /* Solid, so the drawing never shows through a label. */
   .actions :global([data-slot="button"]:is([data-variant="ghost"], [data-variant="secondary"])) { background-color: var(--card); }
-  .actions :global([data-slot="button"]:is([data-variant="ghost"], [data-variant="secondary"]):hover) { background-color: var(--accent); }
+  @media (hover: hover) { .actions :global([data-slot="button"]:is([data-variant="ghost"], [data-variant="secondary"]):hover) { background-color: var(--accent); } }
   .actions :global([data-slot="button"]:is(:disabled, [aria-disabled="true"])) { background-color: var(--muted); color: var(--muted-foreground); opacity: 1; }
   .peek { position: absolute; right: 24px; bottom: -6px; }
   .art { position: absolute; right: 0; top: 0; height: 100%; width: 330px; fill: none; stroke: var(--section); stroke-width: 4; stroke-linecap: round; opacity: 0.32; }

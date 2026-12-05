@@ -187,8 +187,10 @@
 		@apply hover:-translate-y-1 motion-reduce:hover:translate-y-0;
 		transition: translate 0.35s cubic-bezier(0.3, 1.3, 0.5, 1), box-shadow 0.25s, scale 0.5s var(--ease-blubber);
 	}
-	.lift:hover {
-		box-shadow: var(--shadow-lift);
+	@media (hover: hover) {
+		.lift:hover {
+			box-shadow: var(--shadow-lift);
+		}
 	}
 	.note {
 		@apply rounded-3xl px-4 py-3;
@@ -259,8 +261,10 @@
 		background-size: 5px 5px;
 		background-repeat: no-repeat;
 	}
-	.select:hover:not(:disabled) {
-		border-color: color-mix(in srgb, var(--section) 40%, var(--input));
+	@media (hover: hover) {
+		.select:hover:not(:disabled) {
+			border-color: color-mix(in srgb, var(--section) 40%, var(--input));
+		}
 	}
 	.select:focus-visible {
 		@apply border-ring ring-3 ring-ring;
@@ -357,6 +361,18 @@
 	font-weight: 800;
 }
 
+/* The toast's button keeps its pill, and an invisible ring makes it 44 points for a finger. */
+@media (pointer: coarse) {
+	[data-sonner-toaster] [data-sonner-toast].cn-toast [data-button] {
+		position: relative;
+	}
+	[data-sonner-toaster] [data-sonner-toast].cn-toast [data-button]::after {
+		content: "";
+		position: absolute;
+		inset: -8px -4px;
+	}
+}
+
 /* Dialogs match the app's panels and settle in with a light spring. These come from a library, so the rules sit outside layers. */
 [data-slot="dialog-content"] {
 	border-radius: 2rem;
@@ -386,7 +402,7 @@
 	transition: none !important;
 }
 /* With motion off or reduced, presses don't scale, dialogs don't spring, and no component transition outlasts the setting. */
-:root[data-motion="off"] :active {
+:root[data-motion="off"] :is(:active, [data-press]) {
 	scale: none !important;
 }
 :root[data-motion="off"] [data-slot="dialog-content"][data-open] {
@@ -404,7 +420,7 @@
 	*::after {
 		transition-duration: 0s !important;
 	}
-	:active {
+	:is(:active, [data-press]) {
 		scale: none !important;
 	}
 	[data-slot="dialog-content"][data-open] {
@@ -424,6 +440,73 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 }
+
+/* The touch layer. Everything here needs a coarse pointer, so the Mac never sees it. */
+@media (pointer: coarse) {
+	/* The press comes from a class that src/lib/app/touch.ts sets on pointerdown and drops when a scroll starts,
+	   because iOS keeps :active on a button that a scroll began on. */
+	:where(button, [role="button"], [role="tab"], [data-slot="button"], nav a, summary):where(:active:not(:disabled, [aria-disabled="true"])) {
+		scale: none;
+	}
+	:where(button, [role="button"], [role="tab"], [data-slot="button"], nav a, [role="navigation"] a, summary):where([data-press]) {
+		scale: 1.015 0.93;
+	}
+	[data-slot="button"][data-press] {
+		box-shadow: none;
+	}
+	/* Fingers need 44 points. */
+	[data-slot="button"] {
+		min-height: 44px;
+		min-width: 44px;
+	}
+	:is(button, a).pill {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 44px;
+	}
+	/* 16px text stops iOS zooming into a field when it gets focus. */
+	input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"]),
+	select,
+	.select {
+		min-height: 44px;
+		font-size: 16px;
+	}
+	textarea {
+		font-size: 16px;
+	}
+	summary {
+		min-height: 44px;
+		align-content: center;
+	}
+	/* A checkbox or radio is tapped through its label, so the label row gets the height. */
+	label:has(> :is(input[type="checkbox"], input[type="radio"])) {
+		min-height: 44px;
+	}
+	label.flex:has(> :is(input[type="checkbox"], input[type="radio"])):not(.items-start) {
+		align-items: center;
+	}
+	/* Small round things stay small. An invisible ring grows their tap area to 44 points. */
+	:where(.tick, .reach, [data-slot="checkbox"], [data-slot="switch"]) {
+		position: relative;
+	}
+	:is(.tick, .reach, [data-slot="checkbox"], [data-slot="switch"])::after {
+		content: "";
+		position: absolute;
+		inset: min(0px, calc((100% - 44px) / 2));
+	}
+	/* ⌘ hints mean nothing without a keyboard. They come back once a hardware keyboard is used. */
+	:root:not([data-keyboard]) kbd {
+		display: none;
+	}
+	/* Dialogs sit in what the on-screen keyboard leaves visible. touch.ts keeps these numbers. */
+	[data-slot="dialog-content"] {
+		top: calc(var(--vv-top, 0px) + (env(safe-area-inset-top) + var(--vv-height, 100dvh) - env(safe-area-inset-bottom)) / 2);
+		max-height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 1rem);
+		overflow: auto;
+		overscroll-behavior: contain;
+	}
+}
 @container page (width < 500px) {
 	.card {
 		padding: 1rem;
@@ -434,7 +517,8 @@
 /* iOS gives date and time inputs a wide minimum size of their own. Keep them inside their card. Touch screens only, so the Mac keeps its native date fields. */
 @media (pointer: coarse) {
 	input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"]) {
-		min-width: 0;
+		/* An empty field has no width of its own once its native look is gone, so it keeps room for a date. */
+		min-width: 9rem;
 		max-width: 100%;
 		-webkit-appearance: none;
 		appearance: none;

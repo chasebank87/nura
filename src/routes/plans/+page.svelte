@@ -51,8 +51,8 @@
           {#each years(all) as y (y)}<option value={yearName(y)}>{yearName(y)}</option>{/each}
         </select>
       </label>
-      <a class="text-sm underline" href="/settings/plan-types">Plan types</a>
-      <a class="text-sm underline" href="/settings/plan-data">CMS plan data</a>
+      <a class="reach text-sm underline" href="/settings/plan-types">Plan types</a>
+      <a class="reach text-sm underline" href="/settings/plan-data">CMS plan data</a>
     </div>
     <DataList name="plans" extra={{ year }} onextra={(e) => (year = e.year ?? "all")} rows={all.filter((p) => year === "all" || yearName(p.plan_year) === year)} {columns} filters={filters(all, types)}
       find={(p) => `${p.name} ${p.carrier} ${p.type_name} ${cmsId(p) ?? ""}`} href={(p) => `/plans/${p.id}`}>

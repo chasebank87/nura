@@ -180,7 +180,7 @@
   .tools { display: flex; gap: 4px; }
   .tools button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .tools button:nth-child(even) { border-radius: var(--pebble-3); }
-  .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); }
-  .tools button:hover:not(:disabled) { background: var(--accent); }
+  @media (hover: hover) { .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); } }
+  @media (hover: hover) { .tools button:hover:not(:disabled) { background: var(--accent); } }
   .tools button:disabled { color: var(--muted-foreground); opacity: 0.55; }
 </style>

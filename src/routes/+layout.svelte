@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { scroller } from "$lib/app/scroll";
   import Shell from "$lib/app/Shell.svelte";
+  import { watchTouch } from "$lib/app/touch";
   import Nura from "$lib/nura/Nura.svelte";
   import Sea from "$lib/nura/Sea.svelte";
   import { asError, explain, vault, type Status } from "$lib/vault/api";
@@ -26,6 +27,7 @@
     }
   }
 
+  onMount(watchTouch);
   onMount(async () => {
     await refresh();
     settingUp = status?.state === "new";

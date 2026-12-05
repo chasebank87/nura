@@ -31,7 +31,8 @@
 <style>
   .river { overflow: visible; }
   path { transition: opacity 0.2s; }
-  a:hover path, a:focus-visible path { opacity: 0.82; }
+  a:focus-visible path { opacity: 0.82; }
+  @media (hover: hover) { a:hover path { opacity: 0.82; } }
   a:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; border-radius: 20px; }
   text { text-anchor: middle; font-weight: 800; fill: var(--foreground); pointer-events: none; }
   .inside { fill: var(--primary-foreground); }

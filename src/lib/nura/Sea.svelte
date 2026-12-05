@@ -29,7 +29,7 @@
 </main>
 
 <style>
-  .sea { position: relative; min-height: 100vh; overflow: hidden; display: grid; place-items: center; padding: 40px 24px 140px; background: linear-gradient(#b7dffb, #e7edff 55%, #fde6f1); color: #352d48; }
+  .sea { position: relative; min-height: 100dvh; overflow: hidden; display: grid; place-items: center; padding: 40px 24px 140px; background: linear-gradient(#b7dffb, #e7edff 55%, #fde6f1); color: #352d48; }
   .content { position: relative; display: grid; justify-items: center; gap: 16px; width: 100%; text-align: center; }
   .art { position: absolute; inset: 0; width: 100%; height: 100%; }
   .night { display: none; fill: #fff; }

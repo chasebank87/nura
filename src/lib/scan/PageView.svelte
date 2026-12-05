@@ -54,12 +54,12 @@
 
 <style>
   .frame { position: relative; min-width: 0; }
-  .view { max-height: clamp(300px, calc(100vh - 210px), 1000px); overflow: auto; border-radius: 24px; background: var(--muted); }
+  .view { max-height: clamp(300px, calc(100dvh - 210px), 1000px); overflow: auto; border-radius: 24px; background: var(--muted); }
   .sheet { position: relative; background: #fff; }
   img { display: block; width: 100%; height: 100%; user-select: none; }
   .band { position: absolute; border-radius: 10px; background: #c14d9b1f; box-shadow: 0 0 0 3px #a53782; transition: all 0.25s cubic-bezier(0.2, 1.1, 0.4, 1); }
   .spot { position: absolute; border-radius: 6px; border: 2px solid transparent; }
-  .spot:hover { border-color: #a53782; }
+  @media (hover: hover) { .spot:hover { border-color: #a53782; } }
   /* The page is white in both themes, so these colors don't follow the theme. */
   .spot.open { border-color: #9a5b00; background: #ffb30033; border-style: dashed; }
   .spot.now { border-color: #9a5b00; background: #ffb3004d; box-shadow: 0 0 0 3px #9a5b0055; border-style: solid; }
@@ -67,7 +67,7 @@
   .tools { position: absolute; right: 22px; bottom: 14px; display: flex; gap: 6px; }
   .tools button { width: 34px; height: 34px; border-radius: var(--pebble-1); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); background: var(--card); color: var(--foreground); font-size: 19px; font-weight: 800; box-shadow: 0 2px 10px rgb(0 0 0 / 0.25); }
   .tools button:nth-child(even) { border-radius: var(--pebble-3); }
-  .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); }
+  @media (hover: hover) { .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); } }
   .tools button:disabled { color: var(--muted-foreground); }
   @media (prefers-reduced-motion: reduce) { .band { transition: none; } }
 </style>
