@@ -19,7 +19,7 @@ use super::{
 use crate::{records, row, vault::crypto::Key};
 
 /// What the CloudKit sync engine keeps on one device: the pending saves, each record's server tag and the change token.
-struct Engine {
+pub(super) struct Engine {
     cloud: FakeCloud,
     zone: String,
     pending: BTreeSet<String>,
@@ -31,7 +31,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(cloud: &FakeCloud, keys: &SyncKeys) -> Self {
+    pub(super) fn new(cloud: &FakeCloud, keys: &SyncKeys) -> Self {
         Self {
             cloud: cloud.clone(),
             zone: keys.zone_name(Zone::Data),
@@ -44,12 +44,12 @@ impl Engine {
     }
 
     /// `ns_sync_queue`: every outbox record becomes a pending save.
-    fn queue(&mut self, link: &Link) {
+    pub(super) fn queue(&mut self, link: &Link) {
         self.pending.extend(Folder::names(&link.folder.outbox()));
     }
 
     /// `sendChanges`: batches as `nextRecordZoneChangeBatch` builds them, saved one batch at a time.
-    fn send(&mut self, link: &Link) -> usize {
+    pub(super) fn send(&mut self, link: &Link) -> usize {
         if !self.online {
             return 0;
         }
@@ -92,7 +92,7 @@ impl Engine {
     }
 
     /// `fetchChanges`: every change since the token goes to the inbox.
-    fn pull(&mut self, link: &Link) -> usize {
+    pub(super) fn pull(&mut self, link: &Link) -> usize {
         if !self.online {
             return 0;
         }

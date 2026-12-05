@@ -214,7 +214,9 @@ pub fn settle(folder: &Folder, db: &Connection) -> Result<usize> {
 
 /// Sends every row again: after the zone was deleted, or after the iCloud account changed.
 pub fn resend_all(folder: &Folder, db: &Connection) -> Result<()> {
-    db.execute_batch("UPDATE sync_row SET dirty = 1 WHERE dirty = 0; DELETE FROM sync_out;")?;
+    db.execute_batch(
+        "UPDATE sync_row SET dirty = 1 WHERE dirty = 0; DELETE FROM sync_out; UPDATE sync_keyring SET dirty = 1;",
+    )?;
     Folder::clear(&folder.outbox())?;
     Folder::clear(&folder.sent())?;
     Folder::clear(&folder.conflicts())?;

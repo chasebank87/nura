@@ -7,11 +7,16 @@
   import Nura from "$lib/nura/Nura.svelte";
   import Sea from "$lib/nura/Sea.svelte";
   import Restore from "$lib/settings/Restore.svelte";
+  import { sync } from "$lib/settings/api";
   import { asError, explain, vault } from "./api";
+  import Join from "./Join.svelte";
 
   let { touchAvailable, done }: { touchAvailable: boolean; done: () => void } = $props();
 
-  let step = $state<"welcome" | "passphrase" | "touch" | "restore">("welcome");
+  let step = $state<"welcome" | "passphrase" | "touch" | "restore" | "join" | "pair">("welcome");
+  // Joining by pairing code needs a build that can reach iCloud. Without it, only a backup joins.
+  let canPair = $state(false);
+  void sync.pairAvailable().then((yes) => (canPair = yes), () => {});
   // A Mac without Touch ID has no third step.
   const steps = $derived(touchAvailable ? ["welcome", "passphrase", "touch"] : ["welcome", "passphrase"]);
   let passphrase = $state("");
@@ -68,11 +73,27 @@
     <h1>Hi, I'm Nura.</h1>
     <p class="max-w-sm">I'm a beluga, and I keep your book of business safe on {here}. Let's set up your vault.</p>
     <Button size="lg" onclick={() => (step = "passphrase")}>Create my vault</Button>
-    <Button variant="ghost" onclick={() => (step = "restore")}>Restore a backup</Button>
+    {#if canPair}
+      <Button variant="ghost" onclick={() => (step = "join")}>Join a vault</Button>
+    {:else}
+      <Button variant="ghost" onclick={() => (step = "restore")}>Restore a backup</Button>
+    {/if}
+  {:else if step === "join"}
+    <Nura size={120} />
+    <h1>Join a vault</h1>
+    <p class="max-w-sm">Use the vault you already have on another Mac, iPhone or iPad.</p>
+    <div class="grid gap-2">
+      <Button size="lg" onclick={() => (step = "pair")}>Use a pairing code</Button>
+      <Button variant="secondary" onclick={() => (step = "restore")}>Restore a backup</Button>
+      <Button variant="ghost" onclick={() => (step = "welcome")}>Back</Button>
+    </div>
+  {:else if step === "pair"}
+    <Nura prop="key" size={120} />
+    <Join done={finish} cancel={() => (step = "join")} />
   {:else if step === "restore"}
     <Nura size={120} />
     <h1>Restore a backup</h1>
-    <Restore hasVault={false} cancel={() => (step = "welcome")} />
+    <Restore hasVault={false} cancel={() => (step = canPair ? "join" : "welcome")} />
   {:else if step === "passphrase"}
     <Nura prop="key" size={120} />
     <h1>Pick a recovery passphrase</h1>

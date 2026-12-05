@@ -38,6 +38,20 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("window_close", "needs a real window; no vault access"),
     ("window_close_heard", "no vault access"),
     ("sync_turn_on", "needs a build with the iCloud entitlement; transport_tests run `Link::turn_on`"),
+    ("sync_pair_available", "reads the build's entitlement only"),
+    (
+        "sync_pair_offer",
+        "needs iCloud for the rendezvous; pairing_tests run `Offer` on a fake one; no vault write",
+    ),
+    ("sync_pair_offer_poll", "needs iCloud for the rendezvous; no vault access"),
+    ("sync_pair_offer_confirm", "needs iCloud; reads keys.json only, pairing_tests run `Offer::confirm`"),
+    ("sync_pair_cancel", "needs iCloud for the rendezvous; no vault access"),
+    ("sync_pair_join", "needs iCloud and a device with no vault; pairing_tests run `Joining`"),
+    ("sync_pair_join_poll", "needs iCloud for the rendezvous; no vault access"),
+    (
+        "sync_pair_join_finish",
+        "needs iCloud and a device with no vault; pairing_tests run `join_finish`, which stamps nothing",
+    ),
     ("vault_lock", "takes a Wry AppHandle to close windows; the test locks the vault the same way"),
     ("vault_unlock_touch", "needs Touch ID; unlocks like vault_unlock_passphrase, which runs"),
     ("vault_enable_touch", "needs Touch ID; writes keys.json only"),
@@ -293,6 +307,9 @@ fn every_command_stamps_every_synced_column_it_changes() {
     *run.last.borrow_mut() = Some(seeded);
 
     run.ok("sync_status", super::commands::sync_status(st()));
+    run.ok("sync_devices", super::commands::sync_devices(st()));
+    // No such device: the keyring is device-only, so this only checks that nothing synced is stamped.
+    run.any("sync_device_remove", super::commands::sync_device_remove(st(), "0000000000000000".into()));
     run.ok("vault_ping", async {
         vault::commands::vault_ping(st());
         Ok(())

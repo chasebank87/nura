@@ -48,6 +48,20 @@ pub enum AppError {
     NoSpace {
         needed: u64,
     },
+    /// Pairing: the code from the other device is more than 5 minutes old.
+    PairExpired,
+    /// Pairing: another device already used this code.
+    PairUsed,
+    /// Pairing: the 6-digit code typed on the member device is not the one this pairing made.
+    PairWrongCode,
+    /// Pairing: the member device said the codes didn't match, or stopped the pairing.
+    PairRefused,
+    /// Pairing: the text is not a pairing code from Nura.
+    PairInvalid,
+    /// iCloud couldn't be reached, with the kind of problem (`worker::problem_of`).
+    Cloud {
+        problem: &'static str,
+    },
     Storage,
 }
 

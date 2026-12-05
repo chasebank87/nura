@@ -111,6 +111,14 @@ impl Folder {
         }
     }
 
+    /// Removes everything in the folder: transport state left by an earlier vault in this data folder.
+    pub fn reset(&self) -> Result<()> {
+        match fs::remove_dir_all(&self.root) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => self.create(),
+        }
+    }
+
     /// The names of the files in `dir` that are record names, sorted.
     pub fn names(dir: &Path) -> Vec<String> {
         let mut out: Vec<String> = fs::read_dir(dir)

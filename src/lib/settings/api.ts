@@ -67,10 +67,58 @@ export type SyncStatus = {
   skew: { ahead_ms: number; at: number } | null;
 };
 
+export type Device = { id: string; name: string; platform: "mac" | "ios" | string; added: number; this: boolean };
+export type Hello = { name: string; platform: string };
+export type Offer = { text: string; qr: { size: number; path: string }; expires_at: number };
+export type OfferStage =
+  | { stage: "waiting" }
+  | { stage: "confirm"; device: Hello }
+  | { stage: "sent"; device: Hello }
+  | { stage: "done"; device: Hello };
+export type Join = { code: string; expires_at: number };
+
 export const sync = {
   status: () => call<SyncStatus>("sync_status"),
   turnOn: () => call<SyncStatus>("sync_turn_on"),
+  devices: () => call<Device[]>("sync_devices"),
+  removeDevice: (id: string) => call<Device[]>("sync_device_remove", { id }),
+  pairAvailable: () => call<boolean>("sync_pair_available"),
+  offer: () => call<Offer>("sync_pair_offer"),
+  offerPoll: () => call<OfferStage>("sync_pair_offer_poll"),
+  offerConfirm: (code: string) => call<OfferStage>("sync_pair_offer_confirm", { code }),
+  cancel: () => call<void>("sync_pair_cancel"),
+  join: (text: string) => call<Join>("sync_pair_join", { text }),
+  joinPoll: () => call<boolean>("sync_pair_join_poll"),
+  joinFinish: (passphrase: string) => call<void>("sync_pair_join_finish", { passphrase }),
 };
+
+/** Plain words for pairing problems. */
+export function sayPairing(raw: unknown): string {
+  const error = asError(raw) as AppError & { problem?: string };
+  switch (error.code) {
+    case "pair_expired":
+      return "This pairing code expired. Codes work for 5 minutes. Make a new one on the other device.";
+    case "pair_used":
+      return "This pairing code was already used. Make a new one on the other device.";
+    case "pair_wrong_code":
+      return "That code doesn't match the one on the new device. Nothing was shared. Start again with a new pairing code.";
+    case "pair_refused":
+      return "The other device stopped the pairing. Nothing was shared. Start again with a new pairing code.";
+    case "pair_invalid":
+      return "That isn't a Nura pairing code. Copy the whole code from the other device.";
+    case "already_exists":
+      return "This device already has a vault.";
+    case "cloud":
+      if (error.problem === "offline") return "iCloud can't be reached. Check the connection and try again.";
+      if (error.problem === "no_account") return "Sign in to iCloud with the same Apple Account on both devices.";
+      if (error.problem === "off") return "Turn on sync first.";
+      if (error.problem === "setup") return "This copy of Nura isn't set up for iCloud.";
+      return "iCloud didn't answer. Try again in a moment.";
+    case "not_found":
+      return "This pairing ended. Start again with a new pairing code.";
+  }
+  return say(raw);
+}
 
 export const history = (table: string, id: string) => call<Change[]>("record_history", { table, id });
 

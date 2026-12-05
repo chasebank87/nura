@@ -3,6 +3,7 @@
 # It needs the "Apple Development" certificate and the Mac development profile for com.chasebank87.nura,
 # which Xcode's automatic signing makes. Never publish this build.
 # Run two copies with their own data: NURA_DATA_DIR=<folder> <app>/Contents/MacOS/nura
+# NURA_FEATURES=live adds the two-Mac pairing driver (src-tauri/src/sync/live.rs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target="${CARGO_TARGET_DIR:-src-tauri/target}"
@@ -26,7 +27,7 @@ for candidate in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"
 done
 [[ -n "$profile" ]] || { echo "No Mac development profile for $app_id. Let Xcode make one with automatic signing." >&2; exit 1; }
 
-bun run tauri build --debug --bundles app
+bun run tauri build --debug --bundles app ${NURA_FEATURES:+--features "$NURA_FEATURES"}
 cp "$profile" "$app/Contents/embedded.provisionprofile"
 codesign --force --options runtime --timestamp=none --entitlements src-tauri/Entitlements.dev.plist --sign "$identity" "$app"
 codesign --verify --strict "$app"

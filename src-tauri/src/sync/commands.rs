@@ -3,10 +3,21 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
-use super::{bridge, keys::FIRST_GENERATION, worker};
+use zeroize::Zeroizing;
+
+use super::{
+    bridge, device,
+    folder::Config,
+    hlc,
+    keyring::{self, Me},
+    keys::FIRST_GENERATION,
+    pairing::{self, Current, Hello, Joining, Offer, OfferStage, Rendezvous},
+    worker::{self, Link},
+};
 use crate::{
     app::{App, blocking, read},
     error::{AppError, Result},
+    vault::Vault,
 };
 
 /// A fetched record that waits: its clock is too far ahead (`ahead`), or the vault refused it (`waiting`).
@@ -112,15 +123,250 @@ pub async fn sync_status(shared: App<'_>) -> Result<Status> {
 /// Turns iCloud sync on for this device, from Settings. Nothing syncs until the user does this.
 #[tauri::command]
 pub async fn sync_turn_on(shared: App<'_>) -> Result<Status> {
+    blocking(&shared, |s, _| turn_on(s)).await
+}
+
+pub fn turn_on(s: &crate::app::Shared) -> Result<Status> {
+    let link = worker::link().filter(|_| bridge::available()).ok_or(AppError::Storage)?;
+    let mut vault = s.vault();
+    let keys = vault.sync_keys(FIRST_GENERATION)?;
+    let account = vault.device_account()?;
+    let db = vault.require_open_mut()?;
+    let config = link.turn_on(db, &keys)?;
+    let _ = device::check(db, &account, device::me);
+    keyring::enter(db, device::me)?;
+    bridge::start(&link.folder, &config)?;
+    link.wake();
+    status(db)
+}
+
+// Pairing and the device list (ticket 10). The pairing calls take the rendezvous as a parameter, so the
+// tests run them against an in-memory one.
+
+/// What "Add a device" shows: the pairing code as text and as a QR code, and when it stops working.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct OfferView {
+    pub text: String,
+    pub qr: pairing::Qr,
+    /// In seconds since 1970.
+    pub expires_at: i64,
+}
+
+/// What the new device shows after it read a pairing code.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct JoinView {
+    pub code: String,
+    pub expires_at: i64,
+}
+
+fn seconds(ms: u64) -> i64 {
+    i64::try_from(ms / 1000).unwrap_or(i64::MAX)
+}
+
+/// Starts a pairing on a member device, in place of any that was running. Needs sync on, in the vault and
+/// in the transport (`running`).
+pub fn offer_start(vault: &Vault, cloud: &dyn Rendezvous, running: bool, now_ms: u64) -> Result<OfferView> {
+    if !super::enabled(vault.require_open()?)? || !running {
+        return Err(AppError::Cloud { problem: "off" });
+    }
+    let mut current = pairing::current();
+    if let Some(Current::Offer(mut old)) = current.take() {
+        let _ = old.cancel(cloud);
+        pairing::retire(&old);
+    }
+    let offer = Offer::new(now_ms);
+    let text = offer.code_text();
+    let view = OfferView {
+        qr: pairing::qr(&text)?,
+        text: text.to_string(),
+        expires_at: seconds(offer.expires_ms()),
+    };
+    *current = Some(Current::Offer(offer));
+    Ok(view)
+}
+
+fn with_offer<T>(work: impl FnOnce(&mut Offer) -> Result<T>) -> Result<T> {
+    let mut current = pairing::current();
+    let Some(Current::Offer(offer)) = current.as_mut() else { return Err(AppError::NotFound) };
+    let out = work(offer);
+    // A pairing that failed is over. A wrong code or an expired one needs a new code.
+    if out.is_err()
+        && let Some(Current::Offer(offer)) = current.take()
+    {
+        pairing::retire(&offer);
+    }
+    out
+}
+
+pub fn offer_poll(cloud: &dyn Rendezvous, now_ms: u64) -> Result<OfferStage> {
+    with_offer(|offer| offer.poll(cloud, now_ms))
+}
+
+/// Stops the pairing this app runs, on either side.
+pub fn pair_cancel(cloud: &dyn Rendezvous) -> Result<()> {
+    match pairing::current().take() {
+        Some(Current::Offer(mut offer)) => {
+            pairing::retire(&offer);
+            offer.cancel(cloud)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Reads a pairing code on a device with no vault yet, and gives back the code to show.
+pub fn join_start(
+    vault: &Vault,
+    cloud: &dyn Rendezvous,
+    text: &str,
+    me: &Hello,
+    now_ms: u64,
+) -> Result<JoinView> {
+    if vault.status().state != crate::vault::State::New {
+        return Err(AppError::AlreadyExists);
+    }
+    let joining = Joining::start(cloud, text, me, now_ms)?;
+    let view = JoinView { code: joining.code().to_owned(), expires_at: seconds(joining.expires_ms()) };
+    *pairing::current() = Some(Current::Joining(joining));
+    Ok(view)
+}
+
+/// Whether the member sealed the identity to this device yet.
+pub fn join_poll(cloud: &dyn Rendezvous, now_ms: u64) -> Result<bool> {
+    let mut current = pairing::current();
+    let Some(Current::Joining(joining)) = current.as_mut() else { return Err(AppError::NotFound) };
+    let out = joining.poll(cloud, now_ms);
+    if out.is_err() {
+        *current = None;
+    }
+    out
+}
+
+/// The identity the member sealed to this device, once `join_poll` said so.
+pub fn joined_identity() -> Result<Zeroizing<String>> {
+    match pairing::current().as_ref() {
+        Some(Current::Joining(joining)) => {
+            joining.identity().map(|i| Zeroizing::new(i.to_owned())).ok_or(AppError::NotFound)
+        }
+        _ => Err(AppError::NotFound),
+    }
+}
+
+/// Makes this device's vault from the sealed identity and the passphrase, then starts sync on it. The
+/// first fetch brings every record. Nothing in the new vault is stamped, so nothing here goes over the
+/// member's records.
+pub fn join_finish(
+    vault: &mut Vault,
+    link: &Link,
+    identity: &str,
+    passphrase: &str,
+    me: impl Fn() -> Me,
+) -> Result<Config> {
+    vault.join(identity, passphrase)?;
+    let keys = vault.sync_keys(FIRST_GENERATION)?;
+    let account = vault.device_account()?;
+    let db = vault.require_open_mut()?;
+    super::enable_joined(db)?;
+    super::device::check(db, &account, &me)?;
+    keyring::enter(db, &me)?;
+    link.folder.reset()?;
+    link.turn_on(db, &keys)
+}
+
+#[tauri::command]
+pub async fn sync_pair_available() -> bool {
+    bridge::available() && worker::link().is_some()
+}
+
+#[tauri::command]
+pub async fn sync_pair_offer(shared: App<'_>) -> Result<OfferView> {
     blocking(&shared, |s, _| {
-        let link = worker::link().filter(|_| bridge::available()).ok_or(AppError::Storage)?;
-        let mut vault = s.vault();
-        let keys = vault.sync_keys(FIRST_GENERATION)?;
-        let db = vault.require_open_mut()?;
-        let config = link.turn_on(db, &keys)?;
-        bridge::start(&link.folder, &config)?;
-        link.wake();
-        status(db)
+        let cloud = bridge::Cloud::new()?;
+        let running = worker::link().is_some_and(|l| l.on());
+        let view = offer_start(&s.vault(), &cloud, running, hlc::wall_ms())?;
+        cloud.sweep();
+        Ok(view)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_pair_offer_poll(shared: App<'_>) -> Result<OfferStage> {
+    blocking(&shared, |_, _| offer_poll(&bridge::Cloud::new()?, hlc::wall_ms())).await
+}
+
+#[tauri::command]
+pub async fn sync_pair_offer_confirm(shared: App<'_>, code: String) -> Result<OfferStage> {
+    blocking(&shared, move |s, _| confirm_offer(s, &code)).await
+}
+
+pub fn confirm_offer(s: &crate::app::Shared, code: &str) -> Result<OfferStage> {
+    let cloud = bridge::Cloud::new()?;
+    // The vault is only held while the identity is read, not while CloudKit answers.
+    let identity = s.vault().identity_for_pairing();
+    with_offer(|offer| offer.confirm(&cloud, code, || identity, hlc::wall_ms()))
+}
+
+#[tauri::command]
+pub async fn sync_pair_cancel(shared: App<'_>) -> Result<()> {
+    blocking(&shared, |_, _| match bridge::Cloud::new() {
+        Ok(cloud) => pair_cancel(&cloud),
+        Err(_) => {
+            *pairing::current() = None;
+            Ok(())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_pair_join(shared: App<'_>, text: String) -> Result<JoinView> {
+    let text = Zeroizing::new(text);
+    blocking(&shared, move |s, _| {
+        let cloud = bridge::Cloud::new()?;
+        let me = device::me();
+        let hello = Hello { name: me.name, platform: me.platform };
+        let vault = s.vault();
+        join_start(&vault, &cloud, &text, &hello, hlc::wall_ms())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_pair_join_poll(shared: App<'_>) -> Result<bool> {
+    blocking(&shared, |_, _| join_poll(&bridge::Cloud::new()?, hlc::wall_ms())).await
+}
+
+#[tauri::command]
+pub async fn sync_pair_join_finish(shared: App<'_>, passphrase: String) -> Result<()> {
+    let passphrase = Zeroizing::new(passphrase);
+    blocking(&shared, move |s, epoch| finish_join(s, epoch, &passphrase)).await
+}
+
+/// Makes the vault from the identity this device received, starts sync and keeps the vault open.
+pub fn finish_join(s: &crate::app::Shared, epoch: u64, passphrase: &str) -> Result<()> {
+    let link = worker::link().filter(|_| bridge::available()).ok_or(AppError::Cloud { problem: "setup" })?;
+    let identity = joined_identity()?;
+    let mut vault = s.vault();
+    let config = join_finish(&mut vault, link, &identity, passphrase, device::me)?;
+    *pairing::current() = None;
+    bridge::start(&link.folder, &config)?;
+    link.wake();
+    s.keep_open(&mut vault, epoch)
+}
+
+#[tauri::command]
+pub async fn sync_devices(shared: App<'_>) -> Result<Vec<keyring::Listed>> {
+    read(&shared, keyring::list).await
+}
+
+#[tauri::command]
+pub async fn sync_device_remove(shared: App<'_>, id: String) -> Result<Vec<keyring::Listed>> {
+    blocking(&shared, move |s, _| {
+        let vault = s.vault();
+        let db = vault.require_open()?;
+        keyring::remove(db, &id)?;
+        worker::poke();
+        keyring::list(db)
     })
     .await
 }

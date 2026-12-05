@@ -17,9 +17,9 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    apply::{Applied, Devices},
+    apply::Applied,
     folder::{self, Config, Folder},
-    inbox,
+    inbox, keyring,
     keys::{FIRST_GENERATION, SyncKeys, Zone},
     outbox,
     record::{self, ZoneHeader},
@@ -131,6 +131,8 @@ pub struct Stepped {
     pub queued: usize,
     /// The inbox still holds records for the next step.
     pub more: bool,
+    /// A newer passphrase wrap from the keyring, for `keys.json`.
+    pub wrap: Option<keyring::Wrap>,
 }
 
 /// The transport state that Swift's callbacks and the worker share. Nothing here holds the vault.
@@ -325,9 +327,14 @@ impl Link {
             outbox::check(&self.folder, db)?;
         }
         outbox::settle(&self.folder, db)?;
-        let drained = inbox::drain(&self.folder, db, keys, &Devices::new())?;
+        // Receipts name the device a change came from, when the keyring lists it.
+        let devices = keyring::devices(db).unwrap_or_default();
+        let drained = inbox::drain(&self.folder, db, keys, &devices)?;
         out.applied = drained.applied;
         out.more = drained.more;
+        if let Some(theirs) = &drained.keyring {
+            out.wrap = keyring::receive(db, theirs)?;
+        }
         if let Some(header) = &drained.header {
             self.update(|s| s.min_reader = Some(header.min_reader));
         }
@@ -339,7 +346,7 @@ impl Link {
             return Ok(out);
         }
         let flushed = outbox::flush(&self.folder, db, keys)?;
-        out.queued = flushed.queued;
+        out.queued = flushed.queued + usize::from(keyring::flush(&self.folder, db, keys)?);
         self.update(|s| s.too_large = flushed.too_large.len() as u64);
         Ok(out)
     }
@@ -349,7 +356,8 @@ impl Link {
         if !self.on() || !super::enabled(db)? || self.blocked() {
             return Ok(0);
         }
-        Ok(outbox::flush(&self.folder, db, keys)?.queued)
+        let rows = outbox::flush(&self.folder, db, keys)?.queued;
+        Ok(rows + usize::from(keyring::flush(&self.folder, db, keys)?))
     }
 }
 
@@ -396,6 +404,13 @@ pub fn run(link: &'static Arc<Link>, shared: Arc<crate::app::Shared>, changed: i
             if link.take_stop() {
                 super::bridge::stop();
             }
+            // Rendezvous records of pairings that ended, once their code expired.
+            let now = super::hlc::wall_ms();
+            if super::pairing::tidy_due(now)
+                && let Ok(cloud) = super::bridge::Cloud::new()
+            {
+                super::pairing::tidy(&cloud, now);
+            }
             if !link.on() {
                 was_open = false;
                 continue;
@@ -403,10 +418,15 @@ pub fn run(link: &'static Arc<Link>, shared: Arc<crate::app::Shared>, changed: i
             let stepped = {
                 let mut vault = shared.vault();
                 let keys = vault.sync_keys(FIRST_GENERATION);
-                match (keys, vault.require_open_mut()) {
+                let stepped = match (keys, vault.require_open_mut()) {
                     (Ok(keys), Ok(db)) => Some(link.step(db, &keys, !was_open)),
                     _ => None,
+                };
+                // Another device changed the passphrase: the next unlock here takes the new one.
+                if let Some(Ok(Stepped { wrap: Some(wrap), .. })) = &stepped {
+                    let _ = vault.adopt_wrap(&wrap.value);
                 }
+                stepped
             };
             let Some(stepped) = stepped else {
                 was_open = false;

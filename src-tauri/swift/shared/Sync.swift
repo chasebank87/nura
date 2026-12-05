@@ -552,3 +552,213 @@ public func nsSyncQueue() {
         running?.syncNow()
     }
 }
+
+// MARK: pairing rendezvous
+
+// QR pairing (src-tauri/src/sync/pairing.rs) meets in one zone of the private database: a hello record from
+// the new device and a seal record from the member, both sealed by Rust. These calls wait for CloudKit, so
+// Rust makes them off the main thread. Each returns 0 for done, 1 for "taken" (put) or "not there" (get),
+// and a negated CKError code, or -1000 when CloudKit didn't answer in time.
+
+public typealias SyncBytes = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int) -> Void
+
+private final class Answer<T>: @unchecked Sendable {
+    var value: T?
+}
+
+/// Runs `work` and waits for it, for 30 seconds at most.
+private func waitFor<T>(_ work: @escaping @Sendable () async -> T) -> T? {
+    let done = DispatchSemaphore(value: 0)
+    let answer = Answer<T>()
+    Task.detached {
+        answer.value = await work()
+        done.signal()
+    }
+    return done.wait(timeout: .now() + 30) == .success ? answer.value : nil
+}
+
+private func pairingRecord(_ zone: String, _ name: String) -> CKRecord.ID? {
+    guard validName(zone), validName(name) else { return nil }
+    return CKRecord.ID(recordName: name, zoneID: CKRecordZone.ID(zoneName: zone))
+}
+
+private func failure(_ error: Error) -> Int32 { -max(code(error), 1) }
+
+@_cdecl("ns_pair_put")
+public func nsPairPut(_ zone: UnsafePointer<CChar>, _ name: UnsafePointer<CChar>, _ data: UnsafePointer<UInt8>?, _ len: Int) -> Int32 {
+    guard nsSyncAvailable(), let id = pairingRecord(String(cString: zone), String(cString: name)), let data, len > 0
+    else { return -1 }
+    let bytes = Data(bytes: data, count: len)
+    let result = waitFor { () async -> Int32 in
+        let database = CKContainer(identifier: containerID).privateCloudDatabase
+        for attempt in 0..<2 {
+            let record = CKRecord(recordType: recordType, recordID: id)
+            record[bytesKey] = bytes as CKRecordValue
+            do {
+                let (saved, _) = try await database.modifyRecords(
+                    saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
+                switch saved[id] {
+                case .success: return 0
+                case .failure(let error): throw error
+                case nil: return -1
+                }
+            } catch let error as CKError where error.code == .serverRecordChanged {
+                return 1
+            } catch let error as CKError where error.code == .zoneNotFound && attempt == 0 {
+                do {
+                    _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: id.zoneID)], deleting: [])
+                } catch {
+                    return failure(error)
+                }
+            } catch let error as CKError where error.code == .partialFailure {
+                let inner = error.partialErrorsByItemID?[id] as? CKError
+                if inner?.code == .serverRecordChanged { return 1 }
+                return failure(inner ?? error)
+            } catch {
+                return failure(error)
+            }
+        }
+        return -1
+    }
+    return result ?? -1000
+}
+
+@_cdecl("ns_pair_get")
+public func nsPairGet(_ zone: UnsafePointer<CChar>, _ name: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ out: SyncBytes) -> Int32 {
+    guard nsSyncAvailable(), let id = pairingRecord(String(cString: zone), String(cString: name)) else { return -1 }
+    let result = waitFor { () async -> (Int32, Data?) in
+        do {
+            let record = try await CKContainer(identifier: containerID).privateCloudDatabase.record(for: id)
+            guard let data = record[bytesKey] as? Data else { return (1, nil) }
+            return (0, data)
+        } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
+            return (1, nil)
+        } catch {
+            return (failure(error), nil)
+        }
+    }
+    guard let (status, data) = result else { return -1000 }
+    if status == 0, let data {
+        data.withUnsafeBytes { raw in out(context, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+    }
+    return status
+}
+
+@_cdecl("ns_pair_delete")
+public func nsPairDelete(_ zone: UnsafePointer<CChar>, _ name: UnsafePointer<CChar>) -> Int32 {
+    guard nsSyncAvailable(), let id = pairingRecord(String(cString: zone), String(cString: name)) else { return -1 }
+    let result = waitFor { () async -> Int32 in
+        do {
+            let (_, deleted) = try await CKContainer(identifier: containerID).privateCloudDatabase.modifyRecords(
+                saving: [], deleting: [id], savePolicy: .allKeys, atomically: true)
+            if case .failure(let error) = deleted[id] { throw error }
+            return 0
+        } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
+            return 0
+        } catch let error as CKError where error.code == .partialFailure {
+            let inner = error.partialErrorsByItemID?[id] as? CKError
+            if inner == nil || inner?.code == .unknownItem { return 0 }
+            return failure(inner ?? error)
+        } catch {
+            return failure(error)
+        }
+    }
+    return result ?? -1000
+}
+
+/// Deletes every rendezvous record older than `seconds`, left by a pairing that never ended. Doesn't wait.
+@_cdecl("ns_pair_sweep")
+public func nsPairSweep(_ zone: UnsafePointer<CChar>, _ seconds: Int64) {
+    let zoneName = String(cString: zone)
+    guard nsSyncAvailable(), validName(zoneName), #available(macOS 14.0, iOS 17.0, *) else { return }
+    let zoneID = CKRecordZone.ID(zoneName: zoneName)
+    Task.detached {
+        let database = CKContainer(identifier: containerID).privateCloudDatabase
+        let cutoff = Date().addingTimeInterval(-Double(seconds))
+        var token: CKServerChangeToken?
+        var old: [CKRecord.ID] = []
+        while true {
+            guard let page = try? await database.recordZoneChanges(
+                inZoneWith: zoneID, since: token, desiredKeys: [], resultsLimit: 200)
+            else { return }
+            for (id, result) in page.modificationResultsByID {
+                if case .success(let change) = result, let made = change.record.creationDate, made < cutoff {
+                    old.append(id)
+                }
+            }
+            token = page.changeToken
+            if !page.moreComing { break }
+        }
+        for chunk in stride(from: 0, to: old.count, by: 200) {
+            let ids = Array(old[chunk..<min(chunk + 200, old.count)])
+            _ = try? await database.modifyRecords(saving: [], deleting: ids, savePolicy: .allKeys, atomically: false)
+        }
+    }
+}
+
+// MARK: device identity
+
+// The device nonce (src-tauri/src/sync/device.rs): a random value per vault, kept in this device's
+// Keychain as an item that never leaves it, never in iCloud Keychain. It holds no key.
+
+private let nonceService = "com.chasebank87.nura.device"
+
+private func nonceQuery(_ account: String) -> [String: Any] {
+    var query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: nonceService,
+        kSecAttrAccount as String: account,
+        kSecAttrSynchronizable as String: false,
+    ]
+    #if os(macOS)
+    query[kSecUseDataProtectionKeychain as String] = true
+    #endif
+    return query
+}
+
+/// 0 with the nonce, 1 when there is none, -1 when this build can't use the Keychain.
+@_cdecl("ns_nonce_get")
+public func nsNonceGet(_ account: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ out: SyncBytes) -> Int32 {
+    guard nsSyncAvailable() else { return -1 }
+    var query = nonceQuery(String(cString: account))
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var found: CFTypeRef?
+    switch SecItemCopyMatching(query as CFDictionary, &found) {
+    case errSecSuccess:
+        guard let data = found as? Data else { return -1 }
+        data.withUnsafeBytes { raw in out(context, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+        return 0
+    case errSecItemNotFound:
+        return 1
+    default:
+        return -1
+    }
+}
+
+@_cdecl("ns_nonce_set")
+public func nsNonceSet(_ account: UnsafePointer<CChar>, _ value: UnsafePointer<CChar>) -> Bool {
+    guard nsSyncAvailable() else { return false }
+    let query = nonceQuery(String(cString: account))
+    let data = Data(String(cString: value).utf8)
+    let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    if update == errSecSuccess { return true }
+    guard update == errSecItemNotFound else { return false }
+    var add = query
+    add[kSecValueData as String] = data
+    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+}
+
+/// The name the user gave this device, for the device list.
+@_cdecl("ns_device_name")
+public func nsDeviceName(_ context: UnsafeMutableRawPointer?, _ out: SyncBytes) -> Bool {
+    #if os(iOS)
+    let name = Thread.isMainThread ? UIDevice.current.name : DispatchQueue.main.sync { UIDevice.current.name }
+    #else
+    guard let name = Host.current().localizedName else { return false }
+    #endif
+    let data = Data(name.utf8)
+    data.withUnsafeBytes { raw in out(context, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+    return true
+}

@@ -55,6 +55,13 @@ struct KeyFile {
     field_tag: [u8; 32],
 }
 
+/// What a passphrase change writes, as the keyring carries it.
+#[derive(Clone, Serialize, Deserialize)]
+struct PassphraseWrap {
+    kdf: Kdf,
+    passphrase: Wraps<Sealed>,
+}
+
 /// Why a passphrase did not open the key file.
 enum Refused {
     Wrong,
@@ -83,6 +90,12 @@ impl KeyFile {
     fn check_field(&self, keys: &Wraps<Key>) -> Result<()> {
         self.check_tag(&keys.vault)?;
         if public_of(&keys.field) == self.field_public { Ok(()) } else { Err(AppError::Damaged) }
+    }
+
+    /// The part of the key file a passphrase change rewrites. The keyring carries it to other devices.
+    fn wrap(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(PassphraseWrap { kdf: self.kdf.clone(), passphrase: self.passphrase.clone() })
+            .map_err(|_| AppError::Storage)
     }
 
     fn set_passphrase(&mut self, passphrase: &str, keys: &Wraps<Key>) -> Result<()> {
@@ -256,6 +269,10 @@ impl Vault {
         file.check_tag(&key)?;
         let db = db::open(&self.dir().join("records.db"), &db_key(file, &key))?;
         let mut db = db;
+        // A copy of this vault on another device takes its own device id before it stamps anything. A
+        // failed check leaves the id as it was and must not stop the unlock.
+        let account = crate::sync::device::account(&file.vault_id, &self.root);
+        let _ = crate::sync::device::check(&db, &account, crate::sync::device::me);
         crate::records::settings::load(&db)?;
         crate::records::forget_images(&db)?;
         crate::records::policies::end_passed(&mut db)?;
@@ -351,6 +368,7 @@ impl Vault {
         file.set_passphrase(new, &keys)?;
         Self::save_keys(&self.dir(), &file)?;
         self.note_passphrase();
+        self.share_wrap(&file);
         Ok(())
     }
 
@@ -363,6 +381,78 @@ impl Vault {
         file.check_field(&keys)?;
         file.set_passphrase(new, &keys)?;
         Self::save_keys(&self.dir(), &file)?;
+        self.note_passphrase();
+        self.share_wrap(&file);
+        Ok(())
+    }
+
+    /// With sync on, the new passphrase wrap goes into the keyring, so other devices unlock with the new
+    /// passphrase after they sync. The change here is already saved, so a failure only keeps it here.
+    fn share_wrap(&self, file: &KeyFile) {
+        if let (Ok(db), Ok(wrap)) = (self.require_open(), file.wrap()) {
+            let _ = crate::sync::keyring::note_wrap(db, wrap);
+            crate::sync::worker::poke();
+        }
+    }
+
+    /// Takes a passphrase wrap that another device made, from the keyring. It must belong to this vault's
+    /// identity, which the keyring record's encryption already proves, and differ from the one here.
+    /// Touch ID keeps working: it wraps the keys, not the passphrase. Returns whether `keys.json` changed.
+    pub fn adopt_wrap(&mut self, wrap: &serde_json::Value) -> Result<bool> {
+        self.require_open()?;
+        let theirs: PassphraseWrap = serde_json::from_value(wrap.clone()).map_err(|_| AppError::Damaged)?;
+        let mut file = self.load_keys()?;
+        if file.wrap()? == *wrap {
+            return Ok(false);
+        }
+        // The same bounds an unlock checks, so a wrap that couldn't be opened is never taken.
+        theirs.kdf.check()?;
+        file.kdf = theirs.kdf;
+        file.passphrase = theirs.passphrase;
+        Self::save_keys(&self.dir(), &file)?;
+        Ok(true)
+    }
+
+    /// The name of this vault's device nonce in the Keychain (`sync::device`).
+    pub fn device_account(&self) -> Result<String> {
+        Ok(crate::sync::device::account(&self.load_keys()?.vault_id, &self.root))
+    }
+
+    /// The vault identity a member seals to a new device when pairing: `keys.json` without Touch ID, which
+    /// belongs to this device's Secure Enclave. The new device still needs the passphrase to open it.
+    pub fn identity_for_pairing(&self) -> Result<serde_json::Value> {
+        self.require_open()?;
+        let mut file = self.load_keys()?;
+        file.touch = None;
+        file.touch_stale = false;
+        serde_json::to_value(&file).map_err(|_| AppError::Storage)
+    }
+
+    /// Makes this device's vault from an identity a member sealed to it. The passphrase must open it, and
+    /// the records start empty: sync brings them. The vault is open afterwards.
+    pub fn join(&mut self, identity: &str, passphrase: &str) -> Result<()> {
+        if self.dir().exists() {
+            return Err(AppError::AlreadyExists);
+        }
+        let mut file: KeyFile = serde_json::from_str(identity).map_err(|_| AppError::Damaged)?;
+        match file.version {
+            VERSION => {}
+            v if v > VERSION => return Err(AppError::NewerVersion),
+            _ => return Err(AppError::Damaged),
+        }
+        file.touch = None;
+        file.touch_stale = false;
+        let keys = self.verify(&file, passphrase)?;
+        let staging = self.staging();
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        fs::create_dir(&staging)?;
+        Self::save_keys(&staging, &file)?;
+        db::close(db::create(&staging.join("records.db"), &db_key(&file, &keys.vault))?)?;
+        fs::rename(&staging, self.dir())?;
+        files::sync_parent(&self.dir())?;
+        self.open_with(&file, keys.vault.clone())?;
         self.note_passphrase();
         Ok(())
     }

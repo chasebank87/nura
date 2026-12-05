@@ -85,6 +85,11 @@ impl SyncKeys {
         self.name_of("header")
     }
 
+    /// The name of the keyring record in the data zone. Like the header's, it has no colon.
+    pub fn keyring_name(&self) -> String {
+        self.name_of("keyring")
+    }
+
     /// The same keys under another vault id and generation, so a test can change only the AAD.
     #[cfg(test)]
     pub(super) fn with_context(&self, vault_id: &str, generation: u32) -> Self {
@@ -148,6 +153,7 @@ mod tests {
             keys.zone_name(Zone::Data),
             keys.zone_name(Zone::Blobs),
             keys.header_name(),
+            keys.keyring_name(),
             keys.record_name("customer", "c-2"),
             name.clone(),
         ];

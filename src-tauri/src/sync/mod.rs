@@ -13,11 +13,16 @@ pub mod apply;
 pub mod bridge;
 pub mod classes;
 pub mod commands;
+pub mod device;
 pub mod folder;
 pub mod hlc;
 pub mod inbox;
+pub mod keyring;
 pub mod keys;
+#[cfg(feature = "live")]
+pub mod live;
 pub mod outbox;
+pub mod pairing;
 pub mod record;
 pub mod repair;
 pub mod triggers;
@@ -33,6 +38,8 @@ pub mod fake_cloud;
 mod format_tests;
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod pairing_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
@@ -221,6 +228,17 @@ pub fn fresh_device(db: &Connection) -> Result<()> {
 
 pub fn enabled(db: &Connection) -> Result<bool> {
     Ok(db.query_row("SELECT enabled FROM sync_meta WHERE id = 1", [], |r| r.get(0))?)
+}
+
+/// Turns sync on for a vault that just joined through pairing: the triggers start, but no row gets a
+/// stamp. Its rows are the ones every new vault starts with, and the member's records, which always carry
+/// clocks, take their place when they arrive. A stamp now would make them newer than the member's edits.
+pub fn enable_joined(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute("UPDATE sync_meta SET enabled = 1", [])?;
+    tx.execute_batch(&triggers::create_all())?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Turns sync on for this vault: the triggers start, and every existing row gets a first stamp.

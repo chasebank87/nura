@@ -14,6 +14,10 @@ license = "MIT"
 name = "nura_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The manual two-Mac pairing check (src/sync/live.rs). Never in a release build.
+live = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -42,6 +46,8 @@ ciborium = "0.2"
 tauri-plugin-dialog = "2"
 libc = "0.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+# Draws the pairing QR code as a grid. No image or file features.
+qrcode = { version = "0.14", default-features = false }
 
 # On macOS a desktop dependency turns on flate2's default backend. Nothing does on iOS.
 [target.'cfg(target_os = "ios")'.dependencies]

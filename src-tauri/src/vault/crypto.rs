@@ -90,7 +90,8 @@ impl Kdf {
         Self { salt: random(), memory_kib: Self::MIN_MEMORY_KIB, iterations: 3, lanes: 4 }
     }
 
-    pub fn derive(&self, passphrase: &str) -> Result<Key> {
+    /// Refuses settings outside the bounds, as a changed key file could hold.
+    pub fn check(&self) -> Result<()> {
         let memory = Self::MIN_MEMORY_KIB..=Self::MAX_MEMORY_KIB;
         if !memory.contains(&self.memory_kib)
             || !(3..=10).contains(&self.iterations)
@@ -98,6 +99,11 @@ impl Kdf {
         {
             return Err(AppError::Damaged);
         }
+        Ok(())
+    }
+
+    pub fn derive(&self, passphrase: &str) -> Result<Key> {
+        self.check()?;
         let params = argon2::Params::new(self.memory_kib, self.iterations, self.lanes, Some(32))
             .map_err(|_| AppError::Damaged)?;
         // The working memory can rebuild the key, so it is wiped too.

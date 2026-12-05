@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use super::{
     apply::{self, Applied, Devices},
     folder::{self, Folder, valid_name},
+    keyring::{self, Keyring},
     keys::{SyncKeys, Zone},
     record::{self, Record, ZoneHeader},
 };
@@ -49,6 +50,8 @@ pub struct Drained {
     pub damaged: usize,
     /// The zone header, when one came.
     pub header: Option<ZoneHeader>,
+    /// The keyring, when one or more copies came, merged.
+    pub keyring: Option<Keyring>,
     /// Whether files are left for the next drain.
     pub more: bool,
 }
@@ -67,6 +70,7 @@ pub fn drain(folder: &Folder, db: &mut Connection, keys: &SyncKeys, devices: &De
     }
     let zone = keys.zone_name(Zone::Data);
     let header = keys.header_name();
+    let ring = keys.keyring_name();
     let mut records: Vec<Record> = vec![];
     let mut read = vec![];
     for file in files {
@@ -82,6 +86,16 @@ pub fn drain(folder: &Folder, db: &mut Connection, keys: &SyncKeys, devices: &De
         if name == header {
             match record::open_header(keys, &zone, name, &bytes) {
                 Ok(found) => out.header = Some(found),
+                Err(_) => out.damaged += 1,
+            }
+        } else if name == ring {
+            match keyring::open(keys, &zone, name, &bytes) {
+                Ok(found) => {
+                    out.keyring = Some(match out.keyring.take() {
+                        Some(earlier) => earlier.merge(&found),
+                        None => found,
+                    })
+                }
                 Err(_) => out.damaged += 1,
             }
         } else {

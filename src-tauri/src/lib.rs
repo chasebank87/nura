@@ -331,6 +331,8 @@ pub fn run() {
                         let _ = window.eval("document.dispatchEvent(new CustomEvent('nura-sync'))");
                     }
                 });
+                #[cfg(feature = "live")]
+                sync::live::start(Arc::clone(&shared), data_dir(&handle)?);
             }
             vault::touch::watch_session(on_session_end);
             #[cfg(target_os = "ios")]

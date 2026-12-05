@@ -9,6 +9,7 @@
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
   import { say, sync, type SyncStatus } from "$lib/settings/api";
+  import Devices from "$lib/settings/Devices.svelte";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
 
   const status = new Loaded(sync.status);
@@ -79,9 +80,10 @@
         <p class="text-muted-foreground text-sm">Nura checks for changes when you unlock, when you come back to it and every minute while it is open. Changes made while {here} is locked go out right away and arrive here after the next unlock.</p>
       {:else}
         <p>Turn on sync to keep your records the same on every Mac, iPhone and iPad that holds this vault. Each change goes to your iCloud account as encrypted data.</p>
-        <p class="text-muted-foreground text-sm">Another device joins by restoring a backup of this vault and turning on sync there too.</p>
+        <p class="text-muted-foreground text-sm">Once sync is on, add another device here with a pairing code. A device can also join by restoring a backup of this vault and turning on sync there.</p>
         <div><Button disabled={busy || !t.available} onclick={turnOn}>{busy ? "Turning on…" : "Turn on sync"}</Button></div>
       {/if}
     </section>
+    {#if t.on}<Devices />{/if}
   {/snippet}
 </Section>
