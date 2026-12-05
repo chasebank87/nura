@@ -4,13 +4,20 @@
 //! on each synced table (see `triggers`) write the changed columns' clocks to `sync_row` in the same
 //! transaction as the data, so an edit can't be lost between commit and send. Sync is off until
 //! `enable` runs, and a vault with sync off has no triggers.
+//!
+//! `keys` derives the sync keys from the vault key, and `record` turns a stamped row into the padded,
+//! encrypted record that CloudKit will hold, and back.
 
 pub mod classes;
 pub mod hlc;
+pub mod keys;
+pub mod record;
 pub mod triggers;
 
 #[cfg(test)]
 mod coverage;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod tests;
 

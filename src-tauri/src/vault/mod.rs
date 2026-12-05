@@ -367,6 +367,14 @@ impl Vault {
         Ok(())
     }
 
+    /// The sync keys of one generation, derived from the vault key. Needs the vault open.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn sync_keys(&self, generation: u32) -> Result<crate::sync::keys::SyncKeys> {
+        let open = self.open.as_ref().ok_or(AppError::Locked)?;
+        let file = self.load_keys()?;
+        Ok(crate::sync::keys::SyncKeys::derive(&open.key, &file.vault_id, generation))
+    }
+
     pub fn require_open(&self) -> Result<&Connection> {
         self.open.as_ref().map(|o| &o.db).ok_or(AppError::Locked)
     }
@@ -494,6 +502,23 @@ mod tests {
         vault.unlock_passphrase(GOOD).unwrap();
         assert!(!left.exists());
         assert!(vault.dir().join("records.db").exists());
+    }
+
+    #[test]
+    fn sync_keys_come_from_the_vault_key_and_id_and_need_it_open() {
+        let (_dir, mut vault) = made();
+        let file = vault.load_keys().unwrap();
+        let key = vault.open.as_ref().unwrap().key.clone();
+        let keys = vault.sync_keys(crate::sync::keys::FIRST_GENERATION).unwrap();
+        let expect = crate::sync::keys::SyncKeys::derive(&key, &file.vault_id, 1);
+        assert_eq!(keys.vault_id(), file.vault_id);
+        assert_eq!(
+            keys.zone_name(crate::sync::keys::Zone::Data),
+            expect.zone_name(crate::sync::keys::Zone::Data)
+        );
+        assert_eq!(keys.record_name("customer", "c"), expect.record_name("customer", "c"));
+        vault.lock();
+        assert_eq!(vault.sync_keys(1).err(), Some(AppError::Locked));
     }
 
     #[test]
