@@ -60,6 +60,8 @@ pub trait KeyCloud {
     fn delete(&self, name: &str) -> Result<()>;
     /// Removes a zone of the private database with everything in it. A zone that is gone counts as done.
     fn delete_zone(&self, zone: &str) -> Result<()>;
+    /// Whether a zone of the private database is there.
+    fn zone_exists(&self, zone: &str) -> Result<bool>;
 }
 
 /// What the re-key record holds. Never logged: it carries a vault key.
@@ -356,10 +358,18 @@ pub fn pass(vault: &mut Vault, link: &Link, cloud: &dyn KeyCloud, now_ms: u64) -
         let db = vault.require_open()?;
         (vault.current_sync_keys()?, format!("{:016x}", super::device_id(db)?))
     };
+    // The note may be about zones this device already left: a transport still working on the old zones
+    // can report them gone after this device followed a reset. Only the zones it uses now count.
+    let current = old.zone_name(if blob_only { Zone::Blobs } else { Zone::Data });
+    if cloud.zone_exists(&current)? {
+        clear_gone(&link.folder);
+        return Ok(out);
+    }
     match look(cloud, &old, &device, now_ms)? {
         Some(moved) => {
-            clear_gone(&link.folder);
+            // The note stays until the switch replaces the folder, so a failed follow is tried again.
             out.followed = Some(follow(vault, link, &moved)?);
+            clear_gone(&link.folder);
         }
         None if blob_only => {
             // Only the blob zone went, with no reset behind it: every file goes up again.

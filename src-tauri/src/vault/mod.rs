@@ -172,8 +172,9 @@ impl Vault {
         fs::create_dir_all(&root)?;
         let claim = claim(&root)?;
         let vault = Self { root, open: None, _claim: claim };
-        // A key reset that reached its commit point finishes; one that didn't is undone.
-        rekey::recover(&vault.root)?;
+        // A key reset that reached its commit point finishes; one that didn't is undone. While an iPhone is
+        // locked the staging folder can't be read; the next unlock finishes it then.
+        let _ = rekey::recover(&vault.root);
         // Setup builds here and renames at the end, so this is always incomplete.
         let staging = vault.staging();
         if staging.exists() {

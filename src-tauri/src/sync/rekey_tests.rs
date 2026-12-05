@@ -98,6 +98,11 @@ impl KeyCloud for Keys {
         self.cloud.delete_zone(zone);
         Ok(())
     }
+
+    fn zone_exists(&self, zone: &str) -> Result<bool> {
+        self.reach()?;
+        Ok(self.cloud.zone_exists(zone))
+    }
 }
 
 /// One Mac with a vault folder, sync on, and both halves of the transport.
@@ -567,4 +572,122 @@ fn a_weak_passphrase_cannot_turn_the_recovery_record_on() {
         Some(AppError::KeyReset { problem: "weak" })
     );
     assert!(!recovery::exists(&keys).unwrap());
+}
+
+// Review of tickets 13 and 19.
+
+/// A transport that still worked on the old zones while a device followed a reset can report them gone
+/// after the switch, into the new folder. That note is about zones the device left: it keeps syncing.
+#[test]
+fn a_late_zone_note_from_the_old_transport_never_makes_a_follower_pair_again() {
+    let (_cloud, keys, mut a, mut b, mut c, ann, _doc) = three();
+    c.online = false;
+    let at = now();
+    rekey::reset(&mut a.vault, &a.link, &keys, GOOD, at).unwrap();
+    rounds(&mut [&mut a], &keys, at, 3);
+    b.round(&keys, at);
+    b.round(&keys, at);
+    assert_eq!(b.generation(), 2);
+
+    // The old transport's last pull and blob pass end after the follow.
+    b.link.on_event(super::worker::event::ZONE_GONE, super::worker::event::ZONE_DELETED);
+    b.link.on_event(super::worker::event::ZONE_GONE, super::worker::event::ZONE_BLOB_DELETED);
+    rounds(&mut [&mut a, &mut b], &keys, at, 3);
+    assert_eq!(b.problem(), None);
+    assert!(b.link.on());
+    edit(a.db(), "customer", &ann, row! { "phone" => "555-0199" });
+    rounds(&mut [&mut a, &mut b], &keys, at, 3);
+    assert_eq!(value(b.db(), "customer", &ann, "phone"), "555-0199");
+}
+
+/// The keyring carries the last passphrase wrap. After a reset it must wrap the new keys, or a device that
+/// takes it (a member that joins later) can't unlock with the passphrase.
+#[test]
+fn after_a_reset_every_device_still_unlocks_with_the_passphrase() {
+    let (cloud, keys, mut a, mut b, mut c, ann, _doc) = three();
+    // A passphrase change puts a wrap of the first keys in the keyring, and it reaches every member.
+    a.vault.change_passphrase(GOOD, NEXT).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut c], &keys, now(), 3);
+    c.online = false;
+    let at = now();
+    rekey::reset(&mut a.vault, &a.link, &keys, NEXT, at).unwrap();
+    rounds(&mut [&mut a], &keys, at, 3);
+    rounds(&mut [&mut b], &keys, at, 2);
+    assert_eq!(b.generation(), 2);
+
+    let mut d = Mac::empty(&cloud);
+    let identity = a.vault.identity_for_pairing().unwrap().to_string();
+    join_finish(&mut d.vault, &d.link, &identity, NEXT, me).unwrap();
+    d.engines();
+    rounds(&mut [&mut a, &mut b, &mut d], &keys, at, 4);
+    for mac in [&mut a, &mut b, &mut d] {
+        mac.vault.lock();
+        mac.vault.unlock_passphrase(NEXT).unwrap();
+        assert_eq!(mac.ssn(&ann, NEXT).unwrap(), SSN_KEPT);
+    }
+}
+
+/// A device that follows a reset can't seal to the new field key without the passphrase. A value it saved
+/// that the resetting device never had stays unreadable there, and must not reach the others.
+#[test]
+fn a_follower_never_sends_a_value_sealed_to_the_old_field_key() {
+    let (_cloud, keys, mut a, mut b, mut c, ann, _doc) = three();
+    c.online = false;
+    b.online = false;
+    let at = now();
+    rekey::reset(&mut a.vault, &a.link, &keys, GOOD, at).unwrap();
+    rounds(&mut [&mut a], &keys, at, 3);
+    // Offline, B adds a customer with an SSN under the keys it still has.
+    let dee = add(b.db(), "customer", row! { "name" => "Dee Ruiz" });
+    let sealer = b.vault.sealer().unwrap();
+    protected::save(b.db(), &sealer, &dee, protected::Field::Ssn, Some("234-56-7890")).unwrap();
+    b.online = true;
+    rounds(&mut [&mut b], &keys, at, 2);
+    assert_eq!(b.generation(), 2);
+    rounds(&mut [&mut a, &mut b], &keys, at, 4);
+    assert_eq!(value(a.db(), "customer", &dee, "name"), "Dee Ruiz", "the customer itself syncs");
+    let stored: u64 =
+        crate::records::count(a.db(), "SELECT count(*) FROM protected WHERE customer_id = ?1", [&dee])
+            .unwrap();
+    assert_eq!(stored, 0, "no value A can't open");
+    assert_eq!(a.ssn(&ann, GOOD).unwrap(), SSN_KEPT);
+    assert_eq!(b.ssn(&ann, GOOD).unwrap(), SSN_KEPT);
+}
+
+/// While an iPhone is locked, a push can start the app with the vault folder unreadable. A committed reset
+/// whose commit file can't be read then must wait for the unlock, not be thrown away half done.
+#[test]
+fn a_committed_reset_that_cant_be_read_yet_waits_for_the_unlock() {
+    use std::os::unix::fs::PermissionsExt;
+    let cloud = FakeCloud::new();
+    let mut a = Mac::member(&cloud);
+    let ann = add(a.db(), "customer", row! { "name" => "Ann Lee" });
+    let sealer = a.vault.sealer().unwrap();
+    protected::save(a.db(), &sealer, &ann, protected::Field::Ssn, Some(SSN)).unwrap();
+    let root = a.vault.dir().parent().unwrap().to_owned();
+    let staged = a.vault.stage_rekey(GOOD).unwrap();
+    let new = staged.sync_keys();
+    let header = record::seal_header(&new, &record::ZoneHeader::current()).unwrap();
+    let switch = rekey::Switch {
+        config: super::folder::Config {
+            data_zone: new.zone_name(Zone::Data),
+            blob_zone: new.zone_name(Zone::Blobs),
+        },
+        header_name: header.name,
+        header: header.bytes,
+        retire: None,
+    };
+    // The records moved under the new key; keys.json didn't yet.
+    a.vault.commit_point(staged, switch, 1).unwrap();
+    let ready = root.join("vault.rekey/ready.json");
+    std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(0o000)).unwrap();
+    drop(a.vault);
+    a.vault = Vault::new(root.clone()).unwrap();
+    assert!(ready.exists(), "the committed reset is kept");
+    assert!(a.vault.unlock_passphrase(GOOD).is_err());
+    assert!(ready.exists());
+    std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(0o600)).unwrap();
+    a.vault.unlock_passphrase(GOOD).unwrap();
+    assert_eq!(a.generation(), 2);
+    assert_eq!(a.ssn(&ann, GOOD).unwrap(), SSN_KEPT);
 }

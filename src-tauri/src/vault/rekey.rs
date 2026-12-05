@@ -161,6 +161,10 @@ impl Vault {
             let old_files = Self::files_store(&self.dir(), &old.vault_id, &open.key);
             let new_files = Self::files_store(&self.dir(), &new.vault_id, vault);
             move_keys(&mut copy, &old_files, &new_files, &protected)?;
+            // The keyring still carries the last passphrase wrap of the old keys. A device that takes the
+            // keyring's wrap (a new member, or one whose own is older) would then hold a wrap of keys this
+            // vault no longer uses and fail its next unlock. The new wrap takes its place, with a newer clock.
+            crate::sync::keyring::note_wrap(&copy, new.wrap()?)?;
             db::close(copy)?;
             // Update snapshots stay usable: each is copied under the new key too.
             for snapshot in db::snapshots(&self.dir()) {
@@ -294,6 +298,9 @@ fn move_keys(db: &mut Connection, old: &Store, new: &Store, protected: &Protecte
             }
         }
         Protected::Follow => {
+            // Their sealed copies stay here until the resetting device's copies replace them, but they no
+            // longer open under the new keys. They don't go to the new zones (the end of this function): a
+            // device without the row would store a value it can't open.
             tx.execute("DELETE FROM protected_undo", [])?;
             tx.execute(
                 "UPDATE sync_row SET clocks = CASE WHEN json_extract(clocks, '$._purged') IS NULL THEN '{}'
@@ -332,6 +339,10 @@ fn move_keys(db: &mut Connection, old: &Store, new: &Store, protected: &Protecte
          UPDATE sync_keyring SET dirty = 1;
          UPDATE sync_blob SET state = 'send' WHERE state = 'here';",
     )?;
+    if matches!(protected, Protected::Follow) {
+        // Sealed to the old field key, so not sent (see `Protected::Follow`).
+        tx.execute("UPDATE sync_row SET dirty = 0 WHERE tbl = 'protected'", [])?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -347,10 +358,17 @@ pub(crate) fn recover_until(root: &Path, limit: usize) -> Result<()> {
     if !staging.exists() {
         return Ok(());
     }
-    let Ok(text) = fs::read(staging.join(READY)) else {
-        // Never committed: the vault is as it was.
-        fs::remove_dir_all(&staging)?;
-        return Ok(());
+    let text = match fs::read(staging.join(READY)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Never committed: the vault is as it was.
+            fs::remove_dir_all(&staging)?;
+            return Ok(());
+        }
+        // Not readable now, as while an iPhone is locked (the vault folder is `NSFileProtectionComplete`)
+        // when a push starts the app. The reset may be committed, so nothing is removed: the next try,
+        // before an unlock, finishes it.
+        Err(e) => return Err(e.into()),
     };
     let ready: Ready = serde_json::from_slice(&text).map_err(|_| AppError::Damaged)?;
     let live = root.join("vault");
@@ -376,7 +394,13 @@ pub(crate) fn recover_until(root: &Path, limit: usize) -> Result<()> {
         fs::rename(&from, &to)?;
         files::sync_parent(&to)?;
     }
-    crate::sync::rekey::switch(&crate::sync::folder::Folder::new(root.join("sync")), &ready.sync)?;
+    // The running transport stops for good before its folder is replaced, so nothing it still does on the
+    // old zones lands in the new folder. A new one starts on the new zones.
+    let folder = crate::sync::folder::Folder::new(root.join("sync"));
+    crate::sync::bridge::halt();
+    let switched = crate::sync::rekey::switch(&folder, &ready.sync);
+    crate::sync::bridge::restart(&folder);
+    switched?;
     fs::remove_dir_all(&staging)?;
     Ok(())
 }

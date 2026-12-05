@@ -111,6 +111,12 @@ impl FakeCloud {
         self.state().gone.contains(zone)
     }
 
+    /// Whether a zone is there: something was saved in it and it wasn't deleted since.
+    pub fn zone_exists(&self, zone: &str) -> bool {
+        let state = self.state();
+        !state.gone.contains(zone) && state.zones.contains_key(zone)
+    }
+
     /// The names deleted from `zone` after `token`.
     pub fn deletions_since(&self, zone: &str, token: u64) -> Vec<String> {
         let state = self.state();

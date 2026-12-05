@@ -43,6 +43,7 @@ unsafe extern "C" {
         blob: Blob,
     ) -> bool;
     fn ns_sync_stop();
+    fn ns_sync_halt();
     fn ns_sync_now();
     fn ns_sync_queue();
     fn ns_sync_blobs();
@@ -57,6 +58,7 @@ unsafe extern "C" {
     fn ns_pair_sweep(zone: *const c_char, seconds: i64);
     fn ns_record_set(zone: *const c_char, name: *const c_char, data: *const u8, len: isize) -> i32;
     fn ns_zone_delete(zone: *const c_char) -> i32;
+    fn ns_zone_exists(zone: *const c_char) -> i32;
     #[cfg_attr(not(feature = "live"), allow(dead_code))]
     fn ns_blob_count(zone: *const c_char) -> i64;
 }
@@ -201,6 +203,25 @@ pub fn stop() {
     if available() {
         // SAFETY: takes nothing.
         unsafe { ns_sync_stop() };
+    }
+}
+
+/// Stops the running transport for good before this returns: from then on it calls nothing in Rust and
+/// writes nothing in the sync folder. A key reset calls it before it replaces the folder, so a transport
+/// still working on the old zones can't put their change tokens, engine state or a "zone deleted" into the
+/// new one. `start` then runs a transport on the new zones.
+pub fn halt() {
+    #[cfg(target_vendor = "apple")]
+    if available() {
+        // SAFETY: takes nothing. Swift waits only for a callback in progress, which never takes the vault.
+        unsafe { ns_sync_halt() };
+    }
+}
+
+/// Starts a transport on the zones `folder` names now, after `halt`. Nothing when sync is off there.
+pub fn restart(folder: &Folder) {
+    if let Some(config) = folder.config() {
+        let _ = start(folder, &config);
     }
 }
 
@@ -477,6 +498,19 @@ impl super::rekey::KeyCloud for Cloud {
             -1
         };
         answer(code).map(|_| ())
+    }
+
+    fn zone_exists(&self, zone: &str) -> Result<bool> {
+        let zone = CString::new(zone).map_err(|_| AppError::Storage)?;
+        #[cfg(target_vendor = "apple")]
+        // SAFETY: the string outlives the call, and Swift copies it.
+        let code = unsafe { ns_zone_exists(zone.as_ptr()) };
+        #[cfg(not(target_vendor = "apple"))]
+        let code = {
+            let _ = zone;
+            -1
+        };
+        answer(code).map(|found| found == 1)
     }
 }
 

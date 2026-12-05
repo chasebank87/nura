@@ -61,30 +61,70 @@ private func code(_ error: Error) -> Int32 {
     (error as? CKError).map { Int32($0.code.rawValue) } ?? -1
 }
 
+/// What one transport may still do to Rust and the sync folder. A key reset closes it (`ns_sync_halt`)
+/// before Rust replaces the folder, so a transport on the old zones never writes into the new folder or
+/// reports to Rust after that: no old change token, engine state or "zone deleted" from it lands there.
+/// Closing waits for a callback or write in progress, which only touches files and never the vault.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open = true
+
+    /// Runs `body` while the gate is open, or gives `closed`.
+    func pass<T>(_ closed: T, _ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return open ? body() : closed
+    }
+
+    func close() {
+        lock.withLock { open = false }
+    }
+}
+
 private struct Callbacks {
-    let fetched: SyncFetched
-    let sent: SyncSent
-    let conflict: SyncConflict
-    let event: SyncEvent
+    let fetchedCall: SyncFetched
+    let sentCall: SyncSent
+    let conflictCall: SyncConflict
+    let eventCall: SyncEvent
     let fits: SyncFits
-    let blob: SyncBlob
+    let blobCall: SyncBlob
+    let gate: Gate
+
+    /// Writes to the sync folder that Swift makes itself: tokens, engine state and system fields.
+    func write(_ body: () -> Void) {
+        gate.pass((), body)
+    }
+
+    func event(_ kind: Int32, _ code: Int32) {
+        gate.pass(()) { eventCall(kind, code) }
+    }
+
+    func conflict(_ name: UnsafePointer<CChar>) {
+        gate.pass(()) { conflictCall(name) }
+    }
 
     func piece(_ kind: Int32, _ name: String, _ file: URL? = nil) -> Bool {
-        name.withCString { name in
-            guard let file else { return blob(kind, name, nil) }
-            return file.path.withCString { blob(kind, name, $0) }
+        gate.pass(false) {
+            name.withCString { name in
+                guard let file else { return blobCall(kind, name, nil) }
+                return file.path.withCString { blobCall(kind, name, $0) }
+            }
         }
     }
 
     func deliver(_ name: String, _ data: Data) -> Bool {
-        data.withUnsafeBytes { raw in
-            name.withCString { fetched($0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+        gate.pass(false) {
+            data.withUnsafeBytes { raw in
+                name.withCString { fetchedCall($0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+            }
         }
     }
 
     func saved(_ name: String, _ data: Data) {
-        data.withUnsafeBytes { raw in
-            name.withCString { sent($0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+        gate.pass(()) {
+            data.withUnsafeBytes { raw in
+                name.withCString { sentCall($0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+            }
         }
     }
 }
@@ -143,6 +183,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
     }
 
     func stop() {
+        calls.gate.close()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         let engine = lock.withLock { () -> CKSyncEngine? in
@@ -219,11 +260,11 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
 
     private func saveToken(_ token: CKServerChangeToken?) {
         guard let token else {
-            try? FileManager.default.removeItem(at: tokenFile)
+            calls.write { try? FileManager.default.removeItem(at: tokenFile) }
             return
         }
         if let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true) {
-            try? data.write(to: tokenFile, options: .atomic)
+            calls.write { try? data.write(to: tokenFile, options: .atomic) }
         }
     }
 
@@ -233,8 +274,11 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
     private var refetchFile: URL { folder.appendingPathComponent("refetch") }
 
     private func refetchDone(_ asked: Data?) {
-        guard let asked, (try? Data(contentsOf: refetchFile)) == asked else { return }
-        try? FileManager.default.removeItem(at: refetchFile)
+        guard let asked else { return }
+        calls.write {
+            guard (try? Data(contentsOf: refetchFile)) == asked else { return }
+            try? FileManager.default.removeItem(at: refetchFile)
+        }
     }
 
     /// Every change in the data zone since the saved token. Each record reaches the inbox before the token
@@ -307,7 +351,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
         let coder = NSKeyedArchiver(requiringSecureCoding: true)
         record.encodeSystemFields(with: coder)
         coder.finishEncoding()
-        try? coder.encodedData.write(to: fieldsFile(name), options: .atomic)
+        calls.write { try? coder.encodedData.write(to: fieldsFile(name), options: .atomic) }
     }
 
     private func loadRecord(_ id: CKRecord.ID) -> CKRecord {
@@ -331,12 +375,12 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
 
     private func dropFields(_ name: String) {
         guard validName(name) else { return }
-        try? FileManager.default.removeItem(at: fieldsFile(name))
+        calls.write { try? FileManager.default.removeItem(at: fieldsFile(name)) }
     }
 
     private func dropAllFields() {
         saveToken(nil)
-        try? FileManager.default.removeItem(at: blobTokenFile)
+        calls.write { try? FileManager.default.removeItem(at: blobTokenFile) }
         for name in (try? FileManager.default.contentsOfDirectory(atPath: fields.path)) ?? [] where validName(name) {
             dropFields(name)
         }
@@ -348,7 +392,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
         switch event {
         case .stateUpdate(let update):
             if let data = try? JSONEncoder().encode(update.stateSerialization) {
-                try? data.write(to: stateFile, options: .atomic)
+                calls.write { try? data.write(to: stateFile, options: .atomic) }
             }
         case .accountChange(let change):
             switch change.changeType {
@@ -530,7 +574,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
             }
             token = page.changeToken
             if let data = try? NSKeyedArchiver.archivedData(withRootObject: page.changeToken, requiringSecureCoding: true) {
-                try? data.write(to: blobTokenFile, options: .atomic)
+                calls.write { try? data.write(to: blobTokenFile, options: .atomic) }
             }
             if !page.moreComing { break }
         }
@@ -767,6 +811,12 @@ private var running: Transport? {
 }
 private var runningBox: AnyObject?
 
+/// The gate of the newest transport, and a count of starts and halts, so `ns_sync_halt` can close it from
+/// any thread and a start that was asked for before a halt doesn't run after it.
+private let gates = NSLock()
+private var liveGate: Gate?
+private var gateEpoch: UInt64 = 0
+
 /// Whether this build is signed for CloudKit. Touching CloudKit without the entitlement stops the app, so
 /// nothing else here runs unless this is true.
 @_cdecl("ns_sync_available")
@@ -798,9 +848,21 @@ public func nsSyncStart(
     let path = String(cString: folder)
     let (data, blobs) = (String(cString: dataZone), String(cString: blobZone))
     guard validName(data), validName(blobs), data != blobs else { return false }
-    let calls = Callbacks(fetched: fetched, sent: sent, conflict: conflict, event: event, fits: fits, blob: blob)
+    let gate = Gate()
+    let calls = Callbacks(
+        fetchedCall: fetched, sentCall: sent, conflictCall: conflict, eventCall: event, fits: fits, blobCall: blob,
+        gate: gate)
+    let epoch = gates.withLock { () -> UInt64 in
+        liveGate?.close()
+        liveGate = gate
+        gateEpoch += 1
+        return gateEpoch
+    }
     DispatchQueue.main.async {
         running?.stop()
+        running = nil
+        // A halt or a later start came first: this transport would work on a folder that changed since.
+        guard gates.withLock({ gateEpoch == epoch }) else { return }
         let transport = Transport(
             folder: URL(fileURLWithPath: path, isDirectory: true), dataZone: data, blobZone: blobs, calls: calls)
         running = transport
@@ -808,6 +870,23 @@ public func nsSyncStart(
         registerForPush()
     }
     return true
+}
+
+/// Stops the running transport's callbacks and folder writes before this returns, from any thread. Rust
+/// calls it before a key reset replaces the sync folder; `ns_sync_start` then starts a transport on the new
+/// zones. Waits only for a callback in progress, which never takes the vault.
+@_cdecl("ns_sync_halt")
+public func nsSyncHalt() {
+    guard #available(macOS 14.0, iOS 17.0, *) else { return }
+    gates.withLock {
+        liveGate?.close()
+        liveGate = nil
+        gateEpoch += 1
+    }
+    DispatchQueue.main.async {
+        running?.stop()
+        running = nil
+    }
 }
 
 @_cdecl("ns_sync_stop")
@@ -1046,6 +1125,27 @@ public func nsZoneDelete(_ zone: UnsafePointer<CChar>) -> Int32 {
             let inner = error.partialErrorsByItemID?[zoneID] as? CKError
             if inner == nil || inner?.code == .zoneNotFound { return 0 }
             return failure(inner ?? error)
+        } catch {
+            return failure(error)
+        }
+    }
+    return result ?? -1000
+}
+
+/// Whether a zone of the private database is there: 1 yes, 0 no, or a negated CKError code, or -1000 when
+/// CloudKit didn't answer in time. Before a device stops syncing because its zone was deleted, Rust checks
+/// that the zone it uses now is really gone.
+@_cdecl("ns_zone_exists")
+public func nsZoneExists(_ zone: UnsafePointer<CChar>) -> Int32 {
+    let zoneName = String(cString: zone)
+    guard nsSyncAvailable(), validName(zoneName) else { return -1 }
+    let result = waitFor { () async -> Int32 in
+        do {
+            _ = try await CKContainer(identifier: containerID).privateCloudDatabase.recordZone(
+                for: CKRecordZone.ID(zoneName: zoneName))
+            return 1
+        } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
+            return 0
         } catch {
             return failure(error)
         }
