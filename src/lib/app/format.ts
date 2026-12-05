@@ -48,9 +48,9 @@ export function parseMoney(text: string): number | null {
   return match ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")) : NaN;
 }
 
-export function age(birth: string | null | undefined): number | null {
-  if (!birth) return null;
-  const today = todayText();
+/** Whole years from a birth date to `today`, both YYYY-MM-DD. */
+export function age(birth: string | null | undefined, today = todayText()): number | null {
+  if (!birth || !/^\d{4}-\d{2}-\d{2}/.test(birth)) return null;
   const years = Number(today.slice(0, 4)) - Number(birth.slice(0, 4));
   return today.slice(5) < birth.slice(5) ? years - 1 : years;
 }

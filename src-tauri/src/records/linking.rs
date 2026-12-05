@@ -1,5 +1,6 @@
 //! Links policies that have no catalog plan, such as those a printout added with a short product name, to
-//! a plan in bulk. Policies that print the same product are offered together, with the plans that fit best.
+//! a plan in bulk. Policies that print the same product in the same county are offered together, with the
+//! plans sold there that fit best. Medicare Advantage plans are rarely sold across counties.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,16 +8,19 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Batch, Receipt, Row, cms, live, matching, plans, policies, rows, today};
+use super::{Batch, Receipt, Row, cms, counties, customers, live, matching, plans, policies, rows, today};
 use crate::{
     app::{App, read, write},
     error::{AppError, Reason, Result, invalid},
+    row,
 };
 
 /// Why a linked plan can't be confirmed for the customer's county. A plan is still linked, as the paper said.
 pub const REASON: &str = "Linked to a plan from the policy's product";
 /// Suggestions shown for one group. More are found by searching.
 const SUGGESTED: usize = 8;
+/// Plans a search finds at most.
+const FOUND: usize = 40;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Item {
@@ -39,8 +43,9 @@ pub struct Candidate {
     pub carrier: String,
     pub plan_type: String,
     pub score: i64,
-    /// Policies of the group whose customer's county the plan serves. Only customers with a county count.
-    pub sold_in: usize,
+    /// Whether the plan is sold in the county asked about. None when that can't be checked: no county was
+    /// given, the year has no service areas, or the plan has no CMS ID or no listed service area.
+    pub sold_here: Option<bool>,
     pub commission: Option<i64>,
     pub residual: Option<i64>,
 }
@@ -52,9 +57,13 @@ pub struct Group {
     pub product: String,
     pub plan_type: String,
     pub year: Option<i64>,
+    /// The county every customer of the group has. None when they have no county, and one can be picked.
+    pub county: Option<String>,
+    /// The county in words, such as "Hamilton County, OH".
+    pub county_name: Option<String>,
+    /// Whether CMS data has service areas for the year. Without them, suggestions are not checked by county.
+    pub area_known: bool,
     pub policies: Vec<Item>,
-    /// Policies whose customer has a county, so that where a plan is sold can be checked.
-    pub with_county: usize,
     pub candidates: Vec<Candidate>,
 }
 
@@ -133,19 +142,46 @@ fn text(row: &Row, field: &str) -> String {
     row[field].as_str().unwrap_or_default().to_owned()
 }
 
-/// Policies of the group whose county the CMS plan serves, from the counties and how many policies each has.
-fn sold_in(db: &Connection, year: i64, id: &cms::Id, counties: &BTreeMap<String, usize>) -> Result<usize> {
-    let mut query = db.prepare_cached(
-        "SELECT 1 FROM cms_area WHERE plan_year = ?1 AND contract = ?2 AND plan = ?3 AND segment = ?4
-         AND county_fips = ?5",
-    )?;
-    let mut count = 0;
-    for (county, policies) in counties {
-        if query.exists((year, &id.0, &id.1, &id.2, county))? {
-            count += policies;
+/// Whether CMS data has service areas for a year.
+fn area_known(db: &Connection, year: i64) -> Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM cms_area WHERE plan_year = ?1 LIMIT 1")?.exists([year])?)
+}
+
+/// The plans of a year that CMS data lists in one county.
+struct Area {
+    year: i64,
+    here: BTreeSet<cms::Id>,
+}
+
+impl Area {
+    /// None when there is no county or the year has no service areas, so nothing can be checked.
+    fn load(db: &Connection, year: Option<i64>, county: Option<&str>) -> Result<Option<Self>> {
+        let (Some(year), Some(county)) = (year, county.filter(|c| cms::county(c))) else { return Ok(None) };
+        if !area_known(db, year)? {
+            return Ok(None);
         }
+        let here = db
+            .prepare_cached(
+                "SELECT contract, plan, segment FROM cms_area WHERE plan_year = ?1 AND county_fips = ?2",
+            )?
+            .query_map((year, county), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(Self { year, here }))
     }
-    Ok(count)
+
+    /// True when the plan is sold in the county, false when its service area leaves the county out, and
+    /// None when CMS data lists no service area for it.
+    fn sells(&self, db: &Connection, id: &cms::Id) -> Result<Option<bool>> {
+        if self.here.contains(id) {
+            return Ok(Some(true));
+        }
+        let listed = db
+            .prepare_cached(
+                "SELECT 1 FROM cms_area WHERE plan_year = ?1 AND contract = ?2 AND plan = ?3 AND segment = ?4",
+            )?
+            .exists((self.year, &id.0, &id.1, &id.2))?;
+        Ok(listed.then_some(false))
+    }
 }
 
 /// A catalog plan's CMS ID, when it has a whole one.
@@ -158,37 +194,38 @@ fn cms_id(plan: &Row) -> Option<cms::Id> {
     ))
 }
 
-fn best_first(out: &mut [(Candidate, Option<(i64, cms::Id)>)]) {
-    out.sort_by(|(a, _), (b, _)| {
-        (b.score, b.sold_in, b.plan_id.is_some())
-            .cmp(&(a.score, a.sold_in, a.plan_id.is_some()))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+fn best_first(out: &mut [Candidate]) {
+    let key = |c: &Candidate| (c.score, c.sold_here == Some(true), c.plan_id.is_some());
+    out.sort_by(|a, b| key(b).cmp(&key(a)).then_with(|| a.name.cmp(&b.name)));
 }
 
-/// Catalog and CMS plans for a year that match a carrier and plan type, or a text, best first. Every plan is
-/// scored by its name; where it is sold is looked up only for the best ones.
-#[allow(clippy::too_many_arguments)]
-fn candidates(
-    db: &Connection,
+/// What to look for.
+struct Wanted<'a> {
     year: Option<i64>,
-    carrier: Option<&str>,
-    plan_type: Option<&str>,
-    product: &str,
-    search: Option<&str>,
-    counties: &BTreeMap<String, usize>,
+    carrier: Option<&'a str>,
+    plan_type: Option<&'a str>,
+    product: &'a str,
+    search: Option<&'a str>,
+    /// Plans not sold in the area's county are kept too, marked as such.
+    anywhere: bool,
     limit: usize,
-) -> Result<Vec<Candidate>> {
+}
+
+/// Catalog and CMS plans for a year that match a carrier and plan type, or a text, best first. With an area,
+/// only plans sold in its county are kept, unless `anywhere`. A catalog plan whose county can't be checked
+/// stays. Every plan is scored before the list is cut.
+fn candidates(db: &Connection, want: &Wanted, area: Option<&Area>) -> Result<Vec<Candidate>> {
     let day = today();
-    let like = search.map(super::like);
+    let like = want.search.map(super::like);
+    let only_here = area.is_some() && !want.anywhere;
     let catalog = rows(
         db,
         r"SELECT p.*, t.name AS type_name FROM plan p JOIN plan_type t ON t.id = p.plan_type_id
           WHERE p.deleted_at IS NULL AND (?1 IS NULL OR p.plan_year = ?1 OR p.plan_year IS NULL)
             AND (?2 IS NULL OR p.name LIKE ?2 ESCAPE '\' OR p.carrier LIKE ?2 ESCAPE '\')",
-        (year, &like),
+        (want.year, &like),
     )?;
-    let mut out: Vec<(Candidate, Option<(i64, cms::Id)>)> = vec![];
+    let mut out: Vec<Candidate> = vec![];
     let mut in_catalog: BTreeSet<cms::Id> = BTreeSet::new();
     for plan in &catalog {
         let id = cms_id(plan);
@@ -196,13 +233,19 @@ fn candidates(
             in_catalog.insert(id.clone());
         }
         if plans::retired(plan, day)
-            || carrier.is_some_and(|c| !same_carrier(c, &text(plan, "carrier")))
-            || plan_type.is_some_and(|t| !text(plan, "type_name").eq_ignore_ascii_case(t))
+            || want.carrier.is_some_and(|c| !same_carrier(c, &text(plan, "carrier")))
+            || want.plan_type.is_some_and(|t| !text(plan, "type_name").eq_ignore_ascii_case(t))
         {
             continue;
         }
-        let place = id.zip(plan["plan_year"].as_i64()).map(|(id, year)| (year, id));
-        let candidate = Candidate {
+        let sold_here = match (area, &id) {
+            (Some(area), Some(id)) => area.sells(db, id)?,
+            _ => None,
+        };
+        if only_here && sold_here == Some(false) {
+            continue;
+        }
+        out.push(Candidate {
             plan_id: Some(text(plan, "id")),
             cms: None,
             year: plan["plan_year"].as_i64(),
@@ -210,16 +253,15 @@ fn candidates(
             carrier: text(plan, "carrier"),
             plan_type: text(plan, "type_name"),
             // A plan already in the catalog is a little more likely than one only in CMS data.
-            score: score(product, &text(plan, "name")) + 1,
-            sold_in: 0,
+            score: score(want.product, &text(plan, "name")) + 1,
+            sold_here,
             commission: plans::default_amount(plan, "default_commission").as_i64(),
             residual: plans::default_amount(plan, "default_residual").as_i64(),
-        };
-        out.push((candidate, place));
+        });
     }
-    let wanted_kind = plan_type.map(kind);
-    if let (Some(year), false) = (year, wanted_kind == Some(None)) {
-        let first = carrier.map(|c| {
+    let wanted_kind = want.plan_type.map(kind);
+    if let (Some(year), false) = (want.year, wanted_kind == Some(None)) {
+        let first = want.carrier.map(|c| {
             let word = carrier_word(c).replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_");
             format!("{word}%")
         });
@@ -240,37 +282,96 @@ fn candidates(
             if in_catalog.contains(&id) {
                 continue;
             }
-            let candidate = Candidate {
+            // A CMS plan is offered for a county only when its service area lists the county.
+            let sold_here = match area {
+                Some(area) if only_here => area.here.contains(&id).then_some(true),
+                Some(area) => area.sells(db, &id)?,
+                None => None,
+            };
+            if only_here && sold_here != Some(true) {
+                continue;
+            }
+            out.push(Candidate {
                 plan_id: None,
-                cms: Some(id.clone()),
+                cms: Some(id),
                 year: Some(year),
-                score: score(product, &text(&row, "name")),
+                score: score(want.product, &text(&row, "name")),
                 name: text(&row, "name"),
                 carrier: text(&row, "carrier"),
                 plan_type: types.get(cms::kind_type(&row["kind"])).cloned().unwrap_or_default(),
-                sold_in: 0,
+                sold_here,
                 commission: None,
                 residual: None,
-            };
-            out.push((candidate, Some((year, id))));
+            });
         }
     }
     best_first(&mut out);
-    // Where a plan is sold can lift one among those that fit about as well.
-    out.truncate(limit * 3);
-    if !counties.is_empty() {
-        for (candidate, place) in &mut out {
-            if let Some((year, id)) = place {
-                candidate.sold_in = sold_in(db, *year, id, counties)?;
-            }
-        }
-        best_first(&mut out);
-    }
-    out.truncate(limit);
-    Ok(out.into_iter().map(|(c, _)| c).collect())
+    out.truncate(want.limit);
+    Ok(out)
 }
 
-/// Policies without a catalog plan, grouped by what they print, with the plans that fit each group best.
+/// What the wizard asks for one group: suggestions for its carrier and plan type when `text` is empty, or
+/// any plan of the year with the text. With a county, only plans sold there, unless `anywhere`.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct Ask {
+    pub year: Option<i64>,
+    pub carrier: String,
+    pub plan_type: String,
+    pub product: String,
+    pub county: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub anywhere: bool,
+}
+
+/// A county code that the county list and CMS data both know.
+fn check_county(county: &str) -> Result<()> {
+    if !cms::county(county) || !counties::known(county) {
+        return invalid("county", Reason::NotAllowed);
+    }
+    Ok(())
+}
+
+/// Plans for one group, best first. See `Ask`.
+pub fn suggest(db: &Connection, ask: &Ask) -> Result<Vec<Candidate>> {
+    if let Some(county) = ask.county.as_deref().filter(|c| !c.is_empty()) {
+        check_county(county)?;
+    }
+    suggestions(db, ask)
+}
+
+/// `suggest` for a county that is already stored, so an old code the list no longer knows doesn't fail.
+fn suggestions(db: &Connection, ask: &Ask) -> Result<Vec<Candidate>> {
+    let area = Area::load(db, ask.year, ask.county.as_deref())?;
+    let words = ask.text.trim();
+    let want = if words.is_empty() {
+        Wanted {
+            year: ask.year,
+            carrier: Some(ask.carrier.as_str()).filter(|c| !c.is_empty()),
+            plan_type: Some(ask.plan_type.as_str()).filter(|t| !t.is_empty() && *t != "Not set"),
+            product: &ask.product,
+            search: None,
+            anywhere: false,
+            limit: SUGGESTED,
+        }
+    } else if words.chars().count() < 2 {
+        return Ok(vec![]);
+    } else {
+        Wanted {
+            year: ask.year,
+            carrier: None,
+            plan_type: None,
+            product: words,
+            search: Some(words),
+            anywhere: ask.anywhere,
+            limit: FOUND,
+        }
+    };
+    candidates(db, &want, area.as_ref())
+}
+
+/// Policies without a catalog plan, grouped by what they print and the customer's county, with the plans
+/// that fit each group best.
 pub fn groups(db: &Connection) -> Result<Vec<Group>> {
     let found = rows(
         db,
@@ -286,12 +387,14 @@ pub fn groups(db: &Connection) -> Result<Vec<Group>> {
         let year = year_of(&row);
         let (carrier, product, plan_type) =
             (text(&row, "carrier"), text(&row, "plan_name"), text(&row, "plan_type"));
+        let county = row["county_fips"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
         let key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             carrier.to_lowercase(),
             product.to_lowercase(),
             plan_type.to_lowercase(),
-            year.map(|y| y.to_string()).unwrap_or_default()
+            year.map(|y| y.to_string()).unwrap_or_default(),
+            county.as_deref().unwrap_or_default(),
         );
         let group = by.entry(key.clone()).or_insert_with(|| Group {
             key,
@@ -299,12 +402,12 @@ pub fn groups(db: &Connection) -> Result<Vec<Group>> {
             product,
             plan_type,
             year,
+            county_name: county.as_deref().map(cms::compare::county_text),
+            county: county.clone(),
+            area_known: false,
             policies: vec![],
-            with_county: 0,
             candidates: vec![],
         });
-        let county = row["county_fips"].as_str().map(str::to_owned);
-        group.with_county += usize::from(county.is_some());
         group.policies.push(Item {
             id: text(&row, "id"),
             customer_id: text(&row, "customer_id"),
@@ -316,43 +419,23 @@ pub fn groups(db: &Connection) -> Result<Vec<Group>> {
     }
     let mut out: Vec<Group> = by.into_values().collect();
     for group in &mut out {
-        let mut counties: BTreeMap<String, usize> = BTreeMap::new();
-        for county in group.policies.iter().filter_map(|p| p.county_fips.clone()) {
-            *counties.entry(county).or_default() += 1;
-        }
-        group.candidates = candidates(
-            db,
-            group.year,
-            Some(&group.carrier).filter(|c| !c.is_empty()).map(String::as_str),
-            Some(&group.plan_type).filter(|t| !t.is_empty() && *t != "Not set").map(String::as_str),
-            &group.product,
-            None,
-            &counties,
-            SUGGESTED,
-        )?;
+        group.area_known = match group.year {
+            Some(year) => area_known(db, year)?,
+            None => false,
+        };
+        let ask = Ask {
+            year: group.year,
+            carrier: group.carrier.clone(),
+            plan_type: group.plan_type.clone(),
+            product: group.product.clone(),
+            county: group.county.clone(),
+            ..Ask::default()
+        };
+        group.candidates = suggestions(db, &ask)?;
     }
     // The biggest groups save the most work.
     out.sort_by(|a, b| b.policies.len().cmp(&a.policies.len()).then_with(|| a.key.cmp(&b.key)));
     Ok(out)
-}
-
-/// Plans of a year whose name, carrier or CMS ID has the text, for a choice that the suggestions missed.
-pub fn search(db: &Connection, year: Option<i64>, text: &str, policies: &[String]) -> Result<Vec<Candidate>> {
-    if text.trim().chars().count() < 2 {
-        return Ok(vec![]);
-    }
-    let mut counties: BTreeMap<String, usize> = BTreeMap::new();
-    for id in policies {
-        let found = rows(
-            db,
-            "SELECT c.county_fips FROM policy p JOIN customer c ON c.id = p.customer_id WHERE p.id = ?1",
-            [id],
-        )?;
-        for county in found.iter().filter_map(|r| r["county_fips"].as_str()) {
-            *counties.entry(county.to_owned()).or_default() += 1;
-        }
-    }
-    candidates(db, year, None, None, text, Some(text), &counties, 40)
 }
 
 /// A plan for some policies: a catalog plan, or a CMS plan that is added to the catalog.
@@ -361,13 +444,20 @@ pub struct Choice {
     pub policies: Vec<String>,
     pub plan_id: Option<String>,
     pub cms: Option<(i64, String, String, String)>,
+    /// A county to save on the customers of these policies who have none. Others keep theirs.
+    #[serde(default)]
+    pub county: Option<String>,
 }
 
 /// Links each chosen policy to its plan in one undoable step. The policy takes the plan's name, carrier, type
 /// and year, and the plan's amounts where its own are unknown. A policy that has a plan already is refused.
+/// A choice's county is saved first on customers without one, so the plan is checked against it.
 pub fn link(db: &mut Connection, choices: &[Choice]) -> Result<Receipt> {
     if choices.iter().all(|c| c.policies.is_empty()) {
         return invalid("policies", Reason::Required);
+    }
+    for county in choices.iter().filter_map(|c| c.county.as_deref()) {
+        check_county(county)?;
     }
     let batch = Batch::begin(db, "Link policies to plans")?;
     let mut seen = BTreeSet::new();
@@ -383,10 +473,22 @@ pub fn link(db: &mut Connection, choices: &[Choice]) -> Result<Receipt> {
             if !seen.insert(id.clone()) {
                 return invalid("policies", Reason::NotAllowed);
             }
+            if let Some(county) = &choice.county {
+                place(&batch, id, county)?;
+            }
             link_one(&batch, id, &plan)?;
         }
     }
     batch.commit(None)
+}
+
+/// Saves the county on the policy's customer when the customer has none.
+fn place(batch: &Batch, policy: &str, county: &str) -> Result<()> {
+    let customer = text(&live(&batch.tx, "policy", policy)?, "customer_id");
+    if live(&batch.tx, "customer", &customer)?["county_fips"].is_null() {
+        customers::save_in(batch, Some(customer), row! { "county_fips" => county }, None, None)?;
+    }
+    Ok(())
 }
 
 fn link_one(batch: &Batch, id: &str, plan: &str) -> Result<()> {
@@ -426,13 +528,8 @@ pub async fn link_groups(shared: App<'_>) -> Result<Vec<Group>> {
 }
 
 #[tauri::command]
-pub async fn link_search(
-    shared: App<'_>,
-    year: Option<i64>,
-    text: String,
-    policies: Vec<String>,
-) -> Result<Vec<Candidate>> {
-    read(&shared, move |db| search(db, year, &text, &policies)).await
+pub async fn link_suggest(shared: App<'_>, ask: Ask) -> Result<Vec<Candidate>> {
+    read(&shared, move |db| suggest(db, &ask)).await
 }
 
 #[tauri::command]
@@ -449,7 +546,9 @@ mod tests {
         vault::db::memory,
     };
 
-    fn setup() -> (Connection, [String; 3]) {
+    /// Hamilton County sells Choice PPO and Honor. Warren County sells Gold Plus and its SNP. Ann lives in
+    /// Hamilton, Cal in Warren, and Bea has no county.
+    fn setup() -> (Connection, [String; 4]) {
         let mut db = memory();
         db.execute_batch(
             "INSERT INTO cms_dataset (plan_year, source, release, imported_at) VALUES (2027, 'plans.csv', 'October', unixepoch());
@@ -459,21 +558,20 @@ mod tests {
                 (2027, 'H0001', '003', '000', 'Humana Gold Plus SNP-DE (HMO D-SNP)', 'Humana Insurance Company', 'advantage', 0),
                 (2027, 'H0001', '004', '000', 'Humana Honor (PPO)', 'Humana Insurance Company', 'advantage', 0),
                 (2027, 'H0002', '001', '000', 'Other Value (PPO)', 'Other Health', 'advantage', 0);
-             INSERT INTO cms_area VALUES (2027, 'H0001', '001', '000', '39061'), (2027, 'H0001', '004', '000', '39061');",
+             INSERT INTO cms_area VALUES (2027, 'H0001', '001', '000', '39061'), (2027, 'H0001', '004', '000', '39061'),
+                (2027, 'H0001', '002', '000', '39165'), (2027, 'H0001', '003', '000', '39165');",
         )
         .unwrap();
-        let ann = customers::save(
-            &mut db,
-            None,
-            row! { "name" => "Ann Lark", "zip" => "45202", "county_fips" => "39061" },
-            None,
-            None,
-        )
-        .unwrap()
-        .id
-        .unwrap();
-        let bea =
-            customers::save(&mut db, None, row! { "name" => "Bea Lark" }, None, None).unwrap().id.unwrap();
+        let person = |db: &mut Connection, name: &str, county: Option<&str>| {
+            let mut patch = row! { "name" => name };
+            if let Some(county) = county {
+                patch.insert("county_fips".into(), county.into());
+            }
+            customers::save(db, None, patch, None, None).unwrap().id.unwrap()
+        };
+        let ann = person(&mut db, "Ann Lark", Some("39061"));
+        let bea = person(&mut db, "Bea Lark", None);
+        let cal = person(&mut db, "Cal Wren", Some("39165"));
         let batch = Batch::begin(&mut db, "Scan").unwrap();
         let printed = |product: &str| Printed {
             carrier: "HUMANA".into(),
@@ -487,9 +585,36 @@ mod tests {
             policies::create_printed(&batch, &ann, &printed("LPPO")).unwrap(),
             policies::create_printed(&batch, &bea, &printed("LPPO")).unwrap(),
             policies::create_printed(&batch, &bea, &printed("HMO POS")).unwrap(),
+            policies::create_printed(&batch, &cal, &printed("LPPO")).unwrap(),
         ];
         batch.commit(None).unwrap();
         (db, ids)
+    }
+
+    fn group<'a>(all: &'a [Group], product: &str, county: Option<&str>) -> &'a Group {
+        all.iter().find(|g| g.product == product && g.county.as_deref() == county).unwrap()
+    }
+
+    /// The county of a policy's customer.
+    fn county(db: &Connection, policy: &str) -> Value {
+        let customer = text(&live(db, "policy", policy).unwrap(), "customer_id");
+        live(db, "customer", &customer).unwrap()["county_fips"].clone()
+    }
+
+    fn names(found: &[Candidate]) -> Vec<&str> {
+        found.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    fn ask(county: Option<&str>, text: &str, anywhere: bool) -> Ask {
+        Ask {
+            year: Some(2027),
+            carrier: "HUMANA".into(),
+            plan_type: "Medicare Advantage".into(),
+            product: "LPPO".into(),
+            county: county.map(str::to_owned),
+            text: text.into(),
+            anywhere,
+        }
     }
 
     #[test]
@@ -507,31 +632,77 @@ mod tests {
     }
 
     #[test]
-    fn policies_are_grouped_by_product_and_linked_in_one_undoable_step() {
-        let (mut db, [ann, bea, pos]) = setup();
-        let mut catalog = row! {
+    fn policies_are_grouped_by_product_and_county_and_offered_plans_sold_there() {
+        let (db, _) = setup();
+        let all = groups(&db).unwrap();
+        assert_eq!(all.len(), 4, "LPPO in two counties and without one, and HMO POS without one");
+        let hamilton = group(&all, "LPPO", Some("39061"));
+        assert_eq!(
+            (hamilton.county_name.as_deref(), hamilton.area_known, hamilton.policies.len()),
+            (Some("Hamilton County, OH"), true, 1)
+        );
+        let best = &hamilton.candidates[0];
+        assert_eq!(
+            (best.name.as_str(), best.cms.is_some(), best.sold_here),
+            ("Humana Choice PPO (PPO)", true, Some(true))
+        );
+        assert!(hamilton.candidates.iter().all(|c| c.sold_here == Some(true)));
+        assert!(!names(&hamilton.candidates).contains(&"Humana Gold Plus (HMO-POS)"), "sold only in Warren");
+        assert!(
+            hamilton.candidates.iter().all(|c| c.carrier.starts_with("Humana")),
+            "another carrier is not offered"
+        );
+
+        let warren = group(&all, "LPPO", Some("39165"));
+        assert_ne!(warren.key, hamilton.key);
+        assert!(!names(&warren.candidates).contains(&"Humana Choice PPO (PPO)"), "sold only in Hamilton");
+        assert!(names(&warren.candidates).contains(&"Humana Gold Plus (HMO-POS)"));
+
+        let nowhere = group(&all, "LPPO", None);
+        assert_eq!((nowhere.county_name.as_deref(), nowhere.area_known), (None, true));
+        assert_eq!(nowhere.candidates[0].name, "Humana Choice PPO (PPO)");
+        assert!(nowhere.candidates.iter().all(|c| c.sold_here.is_none()), "no county to check");
+
+        db.execute("DELETE FROM cms_area", []).unwrap();
+        let all = groups(&db).unwrap();
+        let hamilton = group(&all, "LPPO", Some("39061"));
+        assert!(!hamilton.area_known);
+        assert!(names(&hamilton.candidates).contains(&"Humana Gold Plus (HMO-POS)"), "nothing to check by");
+    }
+
+    #[test]
+    fn a_picked_county_suggests_its_plans_and_search_can_reach_past_it() {
+        let (mut db, _) = setup();
+        let own = row! {
+            "name" => "Humana Saver (PPO)", "plan_type_id" => "pt-advantage", "carrier" => "Humana", "plan_year" => 2027,
+        };
+        plans::save(&mut db, None, own, None, false).unwrap();
+        let warren = suggest(&db, &ask(Some("39165"), "", false)).unwrap();
+        assert!(names(&warren).contains(&"Humana Gold Plus (HMO-POS)"));
+        assert!(!names(&warren).contains(&"Humana Choice PPO (PPO)"));
+        let saver = warren.iter().find(|c| c.name == "Humana Saver (PPO)").unwrap();
+        assert_eq!(saver.sold_here, None, "a catalog plan without a CMS ID can't be checked, so it stays");
+
+        let honor = suggest(&db, &ask(Some("39061"), "honor", false)).unwrap();
+        assert_eq!((honor[0].name.as_str(), honor[0].sold_here), ("Humana Honor (PPO)", Some(true)));
+        assert!(suggest(&db, &ask(Some("39165"), "honor", false)).unwrap().is_empty());
+        let anywhere = suggest(&db, &ask(Some("39165"), "honor", true)).unwrap();
+        assert_eq!((anywhere[0].name.as_str(), anywhere[0].sold_here), ("Humana Honor (PPO)", Some(false)));
+        assert!(suggest(&db, &ask(None, "h", false)).unwrap().is_empty());
+        assert!(suggest(&db, &ask(Some("39000"), "", false)).is_err(), "not a county");
+        assert!(suggest(&db, &ask(Some("99999"), "", false)).is_err(), "not a known county");
+    }
+
+    #[test]
+    fn linking_saves_a_picked_county_on_customers_without_one_in_one_undoable_step() {
+        let (mut db, [ann, bea, pos, cal]) = setup();
+        let catalog = row! {
             "name" => "Humana Gold Plus (HMO-POS)", "plan_type_id" => "pt-advantage", "carrier" => "Humana",
             "plan_year" => 2027, "cms_contract" => "H0001", "cms_plan" => "002",
             "default_commission" => 60000, "default_residual" => 2500,
         };
-        let own = plans::save(&mut db, None, std::mem::take(&mut catalog), None, false).unwrap().id.unwrap();
-        let all = groups(&db).unwrap();
-        assert_eq!(all.len(), 2);
-        let lppo = &all[0];
-        assert_eq!(
-            (lppo.product.as_str(), lppo.year, lppo.policies.len(), lppo.with_county),
-            ("LPPO", Some(2027), 2, 1)
-        );
-        let best = &lppo.candidates[0];
-        assert_eq!(
-            (best.name.as_str(), best.cms.is_some(), best.sold_in),
-            ("Humana Choice PPO (PPO)", true, 1)
-        );
-        assert!(
-            lppo.candidates.iter().all(|c| c.carrier.starts_with("Humana")),
-            "another carrier is not offered"
-        );
-        let hmo = &all[1];
+        let own = plans::save(&mut db, None, catalog, None, false).unwrap().id.unwrap();
+        let hmo = groups(&db).unwrap().into_iter().find(|g| g.product == "HMO POS").unwrap();
         assert_eq!(
             hmo.candidates[0].plan_id.as_deref(),
             Some(own.as_str()),
@@ -541,19 +712,24 @@ mod tests {
 
         let choices = [
             Choice {
-                policies: vec![ann.clone(), bea.clone()],
+                policies: vec![ann.clone(), bea.clone(), cal.clone()],
                 plan_id: None,
                 cms: Some((2027, "H0001".into(), "001".into(), "000".into())),
+                county: Some("39061".into()),
             },
-            Choice { policies: vec![pos.clone()], plan_id: Some(own.clone()), cms: None },
+            Choice { policies: vec![pos.clone()], plan_id: Some(own.clone()), cms: None, county: None },
         ];
         let receipt = link(&mut db, &choices).unwrap();
         assert!(groups(&db).unwrap().is_empty());
         let policy = |id: &str| live(&db, "policy", id).unwrap();
         assert_eq!(policy(&ann)["plan_name"], "Humana Choice PPO (PPO)");
         assert_eq!(policy(&ann)["plan_year"], 2027);
+        assert_eq!(county(&db, &bea), "39061", "Bea had no county");
+        assert_eq!(county(&db, &cal), "39165", "Cal keeps the county he has");
         assert!(policy(&ann)["unmatched_reason"].is_null(), "sold in Ann's county");
-        assert_eq!(policy(&bea)["unmatched_reason"], REASON, "Bea has no county to check");
+        assert!(policy(&bea)["unmatched_reason"].is_null(), "sold in the county saved for Bea");
+        assert_eq!(policy(&cal)["unmatched_reason"], REASON, "not sold in Cal's county");
+        assert_eq!(policy(&pos)["unmatched_reason"], REASON, "Gold Plus is not sold in Bea's new county");
         assert_eq!(policy(&pos)["commission"], 60000);
         let residual = rows(&db, "SELECT amount FROM policy_residual WHERE policy_id = ?1", [&pos]).unwrap();
         assert_eq!(residual[0]["amount"], 2500);
@@ -564,23 +740,25 @@ mod tests {
         );
 
         undo(&mut db, &receipt.batch).unwrap();
-        assert_eq!(groups(&db).unwrap().len(), 2);
+        assert_eq!(groups(&db).unwrap().len(), 4);
+        assert!(county(&db, &bea).is_null(), "the saved county goes with the undo");
+        assert_eq!(county(&db, &cal), "39165");
         let added = rows(&db, "SELECT id FROM plan WHERE deleted_at IS NULL", []).unwrap();
         assert_eq!(added.len(), 1, "the plan added from CMS data goes with the undo");
     }
 
     #[test]
-    fn a_policy_can_be_chosen_only_once_and_search_finds_any_plan() {
+    fn a_policy_can_be_chosen_only_once_and_a_bad_county_is_refused() {
         let (mut db, [ann, ..]) = setup();
-        let twice = Choice {
-            policies: vec![ann.clone(), ann.clone()],
+        let choice = |policies: Vec<String>, county: Option<&str>| Choice {
+            policies,
             plan_id: None,
             cms: Some((2027, "H0001".into(), "001".into(), "000".into())),
+            county: county.map(str::to_owned),
         };
-        assert!(link(&mut db, &[twice]).is_err());
-        let found = search(&db, Some(2027), "honor", std::slice::from_ref(&ann)).unwrap();
-        assert_eq!((found[0].name.as_str(), found[0].sold_in), ("Humana Honor (PPO)", 1));
-        assert!(search(&db, Some(2027), "h", &[]).unwrap().is_empty());
+        assert!(link(&mut db, &[choice(vec![ann.clone(), ann.clone()], None)]).is_err());
+        assert!(link(&mut db, &[choice(vec![ann.clone()], Some("39000"))]).is_err());
+        assert!(live(&db, "policy", &ann).unwrap()["plan_id"].is_null());
     }
 
     #[test]
@@ -600,7 +778,11 @@ mod tests {
             "plan_year" => 2027, "default_commission" => 61000,
         };
         let plan = plans::save(&mut db, None, plan, None, false).unwrap().id.unwrap();
-        link(&mut db, &[Choice { policies: vec![ann.clone()], plan_id: Some(plan), cms: None }]).unwrap();
+        link(
+            &mut db,
+            &[Choice { policies: vec![ann.clone()], plan_id: Some(plan), cms: None, county: None }],
+        )
+        .unwrap();
         let loaded = super::super::money::load(&db).unwrap();
         let mine = loaded.iter().find(|p| p.id == ann).unwrap();
         assert_eq!(
@@ -633,12 +815,16 @@ mod tests {
 
     #[test]
     fn a_renamed_type_keeps_its_stand_in_and_an_unconfirmed_amount_stays_missing() {
-        let (mut db, [ann, bea, _]) = setup();
+        let (mut db, [ann, bea, ..]) = setup();
         let set = row! { "stand_in_commission" => 50000 };
         crate::records::plan_types::save(&mut db, Some("pt-advantage".into()), set, None).unwrap();
         let plan = row! { "name" => "Humana Choice PPO (PPO)", "plan_type_id" => "pt-advantage", "carrier" => "Humana", "plan_year" => 2027 };
         let plan = plans::save(&mut db, None, plan, None, false).unwrap().id.unwrap();
-        link(&mut db, &[Choice { policies: vec![ann.clone()], plan_id: Some(plan), cms: None }]).unwrap();
+        link(
+            &mut db,
+            &[Choice { policies: vec![ann.clone()], plan_id: Some(plan), cms: None, county: None }],
+        )
+        .unwrap();
         crate::records::plan_types::save(&mut db, Some("pt-advantage".into()), row! { "name" => "MA" }, None)
             .unwrap();
         let estimate = |db: &Connection, id: &str| {

@@ -3,6 +3,7 @@
   import { page } from "$app/state";
   import { day, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
   import { groups, names, reports, standings, type Name, type Request } from "$lib/reports/api";
@@ -52,8 +53,8 @@
   <div class="grid gap-1"><Label for="{uid}-from">From</Label><Input id="{uid}-from" type="date" class="w-40" max={today} value={request.from} onchange={(e) => typed("from", e.currentTarget.value)} /></div>
   <div class="grid gap-1"><Label for="{uid}-to">To</Label><Input id="{uid}-to" type="date" class="w-40" value={request.to} onchange={(e) => typed("to", e.currentTarget.value)} /></div>
   {#if name === "mix"}
-    <div class="grid gap-1"><Label for="{uid}-group">Group by</Label><select id="{uid}-group" class="select w-36!" value={request.group} onchange={(e) => set({ group: e.currentTarget.value })}>{#each groups as [key, label] (key)}<option value={key}>{label}</option>{/each}</select></div>
-    <div class="grid gap-1"><Label for="{uid}-status">Policies</Label><select id="{uid}-status" class="select w-36!" value={request.status} onchange={(e) => set({ status: e.currentTarget.value })}>{#each standings as [key, label] (key)}<option value={key}>{label}</option>{/each}</select></div>
+    <div class="grid gap-1"><Label for="{uid}-group">Group by</Label><Pick id="{uid}-group" class="w-36!" value={request.group ?? ""} options={groups} onchange={(v) => set({ group: v })} /></div>
+    <div class="grid gap-1"><Label for="{uid}-status">Policies</Label><Pick id="{uid}-status" class="w-36!" value={request.status ?? ""} options={standings} onchange={(v) => set({ status: v })} /></div>
   {/if}
 </div>
 

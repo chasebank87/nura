@@ -3,6 +3,7 @@
   import { Label } from "$lib/components/ui/label";
   import { untrack } from "svelte";
   import { Loaded } from "$lib/app/load.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { counties, countyText, zipCounties } from "./api";
   import { suggest } from "./county";
   // The state comes first, so two counties with one name can't be confused.
@@ -52,18 +53,12 @@
 <div class="two">
   <div class="grid gap-1.5">
     <Label for="{uid}-state">State</Label>
-    <select id="{uid}-state" class="select" value={state_} disabled={!states.data} onchange={(e) => { picked = e.currentTarget.value; form.values.county_fips = ""; }}>
-      <option value="">Unknown</option>
-      {#each states.data ?? [] as s (s.fips)}<option value={s.fips}>{s.name}</option>{/each}
-    </select>
+    <Pick id="{uid}-state" value={state_} disabled={!states.data} options={[["", "Unknown"], ...(states.data ?? []).map((s) => [s.fips, s.name] as const)]} onchange={(v) => { picked = v; form.values.county_fips = ""; }} />
   </div>
   <div class="grid gap-1.5">
     <Label for="{uid}-county">County</Label>
-    <select id="{uid}-county" class="select" bind:value={form.values.county_fips} disabled={!state_ || !states.data} aria-invalid={!!error} aria-describedby="{uid}-note">
-      <option value="">Unknown</option>
-      {#if saved && !options.some(([code]) => code === saved)}<option value={saved}>Saved code {saved}</option>{/if}
-      {#each options as [code, name] (code)}<option value={code}>{name}</option>{/each}
-    </select>
+    <Pick id="{uid}-county" bind:value={form.values.county_fips as string} disabled={!state_ || !states.data} aria-invalid={!!error} aria-describedby="{uid}-note"
+      options={[["", "Unknown"], ...(saved && !options.some(([code]) => code === saved) ? [[saved, `Saved code ${saved}`] as const] : []), ...options]} />
     <p id="{uid}-note" class="text-sm" class:text-destructive={error || states.problem} class:text-muted-foreground={!error && !states.problem}>
       {error || (states.problem && `The county list didn't load. ${states.problem}`) || told}
     </p>

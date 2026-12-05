@@ -83,6 +83,9 @@ export const zipCounties = (zip: string) => call<string[]>("zip_counties", { zip
 /** A county in words, also when none is set or its code isn't in the list. */
 export const countyText = (states: State[] | undefined, fips: string | null) => countyName(states, fips) ?? (fips ? `Code ${fips}` : "Unknown");
 
+/** A state in words from its 2-digit code, the first part of a county code. */
+export const stateText = (states: State[] | undefined, code: string) => states?.find((s) => s.fips === code)?.name ?? `Code ${code}`;
+
 /** The whole name from its parts, as the app saves it. */
 export const fullName = (first: string | null | undefined, last: string | null | undefined) =>
   [first, last].map((p) => p?.trim() ?? "").filter(Boolean).join(" ");

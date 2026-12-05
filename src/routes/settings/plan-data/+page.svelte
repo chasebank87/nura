@@ -6,6 +6,7 @@
   import Empty from "$lib/app/Empty.svelte";
   import { bytes, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -315,7 +316,7 @@
     <p>Use the Landscape zip and the PBP benefits zip that CMS publishes for a plan year. You can pick each zip as downloaded or a folder with its files unzipped. The PBP file is optional. Without it, benefit figures like copays and extras are unknown.</p>
   </div>
   <div class="grid gap-1.5 sm:max-w-56"><Label for="{uid}-cms-year">Plan year</Label>
-    <select id="{uid}-cms-year" class="select" bind:value={cmsYear} onchange={resetCms}>{#each [-1, 0, 1] as n (n)}<option value={thisYear + n}>{thisYear + n}</option>{/each}</select></div>
+    <Pick id="{uid}-cms-year" bind:value={() => String(cmsYear), (v) => (cmsYear = Number(v))} onchange={resetCms} options={[-1, 0, 1].map((n) => [String(thisYear + n), String(thisYear + n)] as const)} /></div>
   <div class="grid gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))]">
     {#each [["landscape", "Landscape file", landscape], ["pbp", "PBP benefits file (optional)", pbp]] as const as [which, label, chosen] (which)}
       <div class="grid content-start gap-2">
@@ -380,7 +381,7 @@
   </div>
   <div class="two">
     <div class="grid gap-1.5"><Label for="{uid}-year">Plan year</Label>
-      <select id="{uid}-year" class="select" bind:value={year} onchange={reset}>{#each [-1, 0, 1] as n (n)}<option value={thisYear + n}>{thisYear + n}</option>{/each}</select></div>
+      <Pick id="{uid}-year" bind:value={() => String(year), (v) => (year = Number(v))} onchange={reset} options={[-1, 0, 1].map((n) => [String(thisYear + n), String(thisYear + n)] as const)} /></div>
     <div class="grid gap-1.5"><Label for="{uid}-release">Release <span class="text-muted-foreground font-normal">(optional)</span></Label><Input id="{uid}-release" bind:value={release} maxlength={100} placeholder="October release" /></div>
   </div>
   <div class="grid gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))]">

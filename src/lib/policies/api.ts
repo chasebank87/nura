@@ -2,14 +2,16 @@ import { call, type Receipt, type Row } from "$lib/app/call";
 import { day } from "$lib/app/format";
 
 export type PolicyStatus = "pending" | "active" | "cancelled" | "ended";
-export type ListedPolicy = {
+type PolicyRow = {
   id: string; customer_id: string; customer_name: string; do_not_contact: number; plan_id: string | null; plan_name: string; plan_type: string; carrier: string;
   plan_year: number | null; sale_date: string | null; effective_date: string | null; end_date: string | null; status: PolicyStatus; state: string;
   /** 1, 0, or null when a date it depends on is missing. */
   in_force: 1 | 0 | null;
   policy_number: string | null; commission: number | null; residual: number | null; review: string; version: number;
 };
-export type PolicyRecord = ListedPolicy & { cms_id: string | null; notes: string | null; unmatched_reason: string | null; snapshot_is_current: number };
+/** A row of the policy list, with where the customer lives and their birth date, for filters. */
+export type ListedPolicy = PolicyRow & { customer_county_fips: string | null; customer_zip: string | null; customer_birth_date: string | null };
+export type PolicyRecord = PolicyRow & { cms_id: string | null; notes: string | null; unmatched_reason: string | null; snapshot_is_current: number };
 export type Policy = {
   record: PolicyRecord; customer: { id: string; name: string; status: string; county_fips: string | null };
   residuals: { id: string; from_month: string; amount: number | null }[];
@@ -44,7 +46,7 @@ export function stateTone(p: Pick<ListedPolicy, "state" | "in_force">): Tone {
   return p.in_force === 1 ? "good" : p.state === "pending" ? "warn" : p.state === "scheduled" ? "info" : "plain";
 }
 /** The status in words, with what its dates say about coverage today. */
-export function stateText(p: ListedPolicy): string {
+export function stateText(p: Pick<ListedPolicy, "state" | "in_force" | "end_date">): string {
   if (p.in_force === null) return `${stateName(p.state)}, needs a date`;
   if (p.in_force === 1) return p.state === "active" ? "In force" : `${stateName(p.state)}, covered to ${day(p.end_date)}`;
   return stateName(p.state);

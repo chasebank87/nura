@@ -59,6 +59,7 @@
         <div><dt class="text-muted-foreground text-sm">Customer's county now</dt><dd class="font-bold">{countyText(places.data, p.customer.county_fips)}</dd></div>
       </dl>
     </section>
+    {#if r.plan_id === null}<div class="note flex flex-wrap items-center gap-3"><span class="flex-1">This policy isn't linked to a plan in your catalog, so its commission and residual can't come from a plan.</span><Button variant="secondary" href="/policies/link?policy={id}">Link to a plan</Button></div>{/if}
     {#if r.in_force === null}<p class="note">A date is missing, so this policy is left out of dated totals. <a class="underline" href="/policies/{id}/edit">Add the date</a></p>{/if}
     <Review table="policy" {id} marks={r.review} />
     {#if unverified(r.review)}

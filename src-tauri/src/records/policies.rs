@@ -593,12 +593,12 @@ fn with_state(row: &mut Row, policy: &money::Policy, today: NaiveDate) {
     row.insert("residual".into(), policy.residual_in(today).into());
 }
 
-/// Policies, or those with one column equal to a value.
+/// Policies, or those with one column equal to a value. Each has where its customer lives and their birth date, for filters.
 pub fn list(db: &Connection, only: Option<(&'static str, &str)>) -> Result<Vec<Row>> {
     let (column, value) = only.unwrap_or(("id", ""));
     let sql = format!(
-        "SELECT p.id, p.customer_id, c.name AS customer_name, c.do_not_contact, p.plan_id, p.plan_name, p.plan_type,
-            p.carrier, p.plan_year, p.sale_date, p.effective_date, p.end_date, p.status, p.policy_number,
+        "SELECT p.id, p.customer_id, c.name AS customer_name, c.do_not_contact, c.county_fips AS customer_county_fips,
+            c.zip AS customer_zip, c.birth_date AS customer_birth_date, p.plan_id, p.plan_name, p.plan_type, p.carrier, p.plan_year, p.sale_date, p.effective_date, p.end_date, p.status, p.policy_number,
             p.commission, p.review, p.version
          FROM policy p JOIN customer c ON c.id = p.customer_id
          WHERE p.deleted_at IS NULL AND (?1 = '' OR p.{column} = ?1)
@@ -796,6 +796,17 @@ pub mod tests {
         let missing = sold(&mut db, &ann, &plan, Row::new());
         let missing = one(&db, &missing);
         assert_eq!(missing.commission, None);
+    }
+
+    #[test]
+    fn list_has_where_the_customer_lives() {
+        let (mut db, _, plan) = setup();
+        let more = row! { "name" => "Odalys Prewitt", "county_fips" => "12086", "zip" => "33101", "birth_date" => "1958-03-10" };
+        let odalys = customers::save(&mut db, None, more, None, None).unwrap().id.unwrap();
+        sold(&mut db, &odalys, &plan, Row::new());
+        let p = &list(&db, None).unwrap()[0];
+        let place = ["customer_county_fips", "customer_zip", "customer_birth_date"].map(|k| p[k].as_str());
+        assert_eq!(place, [Some("12086"), Some("33101"), Some("1958-03-10")]);
     }
 
     #[test]

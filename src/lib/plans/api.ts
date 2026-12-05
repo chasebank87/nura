@@ -158,14 +158,25 @@ export const dataAge = (d: Dataset) => `CMS data from ${day(d.imported_on)}${d.o
 export type LinkItem = { id: string; customer_id: string; customer: string; county_fips: string | null; status: string; effective_date: string | null };
 export type LinkCandidate = {
   plan_id: string | null; cms: CmsId | null; year: number | null; name: string; carrier: string; plan_type: string;
-  score: number; sold_in: number; commission: number | null; residual: number | null;
+  score: number;
+  /** Sold in the county asked about. Null when that can't be checked. */
+  sold_here: boolean | null;
+  commission: number | null; residual: number | null;
 };
 export type LinkGroup = {
-  key: string; carrier: string; product: string; plan_type: string; year: number | null; policies: LinkItem[]; with_county: number; candidates: LinkCandidate[];
+  key: string; carrier: string; product: string; plan_type: string; year: number | null;
+  /** The county all its customers have, or null when they have none. */
+  county: string | null; county_name: string | null;
+  /** CMS data has service areas for the year, so plans can be checked by county. */
+  area_known: boolean;
+  policies: LinkItem[]; candidates: LinkCandidate[];
 };
-export type LinkChoice = { policies: string[]; plan_id: string | null; cms: [number, string, string, string] | null };
+/** Empty text asks for the group's suggestions. Other text searches every plan of the year. */
+export type LinkAsk = { year: number | null; carrier: string; plan_type: string; product: string; county: string | null; text: string; anywhere: boolean };
+/** `county` is saved on the customers of these policies who have none. */
+export type LinkChoice = { policies: string[]; plan_id: string | null; cms: [number, string, string, string] | null; county: string | null };
 export const linking = {
   groups: () => call<LinkGroup[]>("link_groups"),
-  search: (year: number | null, text: string, policies: string[]) => call<LinkCandidate[]>("link_search", { year, text, policies }),
+  suggest: (ask: LinkAsk) => call<LinkCandidate[]>("link_suggest", { ask }),
   link: (choices: LinkChoice[]) => call<Receipt>("link_plans", { choices }),
 };

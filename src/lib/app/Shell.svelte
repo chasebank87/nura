@@ -222,7 +222,9 @@
     .label:first-of-type { margin-top: 2px; }
     nav a, nav button { padding-block: 6px; }
   }
-  .page { min-width: 0; overflow: auto; padding: 14px 22px 40px; scroll-padding: 20px; container: page / inline-size; }
+  /* The same room on both sides of the content: from the sidebar on the left, and from the window edge on the right. */
+  .page { min-width: 0; overflow: auto; padding: 14px 88px 40px; scroll-padding: 20px; container: page / inline-size; }
+  @media (max-width: 1100px) { .page { padding-inline: 56px; } }
   .top, main { width: 100%; max-width: 1480px; margin-inline: auto; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
   main:focus { outline: none; }
