@@ -150,6 +150,8 @@ pub struct Figure {
     /// Tenths of a percent of `base`.
     pub percent: Option<i64>,
     pub left_out: Vec<LeftOut>,
+    /// Records whose amount in the value is a plan type's stand-in, not their own.
+    pub estimated: Vec<String>,
     pub change: Option<Change>,
     /// A fixed place in the color order, so a filter never repaints a group.
     pub slot: Option<usize>,
@@ -183,6 +185,7 @@ impl Figure {
             base: None,
             percent: None,
             left_out: vec![],
+            estimated: vec![],
             change: None,
             slot: None,
         }

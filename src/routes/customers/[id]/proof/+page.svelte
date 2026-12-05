@@ -14,7 +14,7 @@
 <Section from={loaded}>
   {#snippet children(x)}
     {@const proof = x.customer.proofs.find((p) => p.id === wanted)}
-    {#if wanted && !proof}<section class="card"><Empty mood="worry" heading="h1" title="This proof no longer exists"><Button href="/customers/{id}">Back to {x.customer.record.name}</Button></Empty></section>
+    {#if wanted && !proof}<section class="card"><Empty mood="worry" heading="h1" title="This SOA no longer exists"><Button href="/customers/{id}">Back to {x.customer.record.name}</Button></Empty></section>
     {:else}<ProofForm customer={x.customer.record} {proof} types={x.types} documents={x.related.documents} />{/if}
   {/snippet}
 </Section>

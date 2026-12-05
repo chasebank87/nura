@@ -8,6 +8,7 @@
   import Empty from "$lib/app/Empty.svelte";
   import { addDays, clock, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { keep, recall } from "$lib/app/kept";
   import { Loaded } from "$lib/app/load.svelte";
   import SavedViews from "$lib/app/SavedViews.svelte";
@@ -128,7 +129,7 @@
           <label class="flex items-center gap-2 font-semibold"><input type="checkbox" class="tick" checked={selected.length === found.total} indeterminate={selected.length > 0 && selected.length < found.total}
             onchange={(e) => selectAll(e.currentTarget.checked, found.total)} />Select all {found.total.toLocaleString()}</label>
           <label class="flex items-center gap-2 font-semibold">Sort by
-            <select class="select w-auto" value={search.sort} onchange={(e) => (search = { ...search, sort: e.currentTarget.value as Sort, oldest_first: e.currentTarget.value !== "date" })}>{#each sorts as [key, label] (key)}<option value={key}>{label}</option>{/each}</select>
+            <Pick class="w-auto" value={search.sort} options={sorts} onchange={(v) => (search = { ...search, sort: v as Sort, oldest_first: v !== "date" })} />
           </label>
           <button type="button" class="pill" onclick={() => (search = { ...search, oldest_first: !search.oldest_first })}>{search.sort === "date" ? (search.oldest_first ? "Oldest first" : "Newest first") : search.oldest_first ? "A to Z" : "Z to A"}</button>
         </div>
@@ -191,7 +192,7 @@
     .filters::-webkit-scrollbar { display: none; }
     .filters > :global(*) { flex: none; }
     .order { column-gap: 8px; }
-    .order > label:has(.select) { flex: 1; min-width: 0; }
+    .order > label:has(:global(.select)) { flex: 1; min-width: 0; }
     .order :global(.select) { flex: 1; min-width: 0; }
     .chosen { position: sticky; z-index: 5; bottom: -10px; background: var(--popover); box-shadow: var(--shadow-float); }
   }

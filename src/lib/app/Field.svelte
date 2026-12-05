@@ -3,6 +3,7 @@
   import { Label } from "$lib/components/ui/label";
   import { Textarea } from "$lib/components/ui/textarea";
   import type { Form } from "./form.svelte";
+  import Pick from "./Pick.svelte";
 
   let { form, name, label, type = "text", hint = "", options, suggestions, rows = 4, required = false }: {
     form: Form; name: string; label: string; type?: "text" | "email" | "tel" | "date" | "time" | "number" | "area" | "select";
@@ -21,9 +22,7 @@
   {#if type === "area"}
     <Textarea id={uid} {rows} bind:value={form.values[name] as string} aria-invalid={!!error} aria-describedby={described} />
   {:else if type === "select"}
-    <select id={uid} class="select" bind:value={form.values[name]} aria-invalid={!!error} aria-describedby={described}>
-      {#each options ?? [] as [value, text] (value)}<option {value}>{text}</option>{/each}
-    </select>
+    <Pick id={uid} bind:value={form.values[name] as string} options={options ?? []} aria-invalid={!!error} aria-describedby={described} />
   {:else}
     <Input id={uid} {type} bind:value={form.values[name] as string} aria-invalid={!!error} aria-describedby={described} autocomplete="off" list={suggestions ? `${uid}-list` : undefined} />
     {#if suggestions}<datalist id="{uid}-list">{#each suggestions as s (s)}<option value={s}></option>{/each}</datalist>{/if}

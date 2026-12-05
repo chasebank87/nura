@@ -65,7 +65,7 @@ macro_rules! record {
 }
 
 pub const SYNCED: &[Table] = &[
-    record!("plan_type", ["name", "description", "active"]),
+    record!("plan_type", ["name", "description", "active", "stand_in_commission", "stand_in_residual"]),
     record!("activity_type", ["name", "description", "icon", "color", "active"]),
     record!(
         "customer",

@@ -12,6 +12,7 @@
   import FormStatus from "$lib/app/FormStatus.svelte";
   import { money, moneyInput, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -181,7 +182,7 @@
     <section class="card grid gap-3">
       <div class="flex flex-wrap items-center gap-2">
         <h2 class="flex-1">Plan</h2>
-        <label class="flex items-center gap-2 text-sm font-semibold">Plan year<select class="select w-auto" bind:value={year}>{#each years as y (y)}<option value={y}>{y}</option>{/each}</select></label>
+        <label class="flex items-center gap-2 text-sm font-semibold">Plan year<Pick class="w-auto" bind:value={() => String(year), (v) => (year = Number(v))} options={years.map((y) => [String(y), String(y)] as const)} /></label>
         <div class="flex gap-1" role="group" aria-label="Plans shown">
           <button type="button" class="pill" aria-pressed={!showAll} onclick={() => (showAll = false)}>Matches</button>
           <button type="button" class="pill" aria-pressed={showAll} onclick={() => (showAll = true)}>Show all</button>

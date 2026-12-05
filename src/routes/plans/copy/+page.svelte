@@ -5,6 +5,7 @@
   import Empty from "$lib/app/Empty.svelte";
   import { plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -38,13 +39,12 @@
 </Hero>
 <section class="card two">
   <label class="grid gap-1.5 font-semibold">From
-    <select class="select" bind:value={from}>
-      {#if years.data && !years.data.includes(from)}<option value={from}>{yearName(from)}</option>{/if}
-      {#each years.data ?? [] as y (y)}<option value={y}>{yearName(y)}</option>{/each}
-    </select>
+    <!-- A plan with no year is null here and "" in the control. -->
+    <Pick bind:value={() => (from === null ? "" : String(from)), (v) => (from = v === "" ? null : Number(v))}
+      options={[...(years.data && !years.data.includes(from) ? [from] : []), ...(years.data ?? [])].map((y) => [y === null ? "" : String(y), yearName(y)] as const)} />
   </label>
   <label class="grid gap-1.5 font-semibold">To
-    <select class="select" bind:value={to}>{#each [-1, 0, 1, 2] as n (n)}{@const y = Number(todayText().slice(0, 4)) + n}<option value={y}>{y}</option>{/each}</select>
+    <Pick bind:value={() => String(to), (v) => (to = Number(v))} options={[-1, 0, 1, 2].map((n) => String(Number(todayText().slice(0, 4)) + n)).map((y) => [y, y] as const)} />
   </label>
 </section>
 <Section from={list}>

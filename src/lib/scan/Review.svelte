@@ -3,6 +3,7 @@
   import { tick, untrack } from "svelte";
   import Ask from "$lib/app/Ask.svelte";
   import Chip from "$lib/app/Chip.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import Empty from "$lib/app/Empty.svelte";
   import { day, plural, todayText } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
@@ -289,7 +290,7 @@
     if (next) await go(next);
   }
 
-  const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.matches("input:not([type=checkbox]), textarea, select");
+  const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.matches("input:not([type=checkbox]), textarea, select, [role=combobox]");
   function keys(event: KeyboardEvent) {
     if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || showUnread || document.querySelector("[role=dialog][data-state=open], dialog[open]")) return;
     const target = event.target as HTMLElement;
@@ -423,7 +424,7 @@
                   {/each}
                 </div>
               {:else if r.field === "status"}
-                <select id="{uid}-{r.field}" data-field={r.field} class="select" disabled={finished} bind:value={drafts[r.field]} onfocus={() => (focused = r.field)} onchange={() => leave(r.field)}><option value="">Not set</option>{#each statuses as [key, label] (key)}<option value={key}>{label}</option>{/each}</select>
+                <Pick id="{uid}-{r.field}" data-field={r.field} disabled={finished} bind:value={drafts[r.field]} options={[["", "Not set"], ...statuses]} onfocus={() => (focused = r.field)} onchange={() => leave(r.field)} />
               {:else}
                 <Input id="{uid}-{r.field}" data-field={r.field} type={type(r.field)} disabled={finished} bind:value={drafts[r.field]} autocomplete="off" spellcheck={false} aria-invalid={!!errors[r.field] || bad} aria-describedby={bad || errors[r.field] ? `${uid}-${r.field}-note` : undefined} onfocus={() => (focused = r.field)} onblur={() => leave(r.field)} />
               {/if}
@@ -443,11 +444,11 @@
           {/each}
           {#each extra as field (field)}
             <div class="field"><label class="font-bold" for="{uid}-{field}">{fieldNames[field]}</label>
-              {#if field === "status"}<select id="{uid}-{field}" data-field={field} class="select" bind:value={drafts[field]} onfocus={() => (focused = field)} onchange={() => leave(field)}><option value="">Not set</option>{#each statuses as [key, label] (key)}<option value={key}>{label}</option>{/each}</select>
+              {#if field === "status"}<Pick id="{uid}-{field}" data-field={field} bind:value={drafts[field]} options={[["", "Not set"], ...statuses]} onfocus={() => (focused = field)} onchange={() => leave(field)} />
               {:else}<Input id="{uid}-{field}" data-field={field} type={type(field)} bind:value={drafts[field]} autocomplete="off" aria-invalid={!!errors[field]} onfocus={() => (focused = field)} onblur={() => leave(field)} />{/if}
               {#if errors[field]}<p class="problem text-destructive" role="alert">{errors[field]}</p>{/if}</div>
           {/each}
-          {#if others.length && !finished}<select class="select" aria-label="Add a value that isn't on the page" value="" onchange={(e) => { const f = e.currentTarget.value; if (f) { drafts[f] = ""; extra = [...extra, f]; e.currentTarget.value = ""; void focusField(f); } }}><option value="">Add a value that isn't on the page</option>{#each others as [key, label] (key)}<option value={key}>{label}</option>{/each}</select>{/if}
+          {#if others.length && !finished}<Pick controlled aria-label="Add a value that isn't on the page" value="" options={[["", "Add a value that isn't on the page"], ...others]} onchange={(f) => { if (f) { drafts[f] = ""; extra = [...extra, f]; void focusField(f); } }} />{/if}
         </div>
 
         {#if !finished}
@@ -489,7 +490,7 @@
   .step + .step { border-radius: var(--pebble-3); }
   @media (hover: hover) { .step:hover { border-radius: var(--pebble-2); } }
   .field { display: grid; gap: 6px; padding: 4px 0; }
-  .field :global(:is(input, select)) { scroll-margin: 70px 0 110px; }
+  .field :global(:is(input, select, [role=combobox])) { scroll-margin: 70px 0 110px; }
   .field.bad { padding: 12px 14px; border-radius: 20px; background: color-mix(in srgb, var(--warn) 13%, var(--card)); box-shadow: inset 4px 0 0 var(--warn); }
   .about { display: grid; gap: 8px; justify-items: start; padding: 12px 14px; border-radius: 20px; background: color-mix(in srgb, var(--warn) 13%, var(--card)); }
   .about.done { background: var(--muted); }

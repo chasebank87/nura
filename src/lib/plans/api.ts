@@ -4,7 +4,10 @@ import type { ListedPolicy } from "$lib/policies/api";
 import type { Chosen, Filters, ForSale, Grid, Key, Listing, Offered } from "./compare";
 import type { DownloadStatus, Outcome, Progress } from "./download";
 
-export type PlanType = { id: string; name: string; description: string | null; active: number; version: number; plans: number; interests: number };
+export type PlanType = {
+  id: string; name: string; description: string | null; active: number; version: number; plans: number; interests: number;
+  stand_in_commission: number | null; stand_in_residual: number | null;
+};
 export type Dataset = {
   plan_year: number; source: string; release: string | null; imported_on: string; months: number; old: boolean;
   /** "csv" for Nura's own layout, "file" for CMS files the user picked, "download" for a download. */
@@ -153,3 +156,30 @@ export const matchReason = (reason: string) => reasons[reason] ?? "The match is 
 export const matchName = (state: Match["state"]) => ({ available: "Available", not_available: "Not available", unknown: "Unknown" })[state];
 export const matchTone = (state: Match["state"]) => (({ available: "good", not_available: "bad", unknown: "warn" }) as const)[state];
 export const dataAge = (d: Dataset) => `CMS data from ${day(d.imported_on)}${d.old ? `, ${plural(d.months, "month")} old` : ""}`;
+
+/** Policies without a catalog plan, such as those a printout added, linked to plans in bulk. */
+export type LinkItem = { id: string; customer_id: string; customer: string; county_fips: string | null; status: string; effective_date: string | null };
+export type LinkCandidate = {
+  plan_id: string | null; cms: CmsId | null; year: number | null; name: string; carrier: string; plan_type: string;
+  score: number;
+  /** Sold in the county asked about. Null when that can't be checked. */
+  sold_here: boolean | null;
+  commission: number | null; residual: number | null;
+};
+export type LinkGroup = {
+  key: string; carrier: string; product: string; plan_type: string; year: number | null;
+  /** The county all its customers have, or null when they have none. */
+  county: string | null; county_name: string | null;
+  /** CMS data has service areas for the year, so plans can be checked by county. */
+  area_known: boolean;
+  policies: LinkItem[]; candidates: LinkCandidate[];
+};
+/** Empty text asks for the group's suggestions. Other text searches every plan of the year. */
+export type LinkAsk = { year: number | null; carrier: string; plan_type: string; product: string; county: string | null; text: string; anywhere: boolean };
+/** `county` is saved on the customers of these policies who have none. */
+export type LinkChoice = { policies: string[]; plan_id: string | null; cms: [number, string, string, string] | null; county: string | null };
+export const linking = {
+  groups: () => call<LinkGroup[]>("link_groups"),
+  suggest: (ask: LinkAsk) => call<LinkCandidate[]>("link_suggest", { ask }),
+  link: (choices: LinkChoice[]) => call<Receipt>("link_plans", { choices }),
+};

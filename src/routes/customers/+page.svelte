@@ -7,12 +7,15 @@
   import DataList, { type Column, type Filter } from "$lib/app/DataList.svelte";
   import Empty from "$lib/app/Empty.svelte";
   import { saveAction, saved } from "$lib/app/device";
-  import { day, plural, todayText } from "$lib/app/format";
+  import { age, day, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import { keep, recall } from "$lib/app/kept";
+  import MoreFilters from "$lib/app/MoreFilters.svelte";
+  import { refine, tidy, type Chosen, type Field } from "$lib/app/refine";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
-  import { consent, contact, counties, countyName, customers, list as parse, statuses, statusName, statusTone, whyName, type Listed, type Review } from "$lib/customers/api";
+  import { consent, contact, counties, countyName, countyText, customers, list as parse, stateText, statuses, statusName, statusTone, whyName, type Listed, type Review } from "$lib/customers/api";
   import { exportProblem } from "$lib/reports/api";
   import CustomerCard from "$lib/customers/CustomerCard.svelte";
 
@@ -37,6 +40,23 @@
     ...(types.data ?? []).filter((t) => t.active || list.data?.some((c) => parse(c.interests).includes(t.id)))
       .map((t) => ({ key: t.id, label: `Interested in ${t.name}`, match: (c: Listed) => parse(c.interests).includes(t.id) })),
   ]);
+
+  const today = todayText();
+  const ptc: Record<string, string> = { granted: "Granted", denied: "Denied", unknown: "Unknown", unverified: "Unverified" };
+  const more = $derived<Field<Listed>[]>([
+    { key: "state", label: "State", kind: "select", value: (c) => c.county_fips?.slice(0, 2), name: (v) => stateText(places.data, v), none: "No county" },
+    { key: "county", label: "County", kind: "select", value: (c) => c.county_fips, name: (v) => countyText(places.data, v), none: "No county" },
+    { key: "zip", label: "ZIP", kind: "text-prefix", value: (c) => c.zip },
+    { key: "age", label: "Age", kind: "number-range", value: (c) => age(c.birth_date, today) },
+    { key: "interest", label: "Interested in", kind: "select", value: (c) => parse(c.interests), name: (v) => types.data?.find((t) => t.id === v)?.name ?? "Unknown type", none: "None listed" },
+    { key: "in_force", label: "Policy in force", kind: "yes-no", value: (c) => c.in_force > 0 },
+    { key: "ptc", label: "PTC", kind: "select", value: (c) => c.permission, name: (v) => ptc[v] ?? v },
+    { key: "member_id", label: "Has member ID", kind: "yes-no", value: (c) => !!c.member_id?.trim() },
+    { key: "joined", label: "Joined", kind: "date-range", value: (c) => c.join_date },
+  ]);
+  let limits = $state<Chosen>(recall<Chosen>("customers:more") ?? {});
+  const extra = $derived(tidy(more, limits));
+  $effect(() => keep("customers:more", extra));
 
   let exporting = $state(false);
   let chosen = $state<string[]>([]);
@@ -73,7 +93,8 @@
 </Hero>
 <Section from={list}>
   {#snippet children(rows)}
-    <DataList name="customers" {rows} {columns} {filters} find={(c) => `${c.name} ${c.email ?? ""} ${c.phone ?? ""} ${c.member_id ?? ""}`} href={(c) => `/customers/${c.id}`}>
+    {#if rows.length}<MoreFilters fields={more} {rows} bind:chosen={limits} />{/if}
+    <DataList name="customers" rows={refine(rows, more, limits)} {extra} onextra={(e) => (limits = e)} {columns} {filters} find={(c) => `${c.name} ${c.email ?? ""} ${c.phone ?? ""} ${c.member_id ?? ""}`} href={(c) => `/customers/${c.id}`}>
       {#snippet card(c)}<CustomerCard customer={c} county={county(c)} />{/snippet}
       {#snippet cell(c, key)}
         {#if key === "status"}<Chip tone={statusTone(c.status)}>{statusName(c.status)}</Chip>
@@ -83,7 +104,8 @@
         {:else if key === "in_force"}{c.in_force}{:else}{c.name}{/if}
       {/snippet}
       {#snippet selection(picked)}<Button size="sm" variant="secondary" onclick={() => askExport(picked)}>Mailing export</Button><Button size="sm" onclick={() => goto("/tasks/group", { state: { customers: picked.map((c) => c.id) } })}>Add tasks</Button>{/snippet}
-      {#snippet empty()}<Empty title="No customers yet" detail="Add a customer or import a list."><Button href="/customers/new">New customer</Button><Button variant="secondary" href="/customers/import">Import CSV</Button></Empty>{/snippet}
+      {#snippet empty()}{#if rows.length}<Empty mood="happy" title="Nothing matches" detail="Try other filters."><Button variant="secondary" onclick={() => (limits = {})}>Clear filters</Button></Empty>
+      {:else}<Empty title="No customers yet" detail="Add a customer or import a list."><Button href="/customers/new">New customer</Button><Button variant="secondary" href="/customers/import">Import CSV</Button></Empty>{/if}{/snippet}
     </DataList>
   {/snippet}
 </Section>

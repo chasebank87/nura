@@ -240,11 +240,11 @@ pub fn timeline(db: &Connection, id: &str) -> Result<Vec<Entry>> {
         let list: Vec<String> =
             r["channels"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
         let mut title = match r["permission"].as_str() {
-            Some("granted") => format!("Permission granted for {}", list.join(", ")),
-            Some("denied") if r["refused"] == 1 => "Permission refused, not verified".into(),
-            Some("denied") => "Permission denied".into(),
-            Some("unverified") => "Permission not verified".into(),
-            _ => "Permission unknown".to_owned(),
+            Some("granted") => format!("PTC granted for {}", list.join(", ")),
+            Some("denied") if r["refused"] == 1 => "PTC refused, not verified".into(),
+            Some("denied") => "PTC denied".into(),
+            Some("unverified") => "PTC not verified".into(),
+            _ => "PTC unknown".to_owned(),
         };
         if r["do_not_contact"] == 1 {
             title.push_str(", Do Not Contact on");
@@ -257,7 +257,7 @@ pub fn timeline(db: &Connection, id: &str) -> Result<Vec<Entry>> {
          WHERE p.customer_id = ?1 AND p.deleted_at IS NULL",
         [id],
     )? {
-        add("contact", (maybe(&r, "date"), None), "Proof of Appointment".into(), maybe(&r, "name"), None);
+        add("contact", (maybe(&r, "date"), None), "Scope of Appointment (SOA)".into(), maybe(&r, "name"), None);
     }
     for r in rows(
         db,
@@ -345,7 +345,9 @@ mod tests {
         assert!(all.iter().any(|e| e.detail.as_deref() == Some("Changed phone")));
         // Unknown dates stay unknown and come last.
         let last: Vec<_> = all.iter().rev().take(2).map(|e| (e.title.as_str(), e.date.is_none())).collect();
-        assert!(last.contains(&("Task completed", true)) && last.contains(&("Proof of Appointment", true)));
+        assert!(
+            last.contains(&("Task completed", true)) && last.contains(&("Scope of Appointment (SOA)", true))
+        );
     }
 
     #[test]

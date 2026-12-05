@@ -61,7 +61,7 @@
     dismissing = false;
     form.stay();
     await tick();
-    const back = before?.isConnected ? before : fields?.querySelector<HTMLElement>("input, textarea, select");
+    const back = before?.isConnected ? before : fields?.querySelector<HTMLElement>("input, textarea, select, [role=combobox]");
     back?.focus();
   }
 

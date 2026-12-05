@@ -9,7 +9,7 @@
 <Hero title="Settings" mood="happy" prop="wrench" />
 <SettingsNav />
 <Notices />
-<ul class="places">
+<ul class="places" class:pairs={shown().length % 3 === 1}>
   {#each shown() as [name, to, detail] (to)}
     <li><a class="card lift block h-full" href={to}><h2>{name}</h2><p class="text-muted-foreground">{detail}</p></a></li>
   {/each}
@@ -18,6 +18,9 @@
 <p class="version text-muted-foreground">Nura {shownVersion}</p>
 
 <style>
-  .places { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+  /* The places sit in even rows of three, so no tile is left alone on the last row. Ten, with Sync, sit in rows of two, or five when there is room. */
+  .places { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  @container page (width >= 34rem) { .places { grid-template-columns: repeat(3, minmax(0, 1fr)); } .places.pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @container page (width >= 64rem) { .places.pairs { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
   .version { margin-top: 20px; font-size: 0.85rem; }
 </style>

@@ -1,4 +1,4 @@
-//! Contact permission, the outreach guard and Proof of Appointment.
+//! Permission to Contact (PTC), the outreach guard and Scope of Appointment (SOA).
 
 use std::ffi::{CString, c_char};
 
@@ -297,7 +297,7 @@ pub fn record(batch: &Batch, id: &str, customer: &Row, at: Option<i64>) -> Resul
 }
 
 pub fn save(db: &mut Connection, id: &str, patch: Row, expected: Option<i64>) -> Result<Receipt> {
-    let batch = Batch::begin(db, "Change contact permission")?;
+    let batch = Batch::begin(db, "Change PTC")?;
     apply(&batch, id, patch, expected)?;
     batch.commit(Some(id.to_owned()))
 }
@@ -343,7 +343,7 @@ pub fn save_proof(
     if let Some(document) = patch.get("document_id").and_then(Value::as_str) {
         live(db, "document", document)?;
     }
-    let batch = Batch::begin(db, if id.is_some() { "Edit proof" } else { "Add proof" })?;
+    let batch = Batch::begin(db, if id.is_some() { "Edit SOA" } else { "Add SOA" })?;
     match id {
         Some(id) => {
             batch.update("appointment_proof", &id, &patch, None)?;
@@ -358,7 +358,7 @@ pub fn save_proof(
 
 pub fn delete_proof(db: &mut Connection, id: &str) -> Result<Receipt> {
     live(db, "appointment_proof", id)?;
-    let batch = Batch::begin(db, "Delete proof")?;
+    let batch = Batch::begin(db, "Delete SOA")?;
     batch.trash("appointment_proof", id)?;
     batch.commit(None)
 }

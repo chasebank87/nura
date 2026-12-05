@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     crate::records::customers::NAME_PARTS,
     crate::records::cms::files::MIGRATION,
     crate::records::customers::MEMBER_ID,
+    crate::records::plan_types::STAND_INS,
     crate::sync::MIGRATION,
     crate::sync::PARKING,
     crate::sync::TRASH,
@@ -116,6 +117,7 @@ fn open_with(path: &Path, key: &Key, keep: bool) -> Result<Connection> {
     if keep && version < MIGRATIONS.len() {
         snapshot(&db, path, key, version)?;
     }
+    add_missed_stand_ins(&mut db)?;
     migrate(&mut db, MIGRATIONS)?;
     crate::sync::attach(&db)?;
     Ok(db)
@@ -310,6 +312,32 @@ fn check_integrity(db: &Connection) -> Result<()> {
     }
     let result: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
     if result == "ok" { Ok(()) } else { Err(AppError::Damaged) }
+}
+
+/// Where the stand-in amounts sit in `MIGRATIONS`. Mac releases ran it right after the member ID.
+const STAND_INS_AT: usize = 13;
+
+/// Test builds of the iOS companion put the sync entries where the stand-in amounts now sit, so their
+/// vaults ran every sync entry but never the stand-ins. Such a vault is past this place without the
+/// columns: it gets them now and counts one more, so the entries it ran are not run again.
+fn add_missed_stand_ins(db: &mut Connection) -> Result<()> {
+    let version = schema_version(db)?;
+    if version <= STAND_INS_AT {
+        return Ok(());
+    }
+    let has: bool = db.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('plan_type') WHERE name = 'stand_in_commission'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has {
+        return Ok(());
+    }
+    let transaction = db.transaction()?;
+    transaction.execute_batch(MIGRATIONS[STAND_INS_AT])?;
+    transaction.pragma_update(None, "user_version", (version + 1) as i64)?;
+    transaction.commit()?;
+    Ok(())
 }
 
 fn migrate(db: &mut Connection, migrations: &[&str]) -> Result<()> {
@@ -635,6 +663,35 @@ mod tests {
         fs::create_dir(dir.path().join("records.pre.tmp")).unwrap();
         assert!(open(&path, &key).is_err());
         assert_eq!(schema_version(&inspect(&path, &key).unwrap()).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_vault_from_an_ios_test_build_gets_the_stand_ins_it_missed() {
+        assert_eq!(MIGRATIONS[STAND_INS_AT], crate::records::plan_types::STAND_INS);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.db");
+        let key = Key::random();
+        let mut db = connect(&path, &key, OpenFlags::SQLITE_OPEN_CREATE).unwrap();
+        configure(&db).unwrap();
+        // The order those builds had: everything but the stand-ins.
+        let old: Vec<&str> =
+            MIGRATIONS.iter().enumerate().filter(|(i, _)| *i != STAND_INS_AT).map(|(_, m)| *m).collect();
+        migrate(&mut db, &old).unwrap();
+        assert_eq!(schema_version(&db).unwrap(), MIGRATIONS.len() - 1);
+        close(db).unwrap();
+        let db = open(&path, &key).unwrap();
+        assert_eq!(schema_version(&db).unwrap(), MIGRATIONS.len());
+        db.execute("UPDATE plan_type SET stand_in_commission = 1, stand_in_residual = 2", []).unwrap();
+        close(db).unwrap();
+        // A Mac vault from beta 6 stopped right after the stand-ins and takes the sync entries as usual.
+        let path = dir.path().join("mac.db");
+        let mut db = connect(&path, &key, OpenFlags::SQLITE_OPEN_CREATE).unwrap();
+        configure(&db).unwrap();
+        migrate(&mut db, &MIGRATIONS[..=STAND_INS_AT]).unwrap();
+        close(db).unwrap();
+        let db = open(&path, &key).unwrap();
+        assert_eq!(schema_version(&db).unwrap(), MIGRATIONS.len());
+        close(db).unwrap();
     }
 
     #[test]

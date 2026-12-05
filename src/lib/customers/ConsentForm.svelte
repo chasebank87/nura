@@ -26,16 +26,16 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!(await form.submit(() => contact.save(id, form.patch(), form.version), "Permission saved"))) return;
+    if (!(await form.submit(() => contact.save(id, form.patch(), form.version), "PTC saved"))) return;
     await goto(`/customers/${id}`);
   }
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="May we contact {name}?" detail="Earlier answers stay in history.">
+  <Hero title="Permission to Contact (PTC) for {name}" detail="Earlier answers stay in history.">
     {#snippet actions()}
       <Button variant="secondary" href="/customers/{id}">Cancel</Button>
-      <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save permission"}</Button>
+      <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save PTC"}</Button>
     {/snippet}
   </Hero>
   <FormStatus {form} />

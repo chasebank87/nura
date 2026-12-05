@@ -23,8 +23,8 @@ use crate::{
     error::Result,
     records::{
         self, activities, activity_types, cms, commands, consent, counties, csv, customers, documents,
-        events, matching, merge, money, plan_types, plans, policies, protected, reports, settings, tasks,
-        timeline, today, trash, visits,
+        events, linking, matching, merge, money, plan_types, plans, policies, protected, reports, settings,
+        tasks, timeline, today, trash, visits,
     },
     reminders, row, scan,
     vault::{self, Vault, attempts::now, backup},
@@ -531,6 +531,29 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("policy_list", policies::policy_list(st(), Some(ann.clone())));
     run.ok("policy_get", policies::policy_get(st(), policy.clone()));
     run.ok("policy_totals", money::policy_totals(st(), vec![policy.clone()]));
+    // Linking a policy without a catalog plan to one, as a scan makes it.
+    let loose = run
+        .db(|db| {
+            let batch = records::Batch::begin(db, "Scan")?;
+            let printed = policies::Printed {
+                carrier: "Example Health".into(),
+                product: "Gold".into(),
+                plan_type: "Medicare Advantage".into(),
+                effective: Some(format!("{year}-01-01")),
+                status: "active".into(),
+                ..policies::Printed::default()
+            };
+            let id = policies::create_printed(&batch, &ann, &printed)?;
+            batch.commit(None)?;
+            Result::Ok(id)
+        })
+        .unwrap();
+    run.ok("link_groups", linking::link_groups(st()));
+    run.ok("link_suggest", linking::link_suggest(st(), de(json!({ "year": year, "carrier": "Example Health", "plan_type": "Medicare Advantage", "product": "Gold", "text": "" }))));
+    run.write(
+        "link_plans",
+        linking::link_plans(st(), vec![de(json!({ "policies": [loose], "plan_id": plan }))]),
+    );
     let marked = |table: &str, id: &str| {
         run.db(|db| db.execute(&format!("UPDATE {table} SET review = '[\"phone\"]' WHERE id = ?1"), [id]))
             .unwrap();

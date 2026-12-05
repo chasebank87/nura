@@ -13,6 +13,7 @@ pub mod documents;
 pub mod events;
 #[cfg(any(test, target_os = "ios"))]
 pub mod handoff;
+pub mod linking;
 pub mod matching;
 pub mod merge;
 pub mod money;

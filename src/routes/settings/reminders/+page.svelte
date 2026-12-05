@@ -4,6 +4,7 @@
   import Chip from "$lib/app/Chip.svelte";
   import Hero from "$lib/app/Hero.svelte";
   import { device, here, ios } from "$lib/app/device";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -22,6 +23,8 @@
   // With sync on, these choices and the tasks behind them reach every device (owner decision 7).
   let syncing = $state(false);
   void sync.status().then((s) => (syncing = s.enabled)).catch(() => {});
+  // A lead the user just picked, shown until the saved prefs come back.
+  let picked = $state<Partial<Record<"task_lead" | "event_lead", string>>>({});
 
   async function save(prefs: Prefs) {
     busy = true;
@@ -33,6 +36,7 @@
     } finally {
       await status.reload();
       busy = false;
+      picked = {};
     }
   }
 
@@ -86,9 +90,8 @@
     <div class="min-w-52 flex-1"><Label for={key}>{label}</Label><p class="text-muted-foreground text-sm">{hint}</p></div>
     <div class="grid w-44 gap-1">
       <Label for={lead} class="sr-only">When to remind about {label.toLowerCase()}</Label>
-      <select id={lead} class="select" value={prefs[lead]} disabled={busy} onchange={(e) => save({ ...prefs, [lead]: Number(e.currentTarget.value) })}>
-        {#each leads as [value, text] (value)}<option {value}>{text}</option>{/each}
-      </select>
+      <Pick id={lead} controlled value={picked[lead] ?? String(prefs[lead])} disabled={busy} options={leads.map(([value, text]) => [String(value), text] as const)}
+        onchange={(v) => { picked[lead] = v; void save({ ...prefs, [lead]: Number(v) }); }} />
     </div>
     <Switch id={key} checked={prefs[key]} disabled={busy} onCheckedChange={(on) => save({ ...prefs, [key]: on })} />
   </div>

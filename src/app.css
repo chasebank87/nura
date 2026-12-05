@@ -252,8 +252,8 @@
 		background: var(--section);
 		transition: inline-size 0.3s;
 	}
-	/* Native selects, drawn to match Input. Without appearance: none, WebKit draws the old macOS popup button.
-	   The open list stays the system menu. */
+	/* The closed dropdown, drawn to match Input. Pick (src/lib/app/Pick.svelte) puts it on its button and draws its own list.
+	   On a native select, appearance: none stops WebKit drawing the old macOS popup button, but the open list stays the system menu. */
 	.select {
 		@apply h-8 w-full min-w-0 cursor-pointer appearance-none truncate rounded-lg border border-input bg-transparent py-1 pr-8 pl-2.5 text-base font-medium outline-none transition-colors md:text-sm dark:bg-input/30;
 		background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%), linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);

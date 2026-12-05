@@ -57,6 +57,7 @@ fn cents(
         .without("missing", total.missing_ids.clone());
     figure.unit = Unit::Cents;
     figure.amounts = total.policy_ids.iter().map(|id| amounts.get(id).copied().unwrap_or(0)).collect();
+    figure.estimated.clone_from(&total.estimated_ids);
     // With every amount unknown, the total is unknown too.
     figure.value = (!total.policy_ids.is_empty() || total.missing_ids.is_empty()).then_some(total.cents);
     if let (Some(from), Some(to)) = (date(&total.from), date(&total.to)) {

@@ -102,7 +102,7 @@ impl List {
                 ("member_id", "Member ID", "t.member_id", As::Text),
                 ("join_date", "Join date", "t.join_date", As::Text),
                 ("current_coverage", "Current coverage", "t.current_coverage", As::Text),
-                ("permission", "Contact permission", "t.permission", As::Word),
+                ("permission", "Permission to Contact (PTC)", "t.permission", As::Word),
                 ("do_not_contact", "Do not contact", "t.do_not_contact", As::YesNo),
                 ("notes", "Notes", "t.notes", As::Text),
             ],

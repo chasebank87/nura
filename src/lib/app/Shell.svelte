@@ -308,7 +308,9 @@
     .label:first-of-type { margin-top: 2px; }
     nav a, nav button { padding-block: 6px; }
   }
-  .page { min-width: 0; overflow: auto; padding: max(14px, env(safe-area-inset-top)) max(22px, env(safe-area-inset-right)) max(40px, calc(env(safe-area-inset-bottom) + 24px)) 22px; scroll-padding: 20px; container: page / inline-size; }
+  /* The same room on both sides of the content: from the sidebar on the left, and from the window edge on the right. Clear of the safe areas too. */
+  .page { min-width: 0; overflow: auto; padding: max(14px, env(safe-area-inset-top)) max(88px, env(safe-area-inset-right)) max(40px, calc(env(safe-area-inset-bottom) + 24px)) 88px; scroll-padding: 20px; container: page / inline-size; }
+  @media (max-width: 1100px) { .page { padding-left: 56px; padding-right: max(56px, env(safe-area-inset-right)); } }
   .top, main { width: 100%; max-width: 1480px; margin-inline: auto; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
   main:focus { outline: none; }

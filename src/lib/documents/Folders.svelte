@@ -1,6 +1,7 @@
 <script lang="ts">
   import { act } from "$lib/app/call";
   import Ask from "$lib/app/Ask.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { plural } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -23,7 +24,7 @@
   let parent = $state("");
   const parents = $derived.by(() => {
     const inside = target ? within(target.id, all) : new Set<string>();
-    return folderChoices(all.filter((f) => !inside.has(f.id)), "Top level").map(([id]) => [id, id ? folderPath(id, all) : "Top level"]);
+    return folderChoices(all.filter((f) => !inside.has(f.id)), "Top level").map(([id]): [string, string] => [id, id ? folderPath(id, all) : "Top level"]);
   });
 
   function edit(folder: Folder | null) {
@@ -77,7 +78,7 @@
 
 <Ask bind:open={editing} title={target ? `Edit ${target.name}` : "New folder"} action="Save folder" disabled={!name.trim()} onconfirm={save}>
   <div class="grid gap-1.5"><Label for="{uid}-name">Name</Label><Input id="{uid}-name" maxlength={100} bind:value={name} autocomplete="off" /></div>
-  <div class="grid gap-1.5"><Label for="{uid}-parent">Inside</Label><select id="{uid}-parent" class="select" bind:value={parent}>{#each parents as [id, text] (id)}<option value={id}>{text}</option>{/each}</select></div>
+  <div class="grid gap-1.5"><Label for="{uid}-parent">Inside</Label><Pick id="{uid}-parent" bind:value={parent} options={parents} /></div>
 </Ask>
 
 <Ask bind:open={deleting} title="Move {target?.name ?? 'this folder'} to Trash?" action="Move to Trash" danger disabled={!preview} onconfirm={remove}>

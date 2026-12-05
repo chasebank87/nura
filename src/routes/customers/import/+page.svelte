@@ -4,6 +4,7 @@
   import Empty from "$lib/app/Empty.svelte";
   import { plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Button } from "$lib/components/ui/button";
   import { customers, fieldNames, matchText, type CsvPreview } from "$lib/customers/api";
 
@@ -88,7 +89,7 @@
   {#if !preview}<Empty mood="happy" title="Choose a CSV file" detail="The first row must hold column names. Nothing is saved until you check the preview." />{/if}
   <label class="font-semibold" for="{uid}-file">CSV file</label>
   <input id="{uid}-file" type="file" accept=".csv,text/csv" onchange={pick} disabled={busy} />
-  <p class="text-muted-foreground text-sm">The file is not changed or kept. Social Security numbers, Medicare IDs and permission are never read from it, so every new customer starts with permission unknown.</p>
+  <p class="text-muted-foreground text-sm">The file is not changed or kept. Social Security numbers, Medicare IDs and PTC are never read from it, so every new customer starts with PTC unknown.</p>
 </section>
 {#if preview}
   <div class="split">
@@ -96,10 +97,8 @@
       <h2>Match columns</h2>
       {#each fields as field (field)}
         <div class="two items-center"><label for="{uid}-{field}">{field === "name" ? "Whole name" : fieldNames[field]}</label>
-          <select id="{uid}-{field}" class="select" value={preview.mapping[field] === undefined ? "" : String(preview.mapping[field])} disabled={busy} onchange={(e) => map(field, e.currentTarget.value)}>
-            <option value="">Not in this file</option>
-            {#each preview.headers as header, i (i)}<option value={String(i)}>{header || `Column ${i + 1}`}{preview.sample[i] ? `, such as ${preview.sample[i].slice(0, 30)}` : ""}</option>{/each}
-          </select></div>
+          <Pick id="{uid}-{field}" value={preview.mapping[field] === undefined ? "" : String(preview.mapping[field])} disabled={busy} onchange={(v) => map(field, v)}
+            options={[["", "Not in this file"], ...preview.headers.map((header, i) => [String(i), `${header || `Column ${i + 1}`}${preview!.sample[i] ? `, such as ${preview!.sample[i].slice(0, 30)}` : ""}`] as const)]} /></div>
       {/each}
       <p class="text-muted-foreground text-sm">Each row needs a first or last name, or a whole name. A whole name such as "Abbott, Winifred" or "Winifred Abbott" is split into first and last.</p>
       <p class="text-muted-foreground text-sm">Dates can be 1958-04-12 or 4/12/1958. Status can be lead, prospect, client or inactive.</p>

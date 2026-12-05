@@ -11,6 +11,7 @@
   import { instant, plural } from "$lib/app/format";
   import { keep, recall } from "$lib/app/kept";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -108,10 +109,10 @@
   {#snippet children(everything)}
     {#if everything.length}
       {#snippet more()}
-        <div class="grid gap-1.5"><Label for="{uid}-f">Folder</Label><select id="{uid}-f" class="select" bind:value={() => open, (next) => (folder = next)}>{#each folderChoices(tree, "Any folder") as [id, text] (id)}<option value={id}>{text}</option>{/each}<option value="none">No folder</option></select></div>
-        <div class="grid gap-1.5"><Label for="{uid}-c">Category</Label><select id="{uid}-c" class="select" bind:value={category}><option value="">Any category</option>{#each used as c (c)}<option value={c}>{categoryName(c)}</option>{/each}</select></div>
-        <div class="grid gap-1.5"><Label for="{uid}-r">Linked to</Label><select id="{uid}-r" class="select" bind:value={record}><option value="">Any record</option>{#each records as [key, text] (key)}<option value={key}>{text}</option>{/each}</select></div>
-        <div class="grid gap-1.5"><Label for="{uid}-t">Type</Label><select id="{uid}-t" class="select" bind:value={type}><option value="">Any type</option>{#each ["PDF", "Image", "Text", "Other"] as t (t)}<option value={t}>{t}</option>{/each}</select></div>
+        <div class="grid gap-1.5"><Label for="{uid}-f">Folder</Label><Pick id="{uid}-f" bind:value={() => open, (next) => (folder = next)} options={[...folderChoices(tree, "Any folder"), ["none", "No folder"]]} /></div>
+        <div class="grid gap-1.5"><Label for="{uid}-c">Category</Label><Pick id="{uid}-c" bind:value={category} options={[["", "Any category"], ...used.map((c) => [c, categoryName(c)] as const)]} /></div>
+        <div class="grid gap-1.5"><Label for="{uid}-r">Linked to</Label><Pick id="{uid}-r" bind:value={record} options={[["", "Any record"], ...records]} /></div>
+        <div class="grid gap-1.5"><Label for="{uid}-t">Type</Label><Pick id="{uid}-t" bind:value={type} options={[["", "Any type"], ["PDF", "PDF"], ["Image", "Image"], ["Text", "Text"], ["Other", "Other"]]} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-a">Added from</Label><Input id="{uid}-a" type="date" bind:value={from} /></div>
         <div class="grid gap-1.5"><Label for="{uid}-b">Added to</Label><Input id="{uid}-b" type="date" bind:value={to} /></div>
       {/snippet}
@@ -161,7 +162,7 @@
 </Section>
 
 <Ask bind:open={moving} title="Move {plural(acting.length, 'document')}" detail="Links to records stay as they are." action="Move" onconfirm={move}>
-  <div class="grid gap-1.5"><Label for="{uid}-move">Folder</Label><select id="{uid}-move" class="select" bind:value={destination}>{#each folderChoices(tree) as [id, text] (id)}<option value={id}>{text}</option>{/each}</select></div>
+  <div class="grid gap-1.5"><Label for="{uid}-move">Folder</Label><Pick id="{uid}-move" bind:value={destination} options={folderChoices(tree)} /></div>
 </Ask>
 <Ask bind:open={sorting} title="Categorize {plural(acting.length, 'document')}" action="Save category" disabled={!chosenCategory.trim()} onconfirm={sort}>
   <div class="grid gap-1.5"><Label for="{uid}-cat">Category</Label><Input id="{uid}-cat" maxlength={60} list="{uid}-cats" bind:value={chosenCategory} autocomplete="off" /><datalist id="{uid}-cats">{#each categories(rows) as c (c)}<option value={c}></option>{/each}</datalist></div>

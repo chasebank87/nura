@@ -1,6 +1,7 @@
 <script lang="ts">
   import { toast } from "svelte-sonner";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { instant } from "$lib/app/format";
   import { device, ios } from "$lib/app/device";
   import { Loaded } from "$lib/app/load.svelte";
@@ -23,25 +24,31 @@
   // and the vault locks then whatever this says.
   const graces = [[0, "Right away"], [30, "After 30 seconds"], [60, "After 1 minute"]] as const;
 
-  async function grace(event: Event & { currentTarget: HTMLSelectElement }) {
-    const select = event.currentTarget;
+  // The seconds just picked, shown while they save. A failed save shows the saved seconds again.
+  let pickedGrace = $state<string>();
+  async function grace(seconds: string) {
+    pickedGrace = seconds;
     try {
-      await prefs.save({ lock_grace: Number(select.value) });
+      await prefs.save({ lock_grace: Number(seconds) });
       toast.success("Lock changed");
     } catch (error) {
-      select.value = String(prefs.lock_grace);
       toast.error(say(error));
+    } finally {
+      pickedGrace = undefined;
     }
   }
 
-  async function idle(event: Event & { currentTarget: HTMLSelectElement }) {
-    const select = event.currentTarget;
+  // The minutes just picked, shown while they save. A failed save shows the saved minutes again.
+  let picked = $state<string>();
+  async function idle(minutes: string) {
+    picked = minutes;
     try {
-      await prefs.save({ idle_minutes: Number(select.value) });
+      await prefs.save({ idle_minutes: Number(minutes) });
       toast.success("Idle lock changed");
     } catch (error) {
-      select.value = String(prefs.idle_minutes);
       toast.error(say(error));
+    } finally {
+      picked = undefined;
     }
   }
 </script>
@@ -57,17 +64,15 @@
     <section class="card grid gap-4">
       <div class="grid gap-1.5">
         <Label for="idle">Lock when idle for</Label>
-        <select id="idle" class="select" value={String(prefs.idle_minutes)} onchange={idle} aria-describedby="idle-note">
-          {#each Array.from({ length: 30 }, (_, i) => i + 1) as n (n)}<option value={String(n)}>{n} {n === 1 ? "minute" : "minutes"}</option>{/each}
-        </select>
+        <Pick id="idle" controlled value={picked ?? String(prefs.idle_minutes)} onchange={idle} aria-describedby="idle-note"
+          options={Array.from({ length: 30 }, (_, i) => i + 1).map((n) => [String(n), `${n} ${n === 1 ? "minute" : "minutes"}`] as const)} />
         <p id="idle-note" class="text-muted-foreground text-sm">{ios ? `Locking your ${device} and the Lock command always lock at once.` : "Sleep, screen lock, quitting and the Lock command always lock at once."}</p>
       </div>
       {#if ios}
         <div class="grid gap-1.5">
           <Label for="grace">Lock after you leave Nura</Label>
-          <select id="grace" class="select" value={String(prefs.lock_grace)} onchange={grace} aria-describedby="grace-note">
-            {#each graces as [seconds, label] (seconds)}<option value={String(seconds)}>{label}</option>{/each}
-          </select>
+          <Pick id="grace" controlled value={pickedGrace ?? String(prefs.lock_grace)} onchange={grace} aria-describedby="grace-note"
+            options={graces.map(([seconds, label]) => [String(seconds), label] as const)} />
           <p id="grace-note" class="text-muted-foreground text-sm">A short trip to another app keeps Nura open. Nura still locks when iOS pauses it, usually about 30 seconds after you leave.</p>
         </div>
       {/if}

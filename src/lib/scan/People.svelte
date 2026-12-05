@@ -3,6 +3,7 @@
   import { tick, untrack } from "svelte";
   import Ask from "$lib/app/Ask.svelte";
   import Chip from "$lib/app/Chip.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import Empty from "$lib/app/Empty.svelte";
   import { day, plural, todayText } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
@@ -315,7 +316,7 @@
   const join = (other: string) => answer(() => scan.join(other, detail!.id));
   const showDifference = (d: Difference, value: string | null) => (value === null ? "Empty" : isDate(d.field) ? day(value) : d.field === "allowance" ? allowanceName(value) : d.field === "status" ? (value === "lead" ? statusName(value) : meaningName(value) || statusName(value)) : value);
 
-  const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.matches("input:not([type=checkbox]), textarea, select");
+  const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.matches("input:not([type=checkbox]), textarea, select, [role=combobox]");
   function keys(event: KeyboardEvent) {
     if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || showUnread || document.querySelector("[role=dialog][data-state=open], dialog[open]")) return;
     const target = event.target as HTMLElement;
@@ -418,9 +419,8 @@
                   {#each columns as f (f)}<td>{@render value(l.reads.find((r) => r.field === f) ?? blank(f), valueId(l, f), l)}</td>{/each}
                   <td class="end">
                     {#if !finished}
-                      <select class="select h-[30px]" aria-label="What happens with the policy on line {i + 1}" value={l.choice.action ?? ""} onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = l.choice.action ?? ""; if (v === "update") void point(`${l.id}:existing`); else void policy(l, (v || null) as "add" | "none" | null); }}>
-                        {#if l.existing || l.repeat}<option value="">Choose</option><option value="add">Add anyway</option>{#if l.existing?.differences.length}<option value="update">Update</option>{/if}{:else}<option value="">Add</option>{/if}<option value="none">No policy</option>
-                      </select>
+                      <Pick class="h-[30px]" controlled aria-label="What happens with the policy on line {i + 1}" value={l.choice.action ?? ""} onchange={(v) => { if (v === "update") void point(`${l.id}:existing`); else void policy(l, (v || null) as "add" | "none" | null); }}
+                        options={l.existing || l.repeat ? [["", "Choose"], ["add", "Add anyway"], ...(l.existing?.differences.length ? [["update", "Update"] as const] : []), ["none", "No policy"]] : [["", "Add"], ["none", "No policy"]]} />
                       {#if detail.lines.length > 1}<button type="button" class="step small" aria-label="Take line {i + 1} out, it is someone else" title="This line is someone else" disabled={busy} onclick={() => answer(() => scan.join(l.id, null))}><Scissors size={14} aria-hidden="true" /></button>{/if}
                     {/if}
                   </td>
@@ -431,7 +431,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
           <p class="text-muted-foreground min-w-0 flex-1 text-xs">{#if detail.lines.some((l) => l.wants)}{detail.carrier || "No carrier yet"}. Amounts stay unknown.{columns.includes("allowance") ? " Allowance is kept as printed, with the date of this scan." : ""}{/if}</p>
-          {#if others.length && !finished}<select class="select add" aria-label="Add a value that isn't on the page" value="" onchange={(e) => { const f = e.currentTarget.value; e.currentTarget.value = ""; if (f) void point(valueId(null, f), true); }}><option value="">Add a value</option>{#each others as [field, name] (field)}<option value={field}>{name}</option>{/each}</select>{/if}
+          {#if others.length && !finished}<Pick class="add" controlled aria-label="Add a value that isn't on the page" value="" options={[["", "Add a value"], ...others]} onchange={(f) => { if (f) void point(valueId(null, f), true); }} />{/if}
         </div>
 
         {#if question && !finished}
@@ -444,11 +444,11 @@
                 {#if !r.marks.includes("hidden") && r.spots.length}<div class="crops">{#each r.spots.slice(0, 3) as spot, i (i)}{@const from = status.pages.find((p) => p.id === spot.page)}{@const url = from && pictures.get(from)}{#if from && url}<Crop page={from} {spot} {url} label={label(r.field)} height={40} />{/if}{/each}</div>{/if}
                 <div class="grid min-w-0 gap-1">
                   {#if r.field === "policy_status"}
-                    <select id="{uid}-answer" class="select" aria-label={label(r.field)} bind:value={draft} onchange={() => save(draft)}><option value="">Choose what it means</option>{#each meanings as [m, name] (m)}<option value={m}>{name}</option>{/each}</select>
+                    <Pick id="{uid}-answer" aria-label={label(r.field)} bind:value={draft} options={[["", "Choose what it means"], ...meanings]} onchange={() => save(draft)} />
                   {:else if r.field === "allowance"}
-                    <select id="{uid}-answer" class="select" aria-label={label(r.field)} bind:value={draft} onchange={() => save(draft)}><option value="">Unknown</option><option value="qualified">Qualified</option><option value="not_qualified">Not qualified</option></select>
+                    <Pick id="{uid}-answer" aria-label={label(r.field)} bind:value={draft} options={[["", "Unknown"], ["qualified", "Qualified"], ["not_qualified", "Not qualified"]]} onchange={() => save(draft)} />
                   {:else if r.field === "status"}
-                    <select id="{uid}-answer" class="select" aria-label={label(r.field)} bind:value={draft} onchange={() => save(draft)}><option value="">Not set</option>{#each ["lead", "prospect", "client", "inactive"] as s (s)}<option value={s}>{statusName(s)}</option>{/each}</select>
+                    <Pick id="{uid}-answer" aria-label={label(r.field)} bind:value={draft} options={[["", "Not set"], ...["lead", "prospect", "client", "inactive"].map((s) => [s, statusName(s)] as const)]} onchange={() => save(draft)} />
                   {:else if r.field === "name"}
                     <div class="two"><Input id="{uid}-answer" aria-label="First name" placeholder="First name" bind:value={first} autocomplete="off" spellcheck={false} aria-invalid={!!error || question.open} aria-describedby="{uid}-why" /><Input aria-label="Last name" placeholder="Last name" bind:value={last} autocomplete="off" spellcheck={false} aria-invalid={!!error || question.open} aria-describedby="{uid}-why" /></div>
                   {:else}
@@ -556,7 +556,7 @@
   .values { display: grid; grid-template-columns: 1.35fr 0.8fr 0.95fr 1.7fr; gap: 6px 8px; }
   .values > div { min-width: 0; }
   .values .wide:not(:nth-child(4)) { grid-column: span 2; }
-  .add { width: auto; height: 26px; font-size: 12.5px; }
+  div :global(.select.add) { width: auto; height: 26px; font-size: 12.5px; }
   dt, th { font-size: 12px; font-weight: 600; color: var(--muted-foreground); text-align: left; }
   .value { display: flex; gap: 4px; align-items: center; width: 100%; min-width: 0; height: 30px; padding: 0 9px; border-radius: 10px; font-weight: 600; text-align: left; background: var(--background); }
   .value .truncate { flex: 1; min-width: 0; }

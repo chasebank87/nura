@@ -14,6 +14,7 @@
   import { call } from "./call";
   import Empty from "./Empty.svelte";
   import { keep, recall } from "./kept";
+  import Pick from "./Pick.svelte";
   import SavedViews from "./SavedViews.svelte";
 
   // Search, filters, sorting, selection and totals always cover every row, not just the visible ones.
@@ -79,7 +80,8 @@
     filter = saved.filter ?? "";
     if (saved.order && columns.some((c) => c.key === saved.order?.key)) order = { ...saved.order };
     if (own && saved.view) choose(saved.view);
-    if (saved.extra) onextra?.(saved.extra);
+    // A view saved before the page had its own filters clears them.
+    onextra?.(saved.extra ?? {});
   }
 
   onMount(async () => {
@@ -169,9 +171,8 @@
           onchange={(e) => (selected = e.currentTarget.checked ? found.map((r) => r.id) : [])} />Select all {found.length.toLocaleString()}</label>
       {/if}
       <label class="flex items-center gap-2 font-semibold">Sort by
-        <select class="select w-auto" value={order.key} onchange={(e) => (order = { key: e.currentTarget.value, down: false })}>
-          {#each columns.filter((c) => c.sortable !== false) as c (c.key)}<option value={c.key}>{c.label}</option>{/each}
-        </select>
+        <Pick class="w-auto" controlled value={order.key} onchange={(key) => (order = { key, down: false })}
+          options={columns.filter((c) => c.sortable !== false).map((c) => [c.key, c.label] as const)} />
       </label>
       <button type="button" class="pill" onclick={() => (order = { ...order, down: !order.down })}>{order.down ? "Descending" : "Ascending"}</button>
     </div>
@@ -284,7 +285,7 @@
     .filters > :global(*) { flex: none; }
     .order { gap: 8px; }
     .order :global(.select) { flex: 1; min-width: 0; }
-    .order > label:has(.select) { flex: 1; min-width: 0; }
+    .order > label:has(:global(.select)) { flex: 1; min-width: 0; }
     /* Sticky measures from inside the page's bottom padding, which already clears the tab bar by 10px more than the bar needs. */
     .chosen { position: sticky; z-index: 5; bottom: -10px; background: var(--popover); box-shadow: var(--shadow-float); }
   }

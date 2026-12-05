@@ -11,6 +11,7 @@
   import { askBeforeClose, carried, closeAnswered, closeKept } from "$lib/app/form.svelte";
   import { plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -218,7 +219,7 @@
       <h2>For all of them</h2>
       <div class="two">
         <div class="grid gap-1.5"><Label for="{uid}-c">Category</Label><Input id="{uid}-c" maxlength={60} list="{uid}-cl" bind:value={category} autocomplete="off" /><datalist id="{uid}-cl">{#each categories(list.data ?? []) as c (c)}<option value={c}></option>{/each}</datalist></div>
-        <div class="grid gap-1.5"><Label for="{uid}-f">Folder</Label><select id="{uid}-f" class="select" bind:value={folder}>{#each folderChoices(all.data ?? []) as [id, text] (id)}<option value={id}>{text}</option>{/each}</select></div>
+        <div class="grid gap-1.5"><Label for="{uid}-f">Folder</Label><Pick id="{uid}-f" bind:value={folder} options={folderChoices(all.data ?? [])} /></div>
       </div>
       {#if all.problem}<p class="text-destructive text-sm" role="alert">Folders didn't load. You can still add files without one.</p>{/if}
       {#if links.length}

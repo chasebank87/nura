@@ -1,5 +1,6 @@
 <script lang="ts">
   import { plural } from "$lib/app/format";
+  import Pick from "$lib/app/Pick.svelte";
   import { Button } from "$lib/components/ui/button";
   import { statuses } from "$lib/customers/api";
   import Nura from "$lib/nura/Nura.svelte";
@@ -29,8 +30,8 @@
     <h2>{t.approved ? (people ? `Add ${plural(t.people_approved, "approved person", "approved people")} on ${plural(t.approved, "line")}` : `Add ${plural(t.approved, "approved record")}`) : "Nothing is approved yet"}</h2>
     {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
     <label class="grid gap-1.5 font-semibold" for="{uid}-status">New customers start as
-      <select id="{uid}-status" class="select" bind:value={kind}>{#each statuses as [key, label] (key)}<option value={key}>{label}</option>{/each}</select></label>
-    <p class="text-muted-foreground text-sm">A status that was read from the page stays. Contact permission starts as unknown. Amounts of policies stay unknown, and coverage that is in force makes its customer a client. Adding is one step, and you can undo it until Nura locks.</p>
+      <Pick id="{uid}-status" bind:value={kind} options={statuses} /></label>
+    <p class="text-muted-foreground text-sm">A status that was read from the page stays. Permission to Contact (PTC) starts as unknown. Amounts of policies stay unknown, and coverage that is in force makes its customer a client. Adding is one step, and you can undo it until Nura locks.</p>
     {#if left || pending}
       <fieldset class="grid gap-2"><legend class="mb-2 font-semibold">{[left ? `${plural(left, "record")} with no decision` : "", lines ? `${plural(lines, "printed line")} that couldn't be read` : "", t.waiting ? `${plural(t.waiting, "page")} not read yet` : "", t.unread ? `${plural(t.unread, "page")} with no text` : "", unclear ? `${plural(unclear, "page")} that ${unclear === 1 ? "is" : "are"} unclear` : ""].filter(Boolean).join(", ")}</legend>
         <label class="choice"><input type="radio" name="{uid}-rest" value="later" bind:group={rest} /><span><b>Keep the rest for later</b><br /><span class="text-muted-foreground text-sm">The scan stays here, encrypted.</span></span></label>

@@ -120,9 +120,9 @@ Protect `v*` tags in a tag ruleset too, so only you can push them.
    git push origin v0.1.0
    ```
 
-3. The workflow refuses a tag that doesn't match `tauri.conf.json`. It tests on
-   Intel and Apple silicon, then waits for approval of the `release`
-   environment.
+3. The workflow refuses a tag that doesn't match `tauri.conf.json`, then waits
+   for approval of the `release` environment. It doesn't run the tests again,
+   so tag a commit whose checks passed on `main`, on Intel and Apple silicon.
 4. When the draft release appears, download the disk image, check it on a Mac,
    and publish the release. A tag with a hyphen, such as `v0.2.0-beta.1`, is
    marked as a pre-release.

@@ -5,6 +5,7 @@
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import Book from "$lib/reports/Book.svelte";
+  import Birthdays from "$lib/today/Birthdays.svelte";
   import { Button } from "$lib/components/ui/button";
   import type { Mood } from "$lib/nura/Nura.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
@@ -95,6 +96,7 @@
             {#each t.follow_ups as task (task.id)}<TaskRow {task} oncomplete={react} />{/each}
           </section>
         {/if}
+        <Birthdays />
       </div>
       <div class="grid gap-3.5">
         {#if t.events.length}

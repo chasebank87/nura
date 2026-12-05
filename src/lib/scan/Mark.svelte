@@ -1,5 +1,6 @@
 <script lang="ts">
   import { plural } from "$lib/app/format";
+  import Pick from "$lib/app/Pick.svelte";
   import { Button } from "$lib/components/ui/button";
   import { explainScan, scan, type Line, type Manual, type Page } from "./api";
   import { Pictures } from "./pictures.svelte";
@@ -92,9 +93,7 @@
       <div class="flex gap-2"><button type="button" class="pill" onclick={() => (starts = lines.map((_, i) => i))}>Tick all</button><button type="button" class="pill" onclick={() => (starts = [])}>Untick all</button></div>
       <ul class="grid max-h-[50vh] gap-1 overflow-auto p-1">{#each lines as l, i (i)}<li><label class="flex items-center gap-3 text-sm"><input type="checkbox" class="tick" checked={starts.includes(i)} disabled={heading === i} onchange={(e) => toggle(i, e.currentTarget.checked)} /><span class="truncate">{l.text}</span></label></li>{/each}</ul>
       <label class="grid gap-1 text-sm font-semibold">Line with the column names
-        <select class="select" value={heading === null ? "" : String(heading)} onchange={(e) => { heading = e.currentTarget.value === "" ? null : Number(e.currentTarget.value); starts = starts.filter((s) => s !== heading); }}>
-          <option value="">There is none</option>{#each lines as l, i (i)}<option value={String(i)}>{l.text.slice(0, 60)}</option>{/each}
-        </select></label>
+        <Pick value={heading === null ? "" : String(heading)} options={[["", "There is none"], ...lines.map((l, i) => [String(i), l.text.slice(0, 60)] as const)]} onchange={(v) => { heading = v === "" ? null : Number(v); starts = starts.filter((s) => s !== heading); }} /></label>
     </div>
   </div>
 </section>

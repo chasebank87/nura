@@ -28,20 +28,20 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!(await form.submit(() => contact.saveProof(customer.id, proofId, form.patch()), "Proof saved"))) return;
+    if (!(await form.submit(() => contact.saveProof(customer.id, proofId, form.patch()), "SOA saved"))) return;
     await goto(`/customers/${customer.id}`);
   }
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="{proofId ? 'Edit' : 'Add'} Proof of Appointment" detail={customer.name}>
+  <Hero title="{proofId ? 'Edit' : 'Add'} Scope of Appointment (SOA)" detail={customer.name}>
     {#snippet actions()}
       <Button variant="secondary" href="/customers/{customer.id}">Cancel</Button>
-      <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save proof"}</Button>
+      <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save SOA"}</Button>
     {/snippet}
   </Hero>
   <FormStatus {form} />
-  {#if proof && !proof.date}<p class="note" role="status">This proof has no date. Add the date and plan types if you can find them.</p>{/if}
+  {#if proof && !proof.date}<p class="note" role="status">This SOA has no date. Add the date and plan types if you can find them.</p>{/if}
   <section class="card grid gap-4">
     <Field {form} name="date" label="Date" type="date" required />
     <Checks {form} name="plan_type_ids" label="Plan types discussed (at least one)" options={scope} />

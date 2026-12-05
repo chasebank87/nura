@@ -5,6 +5,7 @@
   import { money, plural, todayText } from "$lib/app/format";
   import { keep, recall } from "$lib/app/kept";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -36,6 +37,7 @@
 
 <Hero title="Plans" detail={list.data ? plural(list.data.all.length, "plan") : ""} mood="happy" prop="box">
   {#snippet actions()}
+    <Button variant="secondary" href="/policies/link">Link policies</Button>
     <Button variant="secondary" href={/^\d{4}$/.test(year) ? `/plans/compare?year=${year}` : "/plans/compare"}>Compare plans</Button>
     <Button variant="secondary" href="/plans/cms">Add from CMS data</Button>
     <Button variant="secondary" href="/plans/copy">Copy to a new year</Button>
@@ -46,10 +48,7 @@
   {#snippet children({ all, types })}
     <div class="flex flex-wrap items-center gap-3">
       <label class="flex items-center gap-2 text-sm font-semibold">Plan year
-        <select class="select w-auto" bind:value={year}>
-          <option value="all">All years</option>
-          {#each years(all) as y (y)}<option value={yearName(y)}>{yearName(y)}</option>{/each}
-        </select>
+        <Pick class="w-auto" bind:value={year} options={[["all", "All years"], ...years(all).map((y) => [yearName(y), yearName(y)] as const)]} />
       </label>
       <a class="reach text-sm underline" href="/settings/plan-types">Plan types</a>
       <a class="reach text-sm underline" href="/settings/plan-data">CMS plan data</a>
