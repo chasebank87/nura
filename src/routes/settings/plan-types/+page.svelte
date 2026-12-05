@@ -97,8 +97,8 @@
         {#each rows.filter((t) => t.active || t.stand_in_commission !== null || t.stand_in_residual !== null) as t (t.id)}
           {#if typed[t.id]}
             <b class="break-words">{t.name}</b>
-            <Input aria-label="Stand-in commission for {t.name}" inputmode="decimal" placeholder="Unknown" bind:value={typed[t.id].commission} />
-            <Input aria-label="Stand-in monthly residual for {t.name}" inputmode="decimal" placeholder="Unknown" bind:value={typed[t.id].residual} />
+            <span class="money"><span aria-hidden="true">$</span><Input aria-label="Stand-in commission for {t.name}" inputmode="decimal" placeholder="Unknown" bind:value={typed[t.id].commission} /></span>
+            <span class="money"><span aria-hidden="true">$</span><Input aria-label="Stand-in monthly residual for {t.name}" inputmode="decimal" placeholder="Unknown" bind:value={typed[t.id].residual} /></span>
           {/if}
         {/each}
       </div>
@@ -119,5 +119,9 @@
 {/if}
 
 <style>
-  .stand-ins { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(6rem, 10rem) minmax(6rem, 10rem); gap: 0.5rem 0.75rem; align-items: center; }
+  /* Each type sits close to its two amounts, so the eye doesn't travel across the card. */
+  .stand-ins { display: grid; grid-template-columns: minmax(8rem, 14rem) minmax(6rem, 9rem) minmax(6rem, 9rem); gap: 0.5rem 0.75rem; align-items: center; justify-content: start; }
+  .money { position: relative; }
+  .money > span { position: absolute; left: 0.75rem; top: 50%; translate: 0 -50%; color: var(--muted-foreground); pointer-events: none; }
+  .money :global(input) { padding-left: 1.5rem; }
 </style>

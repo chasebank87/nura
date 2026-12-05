@@ -41,8 +41,8 @@
         {#if key === "status"}<Chip tone={stateTone(p)}>{stateText(p)}</Chip>
         {:else if key === "effective"}{day(p.effective_date)}
         {:else if key === "end"}{day(p.end_date)}
-        {:else if key === "residual"}{money(p.residual)}
-        {:else if key === "plan"}{p.plan_name}
+        {:else if key === "residual"}<span class:text-muted-foreground={p.residual === null}>{money(p.residual)}</span>
+        {:else if key === "plan"}{p.plan_name}{#if p.plan_id === null}<span class="text-muted-foreground block text-sm">Not linked to a plan</span>{/if}
         {:else if key === "carrier"}{p.carrier}{:else}{p.customer_name}{/if}
       {/snippet}
       {#snippet totals(found)}<TotalsCard rows={found} />{/snippet}

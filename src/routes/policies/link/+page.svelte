@@ -1,5 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { goto } from "$app/navigation";
+  import { page } from "$app/state";
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
@@ -21,7 +23,10 @@
 
   const groups = $derived(all.data ?? []);
   const open = $derived(groups.filter((g) => !skipped.includes(g.key)));
-  const group = $derived<LinkGroup | undefined>(open.find((g) => g.key === current) ?? open[0]);
+  // Opened from one policy: its group opens, with only that policy checked.
+  const only = page.url.searchParams.get("policy");
+  const holds = (g: LinkGroup) => !!only && g.policies.some((p) => p.id === only);
+  const group = $derived<LinkGroup | undefined>(open.find((g) => g.key === current) ?? open.find(holds) ?? open[0]);
   const key = $derived(group?.key ?? "");
   const total = $derived(groups.reduce((n, g) => n + g.policies.length, 0));
   const keyOf = (c: LinkCandidate) => c.plan_id ?? `cms:${c.cms?.join("-")}`;
@@ -32,7 +37,11 @@
     const best = untrack(() => group?.candidates[0]);
     return best && best.score > 0 ? keyOf(best) : "";
   });
-  let left = $derived.by<string[]>(() => (void key, []));
+  let left = $derived.by<string[]>(() => {
+    void key;
+    const g = untrack(() => group);
+    return g && holds(g) ? g.policies.filter((p) => p.id !== only).map((p) => p.id) : [];
+  });
   let text = $derived.by(() => (void key, ""));
   const wanted = $derived(text.trim());
   const answer = $derived(found && found.key === key && found.text === wanted ? found.rows : undefined);
@@ -54,7 +63,7 @@
 
   function where(c: LinkCandidate, g: LinkGroup): string {
     if (g.with_county === 0) return "";
-    return `Sold in the county of ${c.sold_in} of ${plural(g.with_county, "customer")} with a county`;
+    return `Sold in ${c.sold_in} of ${g.with_county} ${g.with_county === 1 ? "customer's county" : "customers' counties"}`;
   }
   const amounts = (c: LinkCandidate) =>
     c.plan_id === null ? "Commission and residual unknown until you add them to the plan" : c.commission === null && c.residual === null ? "Commission and residual unknown" : `${money(c.commission)} commission, ${money(c.residual)} monthly residual`;
@@ -67,6 +76,7 @@
     const cms = c.cms && c.year !== null ? ([c.year, ...c.cms] as [number, string, string, string]) : null;
     const done = await act(() => linking.link([{ policies: picked.map((p) => p.id), plan_id: c.plan_id, cms }]), `${plural(picked.length, "policy", "policies")} linked to ${c.name}`);
     busy = false;
+    if (done && only && picked.some((p) => p.id === only)) return void (await goto(`/policies/${only}`));
     if (done) await all.reload();
   }
 
@@ -80,7 +90,7 @@
 </script>
 
 <Hero title="Link policies to plans" detail={all.data ? (total ? `${plural(total, "policy has", "policies have")} no plan from your catalog yet.` : "") : ""} mood="think" prop="box">
-  {#snippet actions()}<Button variant="secondary" href="/plans/cms">Add from CMS data</Button><Button variant="secondary" href="/policies">Back to policies</Button>{/snippet}
+  {#snippet actions()}<Button variant="secondary" href="/plans/cms">Add from CMS data</Button>{#if only}<Button variant="secondary" href="/policies/{only}">Back to the policy</Button>{:else}<Button variant="secondary" href="/policies">Back to policies</Button>{/if}{/snippet}
 </Hero>
 <Section from={all}>
   {#snippet children(rows)}
@@ -149,5 +159,5 @@
 <style>
   .choice { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.75rem; border-radius: 1rem; border: 1px solid var(--border); cursor: pointer; }
   .choice:has(input:checked) { border-color: var(--primary); background: color-mix(in oklab, var(--primary) 8%, transparent); }
-  .choice input { margin-top: 0.35rem; }
+  .choice input { flex: none; width: 1.1rem; height: 1.1rem; margin-top: 0.2rem; accent-color: var(--primary); }
 </style>

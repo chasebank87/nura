@@ -480,7 +480,7 @@
   .switch { justify-self: start; }
   .pane { min-width: 0; }
   @container compare (width >= 65rem) {
-    .work { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
+    .work { grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); }
     .switch, .tray { display: none; }
     /* The list scrolls with the page. The comparison pins once the header has scrolled away, and fits the window. */
     .matrix { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow: hidden; }
@@ -499,13 +499,22 @@
   .more .count { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; margin-left: 6px; padding: 0 6px; border-radius: 99px; background: var(--section-soft); font-size: 12px; font-weight: 800; }
 
   /* The list */
-  .rows { display: grid; gap: 2px; transition: opacity 0.2s; }
+  .rows { container: rows / inline-size; display: grid; gap: 2px; transition: opacity 0.2s; }
   .rows.stale, .busy { opacity: 0.6; }
-  .row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 1rem; cursor: pointer; }
+  /* The name gets the whole width. Its figures sit on a line below it, or beside it when the list is wide. */
+  .row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: start; padding: 10px 12px; border-radius: 1rem; cursor: pointer; }
+  .row b { text-wrap: balance; }
   .row:hover { background: color-mix(in srgb, var(--section-soft) 50%, transparent); }
   .row.picked { background: var(--section-soft); }
   .row:has(.tick:disabled) { cursor: default; }
-  .figs { display: grid; justify-items: end; font-size: 0.875rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* Three small figures under the name, each with its label above it. */
+  .figs { grid-column: 2; display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 0 18px; margin-top: 4px; font-size: 0.875rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .figs .lbl { display: block; }
+  @container rows (width >= 36rem) {
+    .row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .figs { grid-column: auto; grid-template-columns: auto; justify-items: end; margin-top: 0; }
+    .figs .lbl { display: inline; }
+  }
   .figs .lbl { color: var(--muted-foreground); font-weight: 500; font-size: 0.75rem; }
   .figs .unknown { color: var(--muted-foreground); font-weight: 500; }
 
