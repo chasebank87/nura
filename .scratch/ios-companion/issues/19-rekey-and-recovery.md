@@ -76,3 +76,27 @@ Left open:
 - Low: the strength meter is a rough, cautious estimate, not zxcvbn.
 
 OCR delegate review (workspace): 31 reviewable files, all reviewed. `blob_tests.rs`, `transport_tests.rs`, `rekey_tests.rs` and `strength.test.ts` were excluded by default. Fixed during the review (Medium): if the swap failed after the commit point while the app kept running, an unlock could read the old `keys.json` against the new database. Unlock now finishes a committed reset first. No Critical or High findings.
+
+### 2026-12-05, independent review (commit 1a46d01)
+
+Fixed (each with a test in `sync::rekey_tests`, and each test fails with its fix taken out):
+
+- Critical: after a reset, the keyring still carried the last passphrase wrap of the old keys. A device that joined afterwards, or any device whose own wrap was older, took it into `keys.json` and then could not unlock with the passphrase. This happened whenever the passphrase had changed since sync was turned on, or ticket 13's Argon2 cap had rewritten a wrap. `stage` now writes the new wrap into the staged keyring with a newer clock. Test: `after_a_reset_every_device_still_unlocks_with_the_passphrase`.
+- High: the old Swift transport kept running while the sync folder was replaced. Its last pull could report "zone deleted" into the new folder, and the next pass then found no re-key record under the new keys and asked a device that had just followed to pair again. It could also write its old change token and engine state into the new folder, or mark a new-generation record as sent. Fixes: `Callbacks` now goes through a `Gate`, and `ns_sync_halt` closes it before `recover_until` replaces the folder, so the old transport stops calling Rust and writing files. `ns_sync_start` skips a start that was asked for before a later halt or start. `pass` also checks with `ns_zone_exists` that the zone this device uses now is really gone before it follows or stops. Test: `a_late_zone_note_from_the_old_transport_never_makes_a_follower_pair_again`.
+- High: a following device marked every row to send, including protected values still sealed to the old field key. A device without that row stored a value that no device could open. A follower now keeps those rows to itself. Test: `a_follower_never_sends_a_value_sealed_to_the_old_field_key`.
+- High: `recover` treated any failure to read `ready.json` as "not committed" and deleted the staging folder. On an iPhone the vault folder is `NSFileProtectionComplete`, so a push launch while the device is locked would throw away a committed reset that was half moved, and the vault would be left half-keyed. Only a missing file counts as uncommitted now. `Vault::new` ignores a recover error, and the unlock that follows finishes the reset. Test: `a_committed_reset_that_cant_be_read_yet_waits_for_the_unlock`.
+- Low, fixed in passing: `pass` cleared the zone-gone note before following, so a failed follow wasn't retried until the next pull noticed again. The note is now cleared after the follow succeeds.
+
+Left open:
+
+- Medium: a device that has no data token yet and sends into a deleted zone makes it again (`zoneMissing` in `Sync.swift`). A device that pairs from a member still on the old keys during the day after a reset can bring back an old zone. With the zone back, the new `zone_exists` check stops other old-key devices from following until the zone goes.
+- Medium: every device that follows sends every file it holds to the new blob zone again. The server answers "already there", but only after the upload, so N devices upload each document N times. iPhones on cellular will feel it.
+- Medium: an offline edit to an SSN made on a following device before it follows is lost, and a value only that device had stays unreadable there. This is the earlier Medium, now without the spread to other devices. Asking for the passphrase once after following and sealing again would keep them.
+- Medium: an offline passphrase change on a following device made before it follows is replaced by the resetting device's passphrase.
+- Low: at launch, a reset finished by `Vault::new` starts a transport before `bridge::launch` installs the link. The launch's own start takes over at once (the start epoch skips the first), so nothing is lost.
+
+Test results: `cargo test` 686 passed, 0 failed, 8 ignored. `cargo clippy --all-targets -D warnings` (with and without `--features live`, and for `aarch64-apple-ios-sim`), `cargo fmt --check`, `bun run check` (0 errors, 0 warnings) and `bun test scripts` (97 pass) are clean. `tauri ios build --target aarch64-sim --debug` and `scripts/mac-sync-dev.sh` built.
+
+Live on this Mac's iCloud, three copies with separate `NURA_DATA_DIR`: A made a vault with an SSN and changed the passphrase, then B paired. A reset the keys, and B followed in about 16 seconds. B showed no problem over the next 2 minutes. Edits from A and B crossed. C paired with A after the reset. All three had 3 customers and a readable SSN. B and C locked and unlocked with the passphrase.
+
+OCR delegate review (workspace): 6 reviewable files, all reviewed. `rekey_tests.rs` was excluded by default. No Critical or High findings in the fix.

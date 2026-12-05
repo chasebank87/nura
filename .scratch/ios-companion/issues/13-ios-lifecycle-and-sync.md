@@ -76,3 +76,16 @@ Left open:
 - Low: in the background the Rust grace timer thread keeps sleeping after the lock at the end of background time. It does nothing when it wakes.
 
 OCR delegate review (workspace): 34 reviewable files, all reviewed. `transport_tests.rs`, the two generated plist files and `Info.ios.plist` were excluded by default. Fixed during the review (Medium): the camera session started and stopped on a concurrent queue, so a quick cancel could race the start; both now run on one serial queue. The protection walk visited every file on the main thread at launch; it now runs on a thread. No Critical or High findings.
+
+### 2026-12-05, independent review (commit 1a46d01)
+
+Reviewed with ticket 19. The fixes in that ticket's review touch two things from this ticket:
+
+- High, fixed: the vault folder's `NSFileProtectionComplete` class made a committed key reset's `ready.json` unreadable during a push launch while the device was locked, and `recover` then deleted the half-moved reset. Details and test in ticket 19.
+- The keyring wrap fix there also covers wraps that `cap_wrap` shares: a capped wrap of the old keys no longer reaches devices after a reset.
+
+Left open:
+
+- Medium: `Folder::create` runs `protect::sync_folder` every time, and `Link::update` calls it on every status change. On iOS that walks every file in `sync/` from a Swift callback. On a large first sync, with many inbox files, the work grows with the square of the record count. Protecting only a newly made folder would fix it.
+- Medium: `lock_before_suspend` waits up to 3 seconds on the main thread for the vault. When the worker holds the vault for CloudKit calls (`rekey::pass`, up to 30 seconds each), the app is suspended with the vault open, and the lock happens on a thread after that.
+- Low: Mac with sync off: no change found. The lifecycle sends only "lock now" on the Mac, `cap_wrap` needs sync on, `protect` does nothing there, and the new Security sections appear only with sync on.
