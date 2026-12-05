@@ -72,11 +72,14 @@
           <dt>Last sync</dt><dd>{t.last_sync ? instant(t.last_sync) : "Not yet"}</dd>
           <dt>Changes waiting to send</dt><dd>{s.pending.toLocaleString()}</dd>
           {#if s.parked.length > 0}<dt>Changes from other devices on hold</dt><dd>{s.parked.length.toLocaleString()}</dd>{/if}
+          {#if t.files_up > 0}<dt>Document parts to upload</dt><dd>{t.files_up.toLocaleString()}</dd>{/if}
+          {#if t.files_down > 0}<dt>Document parts to download</dt><dd>{t.files_down.toLocaleString()}</dd>{/if}
         </dl>
         {#if s.parked.some((p) => p.reason === "ahead")}<p class="text-sm">A device's clock is wrong. Changes it made more than a day ahead of now wait until the clocks agree.</p>{/if}
         {#if s.skew}<p class="text-sm">A device's clock is ahead. Check the date and time on your other devices.</p>{/if}
         {#if t.too_large > 0}<p class="text-sm">{plural(t.too_large, "record")} can't sync because {t.too_large === 1 ? "it is" : "they are"} too large. Shorten long notes to send {t.too_large === 1 ? "it" : "them"}.</p>{/if}
         {#if t.damaged > 0}<p class="text-sm">{plural(t.damaged, "record")} from iCloud couldn't be opened and {t.damaged === 1 ? "was" : "were"} skipped.</p>{/if}
+        {#if t.damaged_files > 0}<p class="text-sm">{plural(t.damaged_files, "document")} from iCloud didn't match what the other device sent, so {t.damaged_files === 1 ? "it wasn't" : "they weren't"} kept. Open {t.damaged_files === 1 ? "it" : "them"} on the device that added {t.damaged_files === 1 ? "it" : "them"}.</p>{/if}
         <p class="text-muted-foreground text-sm">Nura checks for changes when you unlock, when you come back to it and every minute while it is open. Changes made while {here} is locked go out right away and arrive here after the next unlock.</p>
       {:else}
         <p>Turn on sync to keep your records the same on every Mac, iPhone and iPad that holds this vault. Each change goes to your iCloud account as encrypted data.</p>

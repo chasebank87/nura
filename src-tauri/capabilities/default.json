@@ -65,6 +65,8 @@
     "allow-document-bulk",
     "allow-document-delete",
     "allow-document-discard",
+    "allow-document-download",
+    "allow-document-download-state",
     "allow-document-dropped",
     "allow-document-export-choose",
     "allow-document-export-run",

@@ -168,6 +168,7 @@ fn record(table: &str, id: &str) -> Record {
         batch: None,
         label: None,
         tombstone: None,
+        blob: None,
         extra: vec![],
     }
 }

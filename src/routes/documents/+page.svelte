@@ -133,7 +133,7 @@
         {:else if key === "links"}{d.links.length ? d.links.map((l) => l.title).join(", ") : "Not linked"}
         {:else if key === "folder"}{folderPath(d.folder_id, tree) || "None"}
         {:else if key === "type"}{group(d.mime)}
-        {:else if key === "size"}{size(d.size)}
+        {:else if key === "size"}{size(d.size)}{#if d.local === "cloud"} <Chip>Not downloaded</Chip>{/if}
         {:else if key === "added"}{instant(d.added_at)}
         {:else if key === "actions"}<Button variant="ghost" aria-label="Delete {d.name}" onclick={() => { acting = [d]; deleting = true; }}>Delete</Button>
         {:else}{d.name}{/if}
@@ -141,7 +141,7 @@
       {#snippet phoneCard(d)}
         <a href="/documents/{d.id}" class="card lift grid content-start gap-2">
           <b class="break-words pr-9">{d.name}</b>
-          <span class="flex flex-wrap gap-1.5"><Chip tone="accent">{categoryName(d.category)}</Chip><Chip>{group(d.mime)}, {size(d.size)}</Chip></span>
+          <span class="flex flex-wrap gap-1.5"><Chip tone="accent">{categoryName(d.category)}</Chip><Chip>{group(d.mime)}, {size(d.size)}</Chip>{#if d.local === "cloud"}<Chip>Not downloaded</Chip>{/if}</span>
           <span class="text-muted-foreground truncate text-sm">{d.links.length ? `Linked to ${d.links.map((l) => l.title).join(", ")}` : "Not linked"}</span>
           <span class="text-muted-foreground text-sm">{folderPath(d.folder_id, tree) ? `${folderPath(d.folder_id, tree)}, added ${instant(d.added_at)}` : `Added ${instant(d.added_at)}`}</span>
         </a>

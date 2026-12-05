@@ -90,6 +90,12 @@ impl SyncKeys {
         self.name_of("keyring")
     }
 
+    /// The record name of one piece of a stored document file in the blob zone: `HMAC(name key,
+    /// "file:<file>:<n>")`, counting from 0. No table is called `file`, so no row can take it.
+    pub fn chunk_name(&self, file: &str, n: u32) -> String {
+        self.name_of(&format!("file:{file}:{n}"))
+    }
+
     /// The same keys under another vault id and generation, so a test can change only the AAD.
     #[cfg(test)]
     pub(super) fn with_context(&self, vault_id: &str, generation: u32) -> Self {

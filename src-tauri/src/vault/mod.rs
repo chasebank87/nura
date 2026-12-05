@@ -477,6 +477,11 @@ impl Vault {
         self.open.as_mut().map(|o| (&mut o.db, &o.store, &mut o.desk)).ok_or(AppError::Locked)
     }
 
+    /// The encrypted files of the open vault.
+    pub fn files(&self) -> Result<&Store> {
+        self.open.as_ref().map(|o| &o.store).ok_or(AppError::Locked)
+    }
+
     fn files_store(dir: &Path, vault_id: &str, key: &Key) -> Store {
         Store::new(dir, key.derive(vault_id.as_bytes(), "nura/files/v1"))
     }

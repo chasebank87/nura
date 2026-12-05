@@ -6,7 +6,7 @@
 //!
 //! Commands: `create <pass>`, `unlock <pass>`, `lock`, `turn_on`, `add <name> [ssn]`, `offer`,
 //! `poll`, `confirm <code>`, `join <file>`, `join_poll`, `finish <pass>`, `passphrase <old> <new>`,
-//! `report [ssn]`.
+//! `report [ssn]`, `doc <path> <name>`, `docs`, `purge_docs <pass>`, `pieces`.
 
 use std::{
     path::{Path, PathBuf},
@@ -53,6 +53,8 @@ fn run(shared: &Shared, data: &Path, line: &str) -> Result<serde_json::Value> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let arg = |n: usize| words.get(n).copied().ok_or(AppError::NotFound);
     let epoch = shared.epoch.load(std::sync::atomic::Ordering::SeqCst);
+    // A command stands for the user at the keyboard, so the idle lock waits.
+    shared.touch_activity();
     let json = |v: &dyn erased::Json| v.json();
     match words[0] {
         "create" => {
@@ -159,6 +161,78 @@ fn run(shared: &Shared, data: &Path, line: &str) -> Result<serde_json::Value> {
                 "pending": records::count(db, "SELECT count(*) FROM sync_row WHERE dirty = 1", [])?,
                 "transport": transport.map(|t| serde_json::json!({ "on": t.on, "problem": t.problem, "waiting": t.waiting, "damaged": t.damaged })),
             }))
+        }
+        "doc" => {
+            let source = PathBuf::from(arg(1)?);
+            let mut vault = shared.vault();
+            let (db, store, _) = vault.workspace()?;
+            let staged = store.stage(&source, &|| true)?;
+            let batch = records::Batch::begin(db, "Add")?;
+            records::documents::add_in(
+                &batch,
+                store,
+                vec![(&staged, row! { "name" => arg(2)? }, true)],
+                &[],
+            )?;
+            batch.commit(None)?;
+            worker::poke();
+            Ok(serde_json::json!({ "size": staged.size }))
+        }
+        // Each document version: where its file is, and the sha256 of its content when it is here.
+        "docs" => {
+            let mut vault = shared.vault();
+            let keys = vault.sync_keys(super::keys::FIRST_GENERATION)?;
+            let (db, store, _) = vault.workspace()?;
+            let versions: Vec<(String, Vec<u8>, i64)> = {
+                let mut query =
+                    db.prepare("SELECT file, wrapped_key, size FROM document_version ORDER BY added_at")?;
+                query
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            let folder = worker::link().map(|l| &l.folder);
+            let mut out = vec![];
+            for (file, wrapped, size) in versions {
+                let state = super::blobs::download(folder, db, &keys, store, &file, super::blobs::POLICY)?;
+                let sha = store.has(&file).then(|| {
+                    use sha2::Digest;
+                    let mut hash = sha2::Sha256::new();
+                    store
+                        .stream(&file, &wrapped, size as u64, &|| true, |b| {
+                            hash.update(b);
+                            Ok(())
+                        })
+                        .map(|()| hex::encode(hash.finalize()))
+                        .ok()
+                });
+                out.push(serde_json::json!({ "size": size, "state": state.state, "done": state.done, "total": state.total, "sha256": sha }));
+            }
+            Ok(serde_json::json!(out))
+        }
+        "purge_docs" => {
+            let mut vault = shared.vault();
+            let batch = {
+                let db = vault.require_open_mut()?;
+                let ids: Vec<String> = {
+                    let mut query = db.prepare("SELECT id FROM document WHERE deleted_at IS NULL")?;
+                    query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+                };
+                let batch = records::Batch::begin(db, "Delete")?;
+                for id in &ids {
+                    batch.trash("document", id)?;
+                }
+                let id = batch.id.clone();
+                batch.commit(None)?;
+                id
+            };
+            vault.purge(vec![batch], arg(1)?)?;
+            worker::poke();
+            Ok(serde_json::Value::Null)
+        }
+        "pieces" => {
+            let keys = shared.vault().sync_keys(super::keys::FIRST_GENERATION)?;
+            let count = bridge::blob_count(&keys.zone_name(super::keys::Zone::Blobs));
+            Ok(serde_json::json!({ "pieces": count }))
         }
         _ => Err(AppError::NotFound),
     }

@@ -10,6 +10,7 @@
 //! field by field.
 
 pub mod apply;
+pub mod blobs;
 pub mod bridge;
 pub mod classes;
 pub mod commands;
@@ -28,6 +29,8 @@ pub mod repair;
 pub mod triggers;
 pub mod worker;
 
+#[cfg(test)]
+mod blob_tests;
 #[cfg(test)]
 mod convergence_tests;
 #[cfg(test)]

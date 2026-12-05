@@ -21,6 +21,9 @@ type Sent = extern "C" fn(*const c_char, *const u8, isize);
 type Conflict = extern "C" fn(*const c_char);
 type Event = extern "C" fn(i32, i32);
 type Fits = extern "C" fn(isize, isize, isize) -> bool;
+/// A note about one document file piece: its kind (`blobs::note`), its record name, and for a download the
+/// path of the downloaded asset.
+type Blob = extern "C" fn(i32, *const c_char, *const c_char) -> bool;
 /// Hands bytes to Rust during a call: `context` is the `Vec<u8>` they are copied into.
 type Bytes = extern "C" fn(*mut c_void, *const u8, isize);
 
@@ -38,10 +41,12 @@ unsafe extern "C" {
         conflict: Conflict,
         event: Event,
         fits: Fits,
+        blob: Blob,
     ) -> bool;
     fn ns_sync_stop();
     fn ns_sync_now();
     fn ns_sync_queue();
+    fn ns_sync_blobs();
     fn ns_device_name(context: *mut c_void, out: Bytes) -> bool;
     #[cfg_attr(test, allow(dead_code))]
     fn ns_nonce_get(account: *const c_char, context: *mut c_void, out: Bytes) -> i32;
@@ -51,6 +56,26 @@ unsafe extern "C" {
     fn ns_pair_get(zone: *const c_char, name: *const c_char, context: *mut c_void, out: Bytes) -> i32;
     fn ns_pair_delete(zone: *const c_char, name: *const c_char) -> i32;
     fn ns_pair_sweep(zone: *const c_char, seconds: i64);
+    #[cfg_attr(not(feature = "live"), allow(dead_code))]
+    fn ns_blob_count(zone: *const c_char) -> i64;
+}
+
+/// How many records the blob zone holds, for the two-Mac check. `None` when CloudKit didn't answer.
+#[cfg(feature = "live")]
+pub fn blob_count(zone: &str) -> Option<u64> {
+    if !available() {
+        return None;
+    }
+    let zone = CString::new(zone).ok()?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: the string outlives the call, and Swift copies it.
+    let count = unsafe { ns_blob_count(zone.as_ptr()) };
+    #[cfg(not(target_os = "macos"))]
+    let count = {
+        let _ = zone;
+        -1
+    };
+    u64::try_from(count).ok()
 }
 
 /// Copies bytes from Swift into the `Vec<u8>` behind `context`.
@@ -109,6 +134,14 @@ extern "C" fn on_event(kind: i32, code: i32) {
     }
 }
 
+extern "C" fn on_blob(kind: i32, name: *const c_char, from: *const c_char) -> bool {
+    let from = text(from).map(std::path::Path::new);
+    match (worker::link(), text(name)) {
+        (Some(link), Some(name)) => link.on_blob(kind, name, from),
+        _ => false,
+    }
+}
+
 extern "C" fn fits(records: isize, size: isize, next: isize) -> bool {
     let n = |v: isize| usize::try_from(v).unwrap_or(usize::MAX);
     outbox::fits(n(records), n(size), n(next))
@@ -148,6 +181,7 @@ pub fn start(folder: &Folder, config: &Config) -> Result<()> {
                 on_conflict,
                 on_event,
                 fits,
+                on_blob,
             )
         };
         if started { Ok(()) } else { Err(AppError::Storage) }
@@ -155,7 +189,7 @@ pub fn start(folder: &Folder, config: &Config) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (path, data, blobs, on_fetched as Fetched, on_sent as Sent, on_conflict as Conflict);
-        let _ = (on_event as Event, fits as Fits);
+        let _ = (on_event as Event, fits as Fits, on_blob as Blob);
         Err(AppError::Storage)
     }
 }
@@ -184,6 +218,15 @@ pub fn queue() {
     if available() {
         // SAFETY: takes nothing.
         unsafe { ns_sync_queue() };
+    }
+}
+
+/// Tells Swift that document file pieces wait to go up, come down or be deleted.
+pub fn blobs() {
+    #[cfg(target_os = "macos")]
+    if available() {
+        // SAFETY: takes nothing.
+        unsafe { ns_sync_blobs() };
     }
 }
 

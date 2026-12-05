@@ -359,6 +359,8 @@ fn write_group(
             repair::arrived(&applying.tx, &record.table, &record.id)?;
         }
         let change = merge(&applying.tx, record, applying.now())?;
+        // Where the file of a fetched document version is, for the download (ticket 11).
+        super::blobs::learn(&applying.tx, record)?;
         let Some(change) = change else {
             done.unchanged += 1;
             continue;

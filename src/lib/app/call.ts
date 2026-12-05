@@ -44,6 +44,8 @@ export function explain(error: AppError): string {
       return "The file wasn't saved, and an unfinished copy couldn't be removed. The copy is not encrypted. It is hidden in that folder and its name ends in .partial. Nura tries to remove it again at the next unlock.";
     case "locked":
       return "The vault is locked.";
+    case "not_downloaded":
+      return "This file is in iCloud and isn't downloaded to this device yet.";
     default:
       return "Something went wrong and nothing was changed.";
   }

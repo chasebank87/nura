@@ -120,7 +120,7 @@
           <ul class="mt-2 grid gap-2">
             {#each versions as v (v.id)}
               <li class="flex flex-wrap items-center gap-2">
-                <span class="min-w-32 flex-1"><b>{instant(v.added_at)}</b> <span class="text-muted-foreground text-sm">{size(v.size)}</span></span>
+                <span class="min-w-32 flex-1"><b>{instant(v.added_at)}</b> <span class="text-muted-foreground text-sm">{size(v.size)}{v.local === "cloud" ? ", not downloaded" : ""}</span></span>
                 {#if v.id === record.current_version_id}<Chip tone="good">Current</Chip>
                 {:else}<Button variant="ghost" aria-label="Make the version from {instant(v.added_at)} current" onclick={async () => { if (await act(() => documents.useVersion(id, v.id, record.version), "Current version changed")) shown = null; }}>Make current</Button>{/if}
                 {#if v.id !== version.id}<Button variant="ghost" aria-label="View the version from {instant(v.added_at)}" onclick={() => (shown = v.id)}>View</Button>{/if}

@@ -7,8 +7,12 @@ export type Linked = { id: string; kind: Kind; record_id: string; title: string 
 export type Listed = {
   id: string; name: string; category: string; description: string | null; folder_id: string | null; current_version_id: string;
   version: number; created_at: number; size: number; mime: string; added_at: number; versions: number; links: Linked[];
+  /** "cloud" when another device added the file and this one hasn't downloaded it. */
+  local: "here" | "cloud";
 };
-export type Version = { id: string; size: number; mime: string; added_at: number };
+export type Version = { id: string; size: number; mime: string; added_at: number; local: "here" | "cloud" };
+/** Where a file another device added stands on this one. */
+export type Download = { state: "here" | "cloud" | "downloading" | "waiting" | "missing"; done: number; total: number };
 export type Document = { record: Listed; versions: Version[] };
 export type Folder = { id: string; name: string; parent_id: string | null; version: number; documents: number };
 export type Picked = { token: string; name: string };
@@ -33,6 +37,8 @@ export const documents = {
   add: (files: { token: string; patch: Row; keep: boolean }[], links: { kind: Kind; id: string }[]) => call<Receipt>("document_add", { files, links }),
   replace: (id: string, token: string, expected: number) => call<Receipt>("document_replace", { id, token, expected }),
   read: (version: string) => call<ArrayBuffer>("document_read", { version }),
+  download: (version: string) => call<Download>("document_download", { version }),
+  downloadState: (version: string) => call<Download>("document_download_state", { version }),
   chooseExport: (ids: string[], version: string | null) => call<ExportPlan | null>("document_export_choose", { ids, version }),
   runExport: (token: string, clash: "refuse" | "rename" | "replace") => call<Exported>("document_export_run", { token, clash }),
 };
@@ -106,6 +112,7 @@ export const folderChoices = (all: Folder[], none = "No folder"): [string, strin
 export function why(error: unknown): string {
   const known = asError(error);
   if (known.code === "damaged") return "This file is damaged or missing, so none of it can be shown.";
+  if (known.code === "not_downloaded") return "This file is in iCloud and isn't downloaded to this device yet.";
   if (known.code === "conflict") return "Something with the same content or name is already there. Nothing was changed.";
   if (known.code === "storage") return "The file couldn't be written. Check that there is enough space.";
   return explain(known);

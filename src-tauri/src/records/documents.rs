@@ -261,9 +261,11 @@ fn list(db: &Connection, only_id: Option<&str>) -> Result<Vec<Row>> {
     let mut found = rows(
         db,
         "SELECT d.id, d.name, d.category, d.description, f.id AS folder_id, d.current_version_id, d.version, d.created_at,
-            v.size, v.mime, v.added_at, (SELECT count(*) FROM document_version o WHERE o.document_id = d.id) AS versions
+            v.size, v.mime, v.added_at, (SELECT count(*) FROM document_version o WHERE o.document_id = d.id) AS versions,
+            CASE WHEN b.state = 'fetch' THEN 'cloud' ELSE 'here' END AS local
          FROM document d LEFT JOIN folder f ON f.id = d.folder_id AND f.deleted_at IS NULL
          LEFT JOIN document_version v ON v.id = d.current_version_id
+         LEFT JOIN sync_blob b ON b.file = v.file
          WHERE d.deleted_at IS NULL AND (?1 IS NULL OR d.id = ?1) ORDER BY d.name COLLATE NOCASE, d.created_at, d.id",
         [only_id],
     )?;
@@ -318,7 +320,9 @@ fn get(db: &Connection, id: &str) -> Result<Document> {
         record: list(db, Some(id))?.pop().ok_or(AppError::NotFound)?,
         versions: rows(
             db,
-            "SELECT id, size, mime, added_at FROM document_version WHERE document_id = ?1 ORDER BY added_at DESC, rowid DESC",
+            "SELECT v.id, v.size, v.mime, v.added_at, CASE WHEN b.state = 'fetch' THEN 'cloud' ELSE 'here' END AS local
+             FROM document_version v LEFT JOIN sync_blob b ON b.file = v.file
+             WHERE v.document_id = ?1 ORDER BY v.added_at DESC, v.rowid DESC",
             [id],
         )?,
     })
@@ -818,7 +822,9 @@ fn run_export(shared: &Shared, epoch: u64, token: &str, clash: Clash) -> Result<
         let found = content(shared.vault().require_open()?, version);
         let written = found.and_then(|c| {
             let version = (c.file.as_str(), c.wrapped.as_slice(), c.size);
-            store.export(version, &export.folder, &name, clash, &alive(shared, epoch), begin, end)
+            let written =
+                store.export(version, &export.folder, &name, clash, &alive(shared, epoch), begin, end);
+            not_downloaded(shared, &store, &c.file, written)
         });
         match written {
             Ok(_) => report.done += 1,
@@ -968,9 +974,58 @@ pub async fn document_read(shared: App<'_>, version: String) -> Result<Response>
         if !can_preview(&found.mime, found.size) {
             return invalid("file", Reason::NotAllowed);
         }
-        store.read(&found.file, &found.wrapped, found.size, &alive(s, epoch)).map(Response::new)
+        let read = store.read(&found.file, &found.wrapped, found.size, &alive(s, epoch));
+        not_downloaded(s, &store, &found.file, read).map(Response::new)
     })
     .await
+}
+
+/// A file another device added that this one hasn't downloaded is not damaged: it is in iCloud.
+fn not_downloaded<T>(shared: &Shared, store: &Store, file: &str, result: Result<T>) -> Result<T> {
+    match result {
+        Err(AppError::Damaged)
+            if !store.has(file)
+                && crate::sync::blobs::not_downloaded(shared.vault().require_open()?, file)? =>
+        {
+            Err(AppError::NotDownloaded)
+        }
+        other => other,
+    }
+}
+
+/// Where one version's file is: on this device, in iCloud, or on its way down.
+fn download_state(shared: &Shared, version: &str, want: bool) -> Result<crate::sync::blobs::Download> {
+    use crate::sync::{blobs, keys::FIRST_GENERATION, worker};
+    let mut vault = shared.vault();
+    let keys = vault.sync_keys(FIRST_GENERATION)?;
+    let (db, store, _) = vault.workspace()?;
+    let found = content(db, version)?;
+    if want {
+        blobs::want(db, &found.file)?;
+    }
+    let link = worker::link().filter(|l| l.on());
+    let state = blobs::download(link.map(|l| &l.folder), db, &keys, store, &found.file, blobs::POLICY)?;
+    if want && state.state != "here" {
+        worker::poke();
+        crate::sync::bridge::blobs();
+    }
+    Ok(state)
+}
+
+/// How far the download of a version's file is.
+#[tauri::command]
+pub async fn document_download_state(
+    shared: App<'_>,
+    version: String,
+) -> Result<crate::sync::blobs::Download> {
+    blocking(&shared, move |s, _| download_state(s, &version, false)).await
+}
+
+/// Starts downloading a version's file from iCloud. The Mac downloads every file on its own; iOS only the
+/// ones the user opens.
+#[tauri::command]
+pub async fn document_download(shared: App<'_>, version: String) -> Result<crate::sync::blobs::Download> {
+    blocking(&shared, move |s, _| download_state(s, &version, true)).await
 }
 
 /// Asks for a folder. Give either documents, for their current versions, or one version.

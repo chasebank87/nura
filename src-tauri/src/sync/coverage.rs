@@ -673,6 +673,8 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("document_read", async {
         documents::document_read(st(), first_version.clone()).await.map(|_| ())
     });
+    run.ok("document_download_state", documents::document_download_state(st(), first_version.clone()));
+    run.ok("document_download", documents::document_download(st(), first_version.clone()));
     std::fs::write(&file, "An invented letter, second draft.").unwrap();
     documents::dropped(Some(vec![file.clone()]));
     let again = text(&js(&run.ok("document_dropped", documents::document_dropped(st()))), &["0", "token"]);

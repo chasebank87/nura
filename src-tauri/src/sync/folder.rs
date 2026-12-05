@@ -7,6 +7,7 @@
 //! - `sent/<name>`, `conflict/<name>`: what CloudKit answered, waiting for the vault to unlock.
 //! - `fields/<name>`, `engine-state`: CloudKit's own state, which only Swift reads and writes.
 //! - `status.json`: the last sync time and the last problem, for Settings.
+//! - `blobs/`: pieces of document files on their way up or down, and what the blob zone holds (`blobs.rs`).
 //!
 //! Every record and zone name is 64 lowercase hex digits (an HMAC), and nothing else is used as a file name.
 
@@ -71,6 +72,11 @@ impl Folder {
         self.root.join("fields")
     }
 
+    /// Document file pieces and their state, one folder per part (`blobs::Part`).
+    pub fn blobs(&self) -> PathBuf {
+        self.root.join("blobs")
+    }
+
     pub fn status_path(&self) -> PathBuf {
         self.root.join("status.json")
     }
@@ -87,6 +93,9 @@ impl Folder {
             [self.root.clone(), self.outbox(), self.inbox(), self.sent(), self.conflicts(), self.fields()]
         {
             builder.create(&dir)?;
+        }
+        for part in super::blobs::Part::ALL {
+            builder.create(self.blobs().join(part.dir()))?;
         }
         Ok(())
     }

@@ -18,13 +18,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     apply::Applied,
+    blobs,
     folder::{self, Config, Folder},
     inbox, keyring,
     keys::{FIRST_GENERATION, SyncKeys, Zone},
     outbox,
     record::{self, ZoneHeader},
 };
-use crate::{error::Result, vault::Vault};
+use crate::{
+    error::Result,
+    vault::{Vault, store::Store},
+};
 
 /// How often the worker asks CloudKit for changes while the vault is unlocked.
 pub const PULL_EVERY: Duration = Duration::from_secs(60);
@@ -70,6 +74,8 @@ struct Saved {
     damaged: u64,
     /// Rows too large to send.
     too_large: u64,
+    /// Downloaded files that didn't match their record.
+    damaged_files: u64,
     /// The last `CKError` code, shown handled or not, so a support question can be answered.
     last_code: Option<i32>,
 }
@@ -88,6 +94,10 @@ pub struct Transport {
     pub waiting: u64,
     pub too_large: u64,
     pub damaged: u64,
+    /// Document file pieces waiting to go up or come down.
+    pub files_up: u64,
+    pub files_down: u64,
+    pub damaged_files: u64,
 }
 
 /// The kind of problem a `CKError` code means, or `None` for codes the transport handles itself.
@@ -141,6 +151,8 @@ pub struct Link {
     saved: Mutex<Saved>,
     on: AtomicBool,
     resend: AtomicBool,
+    /// The blob zone is new or empty: every file goes up again.
+    blob_reset: AtomicBool,
     stop: AtomicBool,
     bell: (Mutex<bool>, std::sync::Condvar),
 }
@@ -157,6 +169,7 @@ impl Link {
             saved: Mutex::new(saved),
             on: AtomicBool::new(on),
             resend: AtomicBool::new(false),
+            blob_reset: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             bell: (Mutex::new(false), std::sync::Condvar::new()),
         }
@@ -226,6 +239,18 @@ impl Link {
         self.wake();
     }
 
+    /// A note about one document file piece, from Swift. Touches `sync/blobs/` only.
+    pub fn on_blob(&self, kind: i32, name: &str, from: Option<&std::path::Path>) -> bool {
+        let done = if kind == blobs::note::ZONE_GONE {
+            self.blob_reset.store(true, Ordering::SeqCst);
+            true
+        } else {
+            blobs::on_note(&self.folder, kind, name, from).is_ok()
+        };
+        self.wake();
+        done
+    }
+
     /// Anything else Swift reports. See `event`.
     pub fn on_event(&self, kind: i32, code: i32) {
         match kind {
@@ -246,7 +271,10 @@ impl Link {
                     self.update(|s| s.account = account.map(str::to_owned));
                 }
             }
-            event::RESET => self.resend.store(true, Ordering::SeqCst),
+            event::RESET => {
+                self.resend.store(true, Ordering::SeqCst);
+                self.blob_reset.store(true, Ordering::SeqCst);
+            }
             event::ZONE_GONE if code == event::ZONE_PURGED => {
                 // The user deleted Nura's iCloud data. Nothing goes up again until they turn sync on.
                 let _ = self.folder.forget_config();
@@ -254,8 +282,14 @@ impl Link {
                 self.stop.store(true, Ordering::SeqCst);
                 self.update(|s| s.problem = Some("deleted".into()));
             }
-            // Deleted by another device, or reset with the iCloud account's encrypted data.
-            event::ZONE_GONE => self.resend.store(true, Ordering::SeqCst),
+            // Deleted by another device, or reset with the iCloud account's encrypted data. A reset takes the
+            // blob zone too.
+            event::ZONE_GONE => {
+                self.resend.store(true, Ordering::SeqCst);
+                if code == event::ZONE_RESET {
+                    self.blob_reset.store(true, Ordering::SeqCst);
+                }
+            }
             // The inbox has records: the wake below is all it needs.
             event::RECEIVED => {}
             _ => {}
@@ -284,6 +318,9 @@ impl Link {
             waiting: Folder::names(&self.folder.outbox()).len() as u64,
             too_large: saved.too_large,
             damaged: saved.damaged,
+            files_up: Folder::names(&self.folder.blobs().join(blobs::Part::Out.dir())).len() as u64,
+            files_down: Folder::names(&self.folder.blobs().join(blobs::Part::Want.dir())).len() as u64,
+            damaged_files: saved.damaged_files,
         }
     }
 
@@ -317,6 +354,9 @@ impl Link {
             return Ok(out);
         }
         if self.resend.swap(false, Ordering::SeqCst) {
+            // The data zone is new or empty, so the blob zone may be too. Pieces already there are found
+            // there again and not sent twice.
+            self.blob_reset.store(true, Ordering::SeqCst);
             outbox::resend_all(&self.folder, db)?;
             // A new or emptied zone needs the header too. Over a header already there, the save conflicts
             // and this copy is dropped.
@@ -349,6 +389,30 @@ impl Link {
         out.queued = flushed.queued + usize::from(keyring::flush(&self.folder, db, keys)?);
         self.update(|s| s.too_large = flushed.too_large.len() as u64);
         Ok(out)
+    }
+
+    /// One pass over document files (`blobs::step`), after `step`.
+    pub fn blobs(
+        &self,
+        db: &Connection,
+        store: &Store,
+        keys: &SyncKeys,
+        policy: blobs::Policy,
+        alive: crate::vault::store::Alive,
+    ) -> Result<blobs::Stepped> {
+        if !self.on() || !super::enabled(db)? {
+            return Ok(blobs::Stepped::default());
+        }
+        let reset = self.blob_reset.swap(false, Ordering::SeqCst);
+        let stepped = blobs::step(&self.folder, db, store, keys, policy, reset, blobs::Mode::Full, alive);
+        if stepped.is_err() && reset {
+            self.blob_reset.store(true, Ordering::SeqCst);
+        }
+        let stepped = stepped?;
+        if stepped.damaged > 0 {
+            self.update(|s| s.damaged_files += stepped.damaged as u64);
+        }
+        Ok(stepped)
     }
 
     /// Seals what is dirty into the outbox, so it can go while the vault is locked.
@@ -386,9 +450,18 @@ pub fn before_lock(vault: &Vault) {
     if !link.on() {
         return;
     }
-    if let (Ok(keys), Ok(db)) = (vault.sync_keys(FIRST_GENERATION), vault.require_open()) {
+    if let (Ok(keys), Ok(db), Ok(store)) =
+        (vault.sync_keys(FIRST_GENERATION), vault.require_open(), vault.files())
+    {
+        // New document files are measured and their pieces queued first, so their records can go too.
+        let files = match super::enabled(db) {
+            Ok(true) => {
+                blobs::step(&link.folder, db, store, &keys, blobs::POLICY, false, blobs::Mode::Lock, &|| true)
+            }
+            _ => Ok(blobs::Stepped::default()),
+        };
         let sealed = link.flush(db, &keys);
-        if sealed.is_ok_and(|n| n > 0) {
+        if sealed.is_ok_and(|n| n > 0) || files.is_ok_and(|f| f.asked) {
             super::bridge::queue();
         }
     }
@@ -415,19 +488,44 @@ pub fn run(link: &'static Arc<Link>, shared: Arc<crate::app::Shared>, changed: i
                 was_open = false;
                 continue;
             }
-            let stepped = {
+            let epoch = shared.epoch.load(Ordering::SeqCst);
+            let alive = || shared.epoch.load(Ordering::SeqCst) == epoch;
+            let (stepped, files) = {
                 let mut vault = shared.vault();
                 let keys = vault.sync_keys(FIRST_GENERATION);
-                let stepped = match (keys, vault.require_open_mut()) {
-                    (Ok(keys), Ok(db)) => Some(link.step(db, &keys, !was_open)),
-                    _ => None,
+                let (stepped, files) = match (keys, vault.workspace()) {
+                    (Ok(keys), Ok((db, store, _))) => {
+                        let stepped = link.step(db, &keys, !was_open);
+                        // A purge from another device removes its files now, not at the next unlock.
+                        if stepped.as_ref().is_ok_and(|s| s.applied.purged > 0) {
+                            let _ = store.finish_purges(db);
+                        }
+                        let files = link.blobs(db, store, &keys, blobs::POLICY, &alive);
+                        (Some(stepped), Some(files))
+                    }
+                    _ => (None, None),
                 };
                 // Another device changed the passphrase: the next unlock here takes the new one.
                 if let Some(Ok(Stepped { wrap: Some(wrap), .. })) = &stepped {
                     let _ = vault.adopt_wrap(&wrap.value);
                 }
-                stepped
+                (stepped, files)
             };
+            match files {
+                Some(Ok(files)) => {
+                    if files.asked {
+                        super::bridge::blobs();
+                    }
+                    if files.received > 0 {
+                        changed();
+                    }
+                    if files.more {
+                        link.wake();
+                    }
+                }
+                Some(Err(_)) => link.update(|s| s.problem = Some("failed".into())),
+                None => {}
+            }
             let Some(stepped) = stepped else {
                 was_open = false;
                 continue;

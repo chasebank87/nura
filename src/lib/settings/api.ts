@@ -59,7 +59,7 @@ export const trash = {
 
 export type Transport = {
   available: boolean; on: boolean; last_sync: number | null; problem: string | null;
-  waiting: number; too_large: number; damaged: number;
+  waiting: number; too_large: number; damaged: number; files_up: number; files_down: number; damaged_files: number;
 };
 export type SyncStatus = {
   enabled: boolean; pending: number; transport: Transport;

@@ -46,6 +46,8 @@ pub enum Saved {
 #[derive(Default)]
 struct State {
     zones: BTreeMap<String, BTreeMap<String, Stored>>,
+    /// Deleted record names by zone, with the tag of the deletion.
+    deleted: BTreeMap<String, BTreeMap<String, u64>>,
     last: u64,
 }
 
@@ -75,7 +77,37 @@ impl FakeCloud {
         state.last += 1;
         let tag = state.last;
         state.zones.entry(zone.to_owned()).or_default().insert(name.to_owned(), Stored { bytes, tag });
+        if let Some(deleted) = state.deleted.get_mut(zone) {
+            deleted.remove(name);
+        }
         Saved::Done(tag)
+    }
+
+    /// Deletes a record, as `modifyRecords(deleting:)` does. False when it wasn't there.
+    pub fn delete(&self, zone: &str, name: &str) -> bool {
+        let mut state = self.state();
+        if state.zones.get_mut(zone).and_then(|z| z.remove(name)).is_none() {
+            return false;
+        }
+        state.last += 1;
+        let tag = state.last;
+        state.deleted.entry(zone.to_owned()).or_default().insert(name.to_owned(), tag);
+        true
+    }
+
+    /// The names deleted from `zone` after `token`.
+    pub fn deletions_since(&self, zone: &str, token: u64) -> Vec<String> {
+        let state = self.state();
+        state
+            .deleted
+            .get(zone)
+            .map(|d| d.iter().filter(|(_, tag)| **tag > token).map(|(n, _)| n.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Every record name a zone holds.
+    pub fn names(&self, zone: &str) -> Vec<String> {
+        self.state().zones.get(zone).map(|z| z.keys().cloned().collect()).unwrap_or_default()
     }
 
     /// Every record in `zone` changed after `token`, oldest change first, and the token to use next.

@@ -123,11 +123,7 @@ impl Store {
 
     fn path(&self, file: &str) -> Result<PathBuf> {
         // Names come from our own database. This keeps a damaged one inside the folder.
-        if file.len() == 32 && file.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Ok(self.folder("files").join(file))
-        } else {
-            Err(AppError::Damaged)
-        }
+        if valid_file(file) { Ok(self.folder("files").join(file)) } else { Err(AppError::Damaged) }
     }
 
     /// Encrypts a file next to the vault, then reads the copy back and compares it.
@@ -333,6 +329,101 @@ impl Store {
         Ok(Key::from_bytes(plain.as_slice().try_into().map_err(|_| AppError::Damaged)?))
     }
 
+    /// Whether this device holds the file. A file another device added may not be downloaded yet.
+    pub fn has(&self, file: &str) -> bool {
+        self.path(file).is_ok_and(|path| path.is_file())
+    }
+
+    /// Reads the whole stored file once, as it is on disk: its length and the sha256 of those bytes. It also
+    /// opens every chunk and compares the content with `plain_sha256`, so a damaged copy is never sent.
+    pub fn digest(
+        &self,
+        (file, wrapped, size): (&str, &[u8], u64),
+        plain_sha256: &str,
+        alive: Alive,
+    ) -> Result<(u64, String)> {
+        let input = match File::open(self.path(file)?) {
+            Ok(input) => input,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(AppError::Damaged),
+            Err(error) => return Err(error.into()),
+        };
+        let length = input.metadata()?.len();
+        let mut raw = Hashing { input, hash: Sha256::new() };
+        let mut plain = Sha256::new();
+        self.open_input(&mut raw, length, (file, wrapped, size), alive, |bytes| {
+            plain.update(bytes);
+            Ok(())
+        })?;
+        if hex::encode(plain.finalize()) != plain_sha256 {
+            return Err(AppError::Damaged);
+        }
+        Ok((length, hex::encode(raw.hash.finalize())))
+    }
+
+    /// Up to `limit` bytes of the stored file, as they are on disk, from `offset`.
+    pub fn piece(&self, file: &str, offset: u64, limit: u64) -> Result<Vec<u8>> {
+        use std::io::{Seek, SeekFrom};
+        let mut input = File::open(self.path(file)?)?;
+        input.seek(SeekFrom::Start(offset))?;
+        let mut out = Vec::with_capacity(limit.min(64 * 1024 * 1024) as usize);
+        input.take(limit).read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    /// Puts together a file another device stored, from its pieces in order. It is kept only when its
+    /// length and the sha256 of its bytes are the ones the record gave, and false means they weren't.
+    /// The bytes are the other device's file byte for byte, so the vault key opens them as usual.
+    pub fn receive(
+        &self,
+        file: &str,
+        parts: &[PathBuf],
+        length: u64,
+        sha256: &str,
+        alive: Alive,
+    ) -> Result<bool> {
+        let home = self.path(file)?;
+        if home.is_file() {
+            return Ok(true);
+        }
+        let folder = self.folder("staged");
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(file);
+        let _ = fs::remove_file(&path);
+        let staged = Partial(Some(path.clone()));
+        let out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        let mut out = BufWriter::with_capacity(1024 * 1024, out);
+        let mut hash = Sha256::new();
+        let mut written = 0u64;
+        let mut buffer = vec![0; 1024 * 1024];
+        for part in parts {
+            let mut input = File::open(part)?;
+            loop {
+                check(alive)?;
+                let read = input.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                written += read as u64;
+                if written > length {
+                    return Ok(false);
+                }
+                hash.update(&buffer[..read]);
+                out.write_all(&buffer[..read])?;
+            }
+        }
+        if written != length || hex::encode(hash.finalize()) != sha256 {
+            return Ok(false);
+        }
+        let out = out.into_inner().map_err(|_| AppError::Storage)?;
+        out.sync_all()?;
+        drop(out);
+        fs::create_dir_all(self.folder("files"))?;
+        fs::rename(&path, &home)?;
+        staged.keep();
+        sync_parent(&home)?;
+        Ok(true)
+    }
+
     /// Removes the files of purged documents. Call it after `records::purge` commits.
     pub fn finish_purges(&self, db: &Connection) -> Result<()> {
         let mut first = Ok(());
@@ -477,6 +568,48 @@ impl Store {
             return Err(error.into());
         }
         Ok(target)
+    }
+}
+
+/// Whether `file` is a stored file's name: 32 hex digits.
+pub fn valid_file(file: &str) -> bool {
+    file.len() == 32 && file.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The length on disk of a stored file whose content is `size` bytes.
+pub fn sealed_len(size: u64) -> u64 {
+    let chunks = size.div_ceil(CHUNK as u64).max(1);
+    size.saturating_add(chunks * TAG as u64).saturating_add(MAGIC.len() as u64)
+}
+
+/// A reader that hashes what passes through it.
+struct Hashing<R> {
+    input: R,
+    hash: Sha256,
+}
+
+impl<R: Read> Read for Hashing<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.input.read(buffer)?;
+        self.hash.update(&buffer[..read]);
+        Ok(read)
+    }
+}
+
+/// A half-written file. Dropping it removes the file, unless it was kept.
+struct Partial(Option<PathBuf>);
+
+impl Partial {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 

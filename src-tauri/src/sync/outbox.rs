@@ -61,7 +61,8 @@ pub struct Flushed {
 }
 
 /// Seals every dirty row whose current clocks are not in the outbox yet. Rows with a fetched copy parked
-/// here wait: sending them would put this device's copy over a newer one it could not merge.
+/// here wait: sending them would put this device's copy over a newer one it could not merge. So does a
+/// document version whose file the blob pass hasn't measured yet: its record carries where the file is.
 pub fn flush(folder: &Folder, db: &Connection, keys: &SyncKeys) -> Result<Flushed> {
     let mut out = Flushed::default();
     let rows: Vec<(String, String, String)> = {
@@ -70,6 +71,8 @@ pub fn flush(folder: &Folder, db: &Connection, keys: &SyncKeys) -> Result<Flushe
              LEFT JOIN sync_out o ON o.tbl = r.tbl AND o.row_id = r.row_id
              WHERE r.dirty = 1 AND (o.clocks IS NULL OR o.clocks <> r.clocks)
                AND NOT EXISTS (SELECT 1 FROM sync_parked p WHERE p.tbl = r.tbl AND p.row_id = r.row_id)
+               AND NOT (r.tbl = 'document_version' AND EXISTS (SELECT 1 FROM document_version v
+                   WHERE v.id = r.row_id AND NOT EXISTS (SELECT 1 FROM sync_blob b WHERE b.file = v.file)))
              ORDER BY r.tbl, r.row_id",
         )?;
         query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?

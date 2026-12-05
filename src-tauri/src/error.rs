@@ -21,6 +21,8 @@ pub enum AppError {
     TouchInvalidated,
     TouchFailed,
     Damaged,
+    /// A document file another device added that this one hasn't downloaded from iCloud yet.
+    NotDownloaded,
     /// A field has a value the app refuses.
     Invalid {
         field: &'static str,

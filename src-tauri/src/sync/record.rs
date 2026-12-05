@@ -153,6 +153,46 @@ pub struct Tombstone {
     pub extra: Entries,
 }
 
+/// Where a `document_version`'s file is in the blob zone: the stored file (`NSFILE01` ciphertext) cut into
+/// `chunks` pieces of `blobs::PIECE` bytes, its length and the sha256 of those bytes (ticket 11). The record
+/// is sealed, so a device that downloads the pieces can check them before it keeps the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    pub chunks: u32,
+    pub length: u64,
+    pub sha256: [u8; 32],
+}
+
+impl Blob {
+    const KEYS: [&str; 3] = ["chunks", "length", "sha256"];
+
+    fn to_cbor(&self) -> Value {
+        Value::Map(vec![
+            (text("chunks"), Value::Integer(Integer::from(self.chunks))),
+            (text("length"), Value::Integer(Integer::from(self.length))),
+            (text("sha256"), Value::Bytes(self.sha256.to_vec())),
+        ])
+    }
+
+    /// Extra keys inside are dropped: a newer build that needs more than this writes a new key.
+    fn from_cbor(value: Value) -> Result<Self> {
+        let (found, _) = split(map_from(value)?, &Self::KEYS)?;
+        let [chunks, length, sha256]: [Option<Value>; 3] = found.try_into().map_err(|_| AppError::Damaged)?;
+        let number = |v: Option<Value>| match v {
+            Some(Value::Integer(n)) => u64::try_from(n).map_err(|_| AppError::Damaged),
+            _ => damaged(),
+        };
+        Ok(Self {
+            chunks: u32::try_from(number(chunks)?).map_err(|_| AppError::Damaged)?,
+            length: number(length)?,
+            sha256: match sha256 {
+                Some(Value::Bytes(b)) => b.try_into().map_err(|_| AppError::Damaged)?,
+                _ => return damaged(),
+            },
+        })
+    }
+}
+
 /// One synced row, or the tombstone of one.
 #[derive(Clone, PartialEq)]
 pub struct Record {
@@ -166,6 +206,8 @@ pub struct Record {
     pub batch: Option<String>,
     pub label: Option<String>,
     pub tombstone: Option<Tombstone>,
+    /// Only on a `document_version`: where its file is in the blob zone.
+    pub blob: Option<Blob>,
     /// Top-level keys this build doesn't know, kept in order.
     pub extra: Entries,
 }
@@ -182,6 +224,7 @@ impl fmt::Debug for Record {
             .field("batch", &self.batch)
             .field("label", &self.label.as_ref().map(|l| format!("{} bytes", l.len())))
             .field("tombstone", &self.tombstone)
+            .field("blob", &self.blob.as_ref().map(|b| b.chunks))
             .field("extra", &self.extra.len())
             .finish()
     }
@@ -292,7 +335,8 @@ impl Tombstone {
 }
 
 impl Record {
-    const KEYS: [&str; 8] = ["format", "table", "id", "values", "clocks", "batch", "label", "tombstone"];
+    const KEYS: [&str; 9] =
+        ["format", "table", "id", "values", "clocks", "batch", "label", "tombstone", "blob"];
 
     fn to_cbor(&self) -> Value {
         let mut out = vec![
@@ -314,13 +358,16 @@ impl Record {
         if let Some(tombstone) = &self.tombstone {
             out.push((text("tombstone"), tombstone.to_cbor()));
         }
+        if let Some(blob) = &self.blob {
+            out.push((text("blob"), blob.to_cbor()));
+        }
         out.extend(self.extra.iter().cloned());
         Value::Map(out)
     }
 
     fn from_cbor(value: Value) -> Result<Self> {
         let (found, extra) = split(map_from(value)?, &Self::KEYS)?;
-        let [format, table, id, values, clocks, batch, label, tombstone]: [Option<Value>; 8] =
+        let [format, table, id, values, clocks, batch, label, tombstone, blob]: [Option<Value>; 9] =
             found.try_into().map_err(|_| AppError::Damaged)?;
         Ok(Self {
             format: format_from(format.ok_or(AppError::Damaged)?)?,
@@ -331,6 +378,7 @@ impl Record {
             batch: batch.map(optional_text).transpose()?.flatten(),
             label: label.map(optional_text).transpose()?.flatten(),
             tombstone: tombstone.map(Tombstone::from_cbor).transpose()?,
+            blob: blob.map(Blob::from_cbor).transpose()?,
             extra,
         })
     }
@@ -393,6 +441,7 @@ impl Record {
             batch: stamps.last_batch,
             label: stamps.last_label,
             tombstone: None,
+            blob: None,
             extra: vec![],
         };
         match row {
@@ -405,6 +454,11 @@ impl Record {
                     if *class != Class::Derived || pinned {
                         record.values.insert((*column).to_owned(), Field::from_sql(value));
                     }
+                }
+                if spec.name == "document_version"
+                    && let Some(Field::Text(file)) = record.values.get("file")
+                {
+                    record.blob = super::blobs::info(db, file)?;
                 }
             }
             None => {

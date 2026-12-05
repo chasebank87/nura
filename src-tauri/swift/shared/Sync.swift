@@ -19,6 +19,11 @@ import AppKit
 private let containerID = "iCloud.com.chasebank87.nura"
 private let recordType = "R"
 private let bytesKey = "b"
+// A piece of a document file in the blob zone: the bytes as an asset, and one small field that a fetch
+// without assets can ask for.
+private let pieceType = "C"
+private let assetKey = "a"
+private let markKey = "m"
 
 // Events for Rust. These match `event` in src-tauri/src/sync/worker.rs.
 private let eventFetched: Int32 = 1
@@ -32,11 +37,20 @@ private let zoneDeleted: Int32 = 0
 private let zonePurged: Int32 = 1
 private let zoneReset: Int32 = 2
 
+// Notes about one document file piece. These match `note` in src-tauri/src/sync/blobs.rs.
+private let pieceSeen: Int32 = 1
+private let pieceGone: Int32 = 2
+private let pieceSent: Int32 = 3
+private let pieceGot: Int32 = 4
+private let pieceDeleted: Int32 = 5
+private let blobZoneGone: Int32 = 6
+
 public typealias SyncFetched = @convention(c) (UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int) -> Bool
 public typealias SyncSent = @convention(c) (UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int) -> Void
 public typealias SyncConflict = @convention(c) (UnsafePointer<CChar>) -> Void
 public typealias SyncEvent = @convention(c) (Int32, Int32) -> Void
 public typealias SyncFits = @convention(c) (Int, Int, Int) -> Bool
+public typealias SyncBlob = @convention(c) (Int32, UnsafePointer<CChar>, UnsafePointer<CChar>?) -> Bool
 
 /// A record or zone name: 64 lowercase hex digits. Nothing else becomes a file name.
 private func validName(_ name: String) -> Bool {
@@ -53,6 +67,14 @@ private struct Callbacks {
     let conflict: SyncConflict
     let event: SyncEvent
     let fits: SyncFits
+    let blob: SyncBlob
+
+    func piece(_ kind: Int32, _ name: String, _ file: URL? = nil) -> Bool {
+        name.withCString { name in
+            guard let file else { return blob(kind, name, nil) }
+            return file.path.withCString { blob(kind, name, $0) }
+        }
+    }
 
     func deliver(_ name: String, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw in
@@ -78,6 +100,9 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
     private var engine: CKSyncEngine?
     private var running = false
     private var again = false
+    private var blobsRunning = false
+    private var blobsAgain = false
+    private var stopped = false
     private var observer: NSObjectProtocol?
 
     init(folder: URL, dataZone: String, blobZone: String, calls: Callbacks) {
@@ -123,6 +148,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
         let engine = lock.withLock { () -> CKSyncEngine? in
             let engine = self.engine
             self.engine = nil
+            self.stopped = true
             return engine
         }
         if let engine { Task { await engine.cancelOperations() } }
@@ -164,6 +190,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                     do { try await engine.sendChanges() } catch { calls.event(eventError, code(error)) }
                     do { try await engine.fetchChanges() } catch { calls.event(eventError, code(error)) }
                     await pullData()
+                    blobsNow()
                 }
                 let more = lock.withLock { () -> Bool in
                     let more = again
@@ -294,6 +321,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
 
     private func dropAllFields() {
         saveToken(nil)
+        try? FileManager.default.removeItem(at: blobTokenFile)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: fields.path)) ?? [] where validName(name) {
             dropFields(name)
         }
@@ -322,7 +350,6 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
             checkAccount()
         case .fetchedDatabaseChanges(let changes):
             for deletion in changes.deletions where deletion.zoneID == dataZone || deletion.zoneID == blobZone {
-                dropAllFields()
                 let why: Int32
                 switch deletion.reason {
                 case .purged: why = zonePurged
@@ -330,6 +357,13 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                 default: why = zoneDeleted
                 }
                 if why != zonePurged { addZones(syncEngine) }
+                if deletion.zoneID == blobZone && why == zoneDeleted {
+                    // Only the files: every file here goes up again. The records stay where they are.
+                    try? FileManager.default.removeItem(at: blobTokenFile)
+                    _ = calls.piece(blobZoneGone, "")
+                    continue
+                }
+                dropAllFields()
                 calls.event(eventZoneGone, why)
             }
         case .fetchedRecordZoneChanges(let changes):
@@ -388,6 +422,227 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
         default:
             break
         }
+    }
+
+    // MARK: the blob zone
+
+    // Document file pieces go up and come down outside the engine, with plain requests, so a large file never
+    // holds up the records, and nothing downloads an asset unless Rust asked for it (ticket 02). Rust writes
+    // what to do in `blobs/out`, `blobs/want` and `blobs/drop`, and hears back through `piece`.
+
+    private var blobs: URL { folder.appendingPathComponent("blobs", isDirectory: true) }
+    private var blobTokenFile: URL { blobs.appendingPathComponent("token") }
+
+    private func queued(_ part: String) -> [String] {
+        let dir = blobs.appendingPathComponent(part, isDirectory: true)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter(validName).sorted()
+    }
+
+    private func pieceID(_ name: String) -> CKRecord.ID { CKRecord.ID(recordName: name, zoneID: blobZone) }
+
+    /// Moves pieces: what the zone holds, then uploads, deletes and downloads. One run at a time.
+    func blobsNow() {
+        let start = lock.withLock { () -> Bool in
+            if stopped { return false }
+            if blobsRunning {
+                blobsAgain = true
+                return false
+            }
+            blobsRunning = true
+            return true
+        }
+        guard start else { return }
+        Task {
+            while true {
+                if await self.pullBlobs() {
+                    if await self.upload() {
+                        if await self.deletePieces() { _ = await self.download() }
+                    }
+                }
+                let more = lock.withLock { () -> Bool in
+                    let more = blobsAgain && !stopped
+                    blobsAgain = false
+                    if !more { blobsRunning = false }
+                    return more
+                }
+                if !more { break }
+            }
+        }
+    }
+
+    private var live: Bool { lock.withLock { !stopped } }
+
+    /// Lists the pieces the blob zone gained or lost, without their assets.
+    private func pullBlobs() async -> Bool {
+        var token: CKServerChangeToken?
+        if let data = try? Data(contentsOf: blobTokenFile) {
+            token = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: data)
+        }
+        while live {
+            let page: (
+                modificationResultsByID: [CKRecord.ID: Result<CKDatabase.RecordZoneChange.Modification, Error>],
+                deletions: [CKDatabase.RecordZoneChange.Deletion], changeToken: CKServerChangeToken, moreComing: Bool
+            )
+            do {
+                page = try await container.privateCloudDatabase.recordZoneChanges(
+                    inZoneWith: blobZone, since: token, desiredKeys: [markKey], resultsLimit: 400)
+            } catch let error as CKError where error.code == .changeTokenExpired && token != nil {
+                token = nil
+                continue
+            } catch let error as CKError where error.code == .zoneNotFound {
+                // With a token, the zone was read before and is gone now: every file here goes up again.
+                if token != nil {
+                    try? FileManager.default.removeItem(at: blobTokenFile)
+                    _ = calls.piece(blobZoneGone, "")
+                }
+                return true
+            } catch {
+                calls.event(eventError, code(error))
+                return false
+            }
+            for (id, result) in page.modificationResultsByID {
+                guard case .success = result, validName(id.recordName) else { continue }
+                guard calls.piece(pieceSeen, id.recordName) else { return false }
+            }
+            for deletion in page.deletions where validName(deletion.recordID.recordName) {
+                guard calls.piece(pieceGone, deletion.recordID.recordName) else { return false }
+            }
+            token = page.changeToken
+            if let data = try? NSKeyedArchiver.archivedData(withRootObject: page.changeToken, requiringSecureCoding: true) {
+                try? data.write(to: blobTokenFile, options: .atomic)
+            }
+            if !page.moreComing { break }
+        }
+        return true
+    }
+
+    /// Uploads each queued piece as a new record. A piece's bytes never change for its name, so a record
+    /// that is already there counts as sent, and an upload cut short and started again makes no second copy.
+    private func upload() async -> Bool {
+        let database = container.privateCloudDatabase
+        var madeZone = false
+        for name in queued("out") {
+            guard live else { return false }
+            let file = blobs.appendingPathComponent("out", isDirectory: true).appendingPathComponent(name)
+            // Rust never writes an empty piece. One here was cut short by a crash and waits for Rust.
+            guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int,
+                size > 0
+            else { continue }
+            let record = CKRecord(recordType: pieceType, recordID: pieceID(name))
+            record[assetKey] = CKAsset(fileURL: file)
+            record[markKey] = Data([1]) as CKRecordValue
+            var attempt = 0
+            while true {
+                attempt += 1
+                do {
+                    let (saved, _) = try await database.modifyRecords(
+                        saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
+                    if case .failure(let error) = saved[record.recordID] { throw error }
+                    guard calls.piece(pieceSent, name) else { return false }
+                } catch let error as CKError where pieceAlreadyThere(error, record.recordID) {
+                    guard calls.piece(pieceSent, name) else { return false }
+                } catch let error as CKError where pieceZoneMissing(error, record.recordID) && !madeZone && attempt == 1 {
+                    madeZone = true
+                    do {
+                        _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: blobZone)], deleting: [])
+                    } catch {
+                        calls.event(eventError, code(error))
+                        return false
+                    }
+                    continue
+                } catch {
+                    calls.event(eventError, code(error))
+                    return false
+                }
+                break
+            }
+        }
+        return true
+    }
+
+    private func inner(_ error: CKError, _ id: CKRecord.ID) -> CKError {
+        if error.code == .partialFailure, let item = error.partialErrorsByItemID?[id] as? CKError { return item }
+        return error
+    }
+
+    private func pieceAlreadyThere(_ error: CKError, _ id: CKRecord.ID) -> Bool {
+        inner(error, id).code == .serverRecordChanged
+    }
+
+    private func pieceZoneMissing(_ error: CKError, _ id: CKRecord.ID) -> Bool {
+        inner(error, id).code == .zoneNotFound
+    }
+
+    /// Deletes the pieces of purged files. A piece that is already gone counts as deleted.
+    private func deletePieces() async -> Bool {
+        let names = queued("drop")
+        for start in stride(from: 0, to: names.count, by: 200) {
+            guard live else { return false }
+            let ids = names[start..<min(start + 200, names.count)].map(pieceID)
+            do {
+                let (_, deleted) = try await container.privateCloudDatabase.modifyRecords(
+                    saving: [], deleting: ids, savePolicy: .allKeys, atomically: false)
+                for id in ids {
+                    var done = true
+                    if case .failure(let error) = deleted[id] {
+                        let code = (error as? CKError)?.code
+                        done = code == .unknownItem || code == .zoneNotFound
+                        if !done { calls.event(eventError, Int32((error as? CKError)?.code.rawValue ?? -1)) }
+                    }
+                    if done { guard calls.piece(pieceDeleted, id.recordName) else { return false } }
+                }
+            } catch let error as CKError where error.code == .zoneNotFound {
+                for id in ids { guard calls.piece(pieceDeleted, id.recordName) else { return false } }
+            } catch let error as CKError where error.code == .partialFailure {
+                for id in ids {
+                    let code = (error.partialErrorsByItemID?[id] as? CKError)?.code
+                    if code == nil || code == .unknownItem || code == .zoneNotFound {
+                        guard calls.piece(pieceDeleted, id.recordName) else { return false }
+                    }
+                }
+            } catch {
+                calls.event(eventError, code(error))
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Downloads the pieces Rust asked for, a few at a time. Rust copies each one out of CloudKit's cache.
+    private func download() async -> Bool {
+        let names = queued("want")
+        for start in stride(from: 0, to: names.count, by: 4) {
+            guard live else { return false }
+            let ids = names[start..<min(start + 4, names.count)].map(pieceID)
+            let found: [CKRecord.ID: Result<CKRecord, Error>]
+            do {
+                found = try await container.privateCloudDatabase.records(for: ids, desiredKeys: [assetKey])
+            } catch let error as CKError where error.code == .zoneNotFound {
+                for id in ids { guard calls.piece(pieceGone, id.recordName) else { return false } }
+                continue
+            } catch {
+                calls.event(eventError, code(error))
+                return false
+            }
+            for id in ids {
+                switch found[id] {
+                case .success(let record):
+                    guard let file = (record[assetKey] as? CKAsset)?.fileURL else { continue }
+                    guard calls.piece(pieceGot, id.recordName, file) else {
+                        calls.event(eventError, -1)
+                        return false
+                    }
+                case .failure(let error as CKError) where error.code == .unknownItem:
+                    guard calls.piece(pieceGone, id.recordName) else { return false }
+                case .failure(let error):
+                    calls.event(eventError, code(error))
+                    return false
+                case nil:
+                    continue
+                }
+            }
+        }
+        return true
     }
 
     func nextRecordZoneChangeBatch(
@@ -509,13 +764,13 @@ public func nsSyncAvailable() -> Bool {
 public func nsSyncStart(
     _ folder: UnsafePointer<CChar>, _ dataZone: UnsafePointer<CChar>, _ blobZone: UnsafePointer<CChar>,
     _ fetched: SyncFetched, _ sent: SyncSent, _ conflict: SyncConflict, _ event: SyncEvent,
-    _ fits: SyncFits
+    _ fits: SyncFits, _ blob: SyncBlob
 ) -> Bool {
     guard nsSyncAvailable(), #available(macOS 14.0, iOS 17.0, *) else { return false }
     let path = String(cString: folder)
     let (data, blobs) = (String(cString: dataZone), String(cString: blobZone))
     guard validName(data), validName(blobs), data != blobs else { return false }
-    let calls = Callbacks(fetched: fetched, sent: sent, conflict: conflict, event: event, fits: fits)
+    let calls = Callbacks(fetched: fetched, sent: sent, conflict: conflict, event: event, fits: fits, blob: blob)
     DispatchQueue.main.async {
         running?.stop()
         let transport = Transport(
@@ -541,6 +796,13 @@ public func nsSyncStop() {
 public func nsSyncNow() {
     guard #available(macOS 14.0, iOS 17.0, *) else { return }
     DispatchQueue.main.async { running?.syncNow() }
+}
+
+/// Document file pieces wait in `blobs/` to go up, come down or be deleted.
+@_cdecl("ns_sync_blobs")
+public func nsSyncBlobs() {
+    guard #available(macOS 14.0, iOS 17.0, *) else { return }
+    DispatchQueue.main.async { running?.blobsNow() }
 }
 
 /// The outbox has new records.
@@ -694,6 +956,29 @@ public func nsPairSweep(_ zone: UnsafePointer<CChar>, _ seconds: Int64) {
             _ = try? await database.modifyRecords(saving: [], deleting: ids, savePolicy: .allKeys, atomically: false)
         }
     }
+}
+
+/// How many records the blob zone holds, or -1 when CloudKit didn't answer. Only the two-Mac check
+/// (src-tauri/src/sync/live.rs) asks, to see that a purge left no piece behind. Waits up to 30 seconds.
+@_cdecl("ns_blob_count")
+public func nsBlobCount(_ zone: UnsafePointer<CChar>) -> Int64 {
+    let zoneName = String(cString: zone)
+    guard nsSyncAvailable(), validName(zoneName), #available(macOS 14.0, iOS 17.0, *) else { return -1 }
+    let zoneID = CKRecordZone.ID(zoneName: zoneName)
+    let result = waitFor { () async -> Int64 in
+        let database = CKContainer(identifier: containerID).privateCloudDatabase
+        var token: CKServerChangeToken?
+        var count: Int64 = 0
+        while true {
+            guard let page = try? await database.recordZoneChanges(
+                inZoneWith: zoneID, since: token, desiredKeys: [], resultsLimit: 400)
+            else { return -1 }
+            count += Int64(page.modificationResultsByID.count)
+            token = page.changeToken
+            if !page.moreComing { return count }
+        }
+    }
+    return result ?? -1
 }
 
 // MARK: device identity

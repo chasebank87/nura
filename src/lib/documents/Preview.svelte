@@ -3,7 +3,7 @@
   import { asError } from "$lib/app/call";
   import Empty from "$lib/app/Empty.svelte";
   import { Button } from "$lib/components/ui/button";
-  import { documents, group, size, why, type Version } from "./api";
+  import { documents, group, size, why, type Download, type Version } from "./api";
   import Pdf from "./Pdf.svelte";
   import { json, markdown } from "./render";
 
@@ -17,18 +17,46 @@
   let text = $state<string>();
   let html = $state("");
   let note = $state("");
+  // A file another device added that isn't on this one yet.
+  let away = $state<Download>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let turn = 0;
 
   function clear() {
     if (url) URL.revokeObjectURL(url);
-    [url, pdf, text, html, note, problem, damaged] = ["", undefined, undefined, "", "", "", false];
+    clearTimeout(timer);
+    [url, pdf, text, html, note, problem, damaged, away] = ["", undefined, undefined, "", "", "", false, undefined];
   }
   onDestroy(() => {
     turn++;
     clear();
   });
 
-  async function load({ id, mime }: Version) {
+  /** Checks on the download until the file is here, then opens it. */
+  async function follow(version: Version, mine: number, start = false) {
+    let found: Download;
+    try {
+      found = await (start ? documents.download(version.id) : documents.downloadState(version.id));
+    } catch (error) {
+      if (mine !== turn) return;
+      away = undefined;
+      problem = why(error);
+      return;
+    }
+    if (mine !== turn) return;
+    if (found.state === "here") return void load(version);
+    if (found.state === "missing") {
+      away = undefined;
+      damaged = true;
+      problem = "This file is missing on this device, and no other device has sent it.";
+      return;
+    }
+    away = found;
+    if (found.state !== "cloud") timer = setTimeout(() => void follow(version, mine), 1500);
+  }
+
+  async function load(version: Version) {
+    const { id, mime } = version;
     const mine = ++turn;
     clear();
     if (group(mime) === "Other") return void (problem = "There is no preview for this kind of file.");
@@ -38,6 +66,7 @@
     } catch (error) {
       if (mine !== turn) return;
       const { code } = asError(error);
+      if (code === "not_downloaded") return void follow(version, mine);
       damaged = code === "damaged";
       problem = code === "invalid" ? "This file is too big to show here." : why(error);
       return;
@@ -63,7 +92,18 @@
 </script>
 
 <section class="card" aria-label="Preview">
-  {#if problem}
+  {#if away}
+    {@const part = away.total ? Math.round((100 * away.done) / away.total) : 0}
+    {#if away.state === "cloud"}
+      <Empty mood="happy" title="Not downloaded" detail="This file is in iCloud. Download it to open it on this device. {size(version.size)}.">
+        <Button onclick={() => void follow(version, turn, true)}>Download</Button>
+      </Empty>
+    {:else if away.state === "waiting"}
+      <Empty mood="happy" title="Not uploaded yet" detail="The device that added this file is still uploading it. It opens here once it arrives." />
+    {:else}
+      <div role="status"><Empty mood="happy" title="Downloading from iCloud" detail="{part}% of {size(version.size)}." /></div>
+    {/if}
+  {:else if problem}
     <div role={damaged ? "alert" : undefined}>
       <Empty mood={damaged ? "worry" : "happy"} title={damaged ? "This file is damaged" : "No preview"} detail="{problem}{damaged ? ' A backup may still have a good copy.' : ` ${size(version.size)}.`}">
         {#if !damaged}<Button onclick={onexport}>Export a copy</Button>{/if}
