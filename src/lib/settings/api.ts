@@ -1,6 +1,7 @@
 import { asError, call, explain as explainRecord, type AppError, type Receipt } from "$lib/app/call";
 import { bytes } from "$lib/app/format";
 import { explain as explainVault } from "$lib/vault/api";
+import type { Restored as Restored_ } from "./restored";
 
 export type Prefs = {
   show_nura: boolean; celebrations: boolean; motion: boolean; cards: boolean;
@@ -60,6 +61,8 @@ export const trash = {
 export type Transport = {
   available: boolean; on: boolean; last_sync: number | null; problem: string | null;
   waiting: number; too_large: number; damaged: number; files_up: number; files_down: number; damaged_files: number;
+  /** A restore is taking in iCloud's copy, and nothing goes out until it has. */
+  restoring: boolean;
 };
 export type SyncStatus = {
   enabled: boolean; pending: number; transport: Transport;
@@ -80,6 +83,7 @@ export type Join = { code: string; expires_at: number };
 export const sync = {
   status: () => call<SyncStatus>("sync_status"),
   turnOn: () => call<SyncStatus>("sync_turn_on"),
+  restored: () => call<Restored_ | null>("sync_restored"),
   devices: () => call<Device[]>("sync_devices"),
   removeDevice: (id: string) => call<Device[]>("sync_device_remove", { id }),
   pairAvailable: () => call<boolean>("sync_pair_available"),

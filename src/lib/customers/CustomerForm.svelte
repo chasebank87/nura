@@ -17,14 +17,17 @@
   const consentFields = ["permission", "permission_date", "permission_source", "permission_channels", "do_not_contact"];
   // svelte-ignore state_referenced_locally
   const record = customer?.record;
-  // svelte-ignore state_referenced_locally
-  const interests = JSON.stringify([...(customer?.interests ?? [])].sort());
-  const form = new Form(record ? `customer:${record.id}` : "customer:new", {
-    ...Object.fromEntries(fields.map((f) => [f, String(record?.[f] ?? "")])),
-    status: record?.status ?? "lead",
-    interests,
-    ...(record ? {} : { permission: "unknown", permission_date: "", permission_source: "", permission_channels: "[]", do_not_contact: false }),
+  // The form's values for a customer as saved, or for a new one.
+  const valuesOf = (c?: Customer) => ({
+    ...Object.fromEntries(fields.map((f) => [f, String(c?.record[f] ?? "")])),
+    status: String(c?.record.status ?? "lead"),
+    interests: JSON.stringify([...(c?.interests ?? [])].sort()),
+    ...(c ? {} : { permission: "unknown", permission_date: "", permission_source: "", permission_channels: "[]", do_not_contact: false }),
   });
+  // svelte-ignore state_referenced_locally
+  const latest = async () => (record ? customers.get(record.id).then((c) => ({ values: valuesOf(c), version: Number(c.record.version) })) : null);
+  // svelte-ignore state_referenced_locally
+  const form = new Form(record ? `customer:${record.id}` : "customer:new", valuesOf(customer), record ? { version: Number(record.version), latest } : undefined);
   const back = record ? `/customers/${record.id}` : "/customers";
   const flagged = list(record?.review).filter((f) => f === "name" || fields.includes(f)).map((f) => fieldNames[f]);
   const types = $derived(planTypes.filter((t) => t.active || list(form.values.interests).includes(t.id)).map((t) => [t.id, t.name] as const));
@@ -39,12 +42,17 @@
     return () => clearTimeout(timer);
   });
 
-  async function store(to: (id: string) => string) {
+  // Reads the form when it runs, so a save that lost a race sends only the user's fields the second time.
+  function send() {
     const patch = form.patch();
     const consent = Object.fromEntries(consentFields.filter((f) => f in patch).map((f) => [f, patch[f]]));
     const picked = "interests" in patch ? list(form.values.interests) : null;
     for (const f of [...consentFields, "interests"]) delete patch[f];
-    const receipt = await form.submit(() => customers.save(record?.id ?? null, patch, record?.version ?? null, picked, consent), "Customer saved");
+    return customers.save(record?.id ?? null, patch, form.version, picked, consent);
+  }
+
+  async function store(to: (id: string) => string) {
+    const receipt = await form.submit(send, "Customer saved");
     if (!receipt) return;
     await goto(to(receipt.id!));
   }

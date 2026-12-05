@@ -14,6 +14,7 @@ use super::{
     keyring::{self, Keyring},
     keys::{SyncKeys, Zone},
     record::{self, Record, ZoneHeader},
+    restore::Restoring,
 };
 use crate::error::{AppError, Result};
 
@@ -58,7 +59,14 @@ pub struct Drained {
 
 /// Opens and applies what waits in the inbox, oldest first, then removes the files it read. A failed
 /// apply leaves every file for the next try.
-pub fn drain(folder: &Folder, db: &mut Connection, keys: &SyncKeys, devices: &Devices) -> Result<Drained> {
+/// During a restore, `restoring` names it, and records apply in restore mode (`restore`).
+pub fn drain(
+    folder: &Folder,
+    db: &mut Connection,
+    keys: &SyncKeys,
+    devices: &Devices,
+    restoring: Option<&Restoring>,
+) -> Result<Drained> {
     let mut out = Drained::default();
     let mut files: Vec<String> = fs::read_dir(folder.inbox())
         .map(|entries| entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
@@ -107,7 +115,7 @@ pub fn drain(folder: &Folder, db: &mut Connection, keys: &SyncKeys, devices: &De
         read.push(path);
     }
     if !records.is_empty() {
-        out.applied = apply::apply(db, records, devices)?;
+        out.applied = apply::apply_restoring(db, records, devices, restoring)?;
     }
     for path in read {
         folder::remove(&path)?;

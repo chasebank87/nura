@@ -10,6 +10,8 @@
   } = $props();
 
   const uid = $props.id();
+  // svelte-ignore state_referenced_locally
+  form.labels[name] = { label, options };
   const error = $derived(form.errors[name]);
   const described = $derived(error || hint ? `${uid}-note` : undefined);
 </script>

@@ -30,6 +30,7 @@
     deleted: `Nura's data in iCloud was deleted. Turn sync on again to upload the records on ${here}.`,
     update_needed: `Another device uses a newer version of Nura. Update Nura on ${here} to keep sending changes.`,
     failed: "The last sync didn't work. Nura tries again on its own.",
+    other_vault: `The vault you restored isn't the one ${here} synced before, so sync is off. Turn it on to sync this vault.`,
   };
 
   function look(s: SyncStatus): { chip: string; tone: "good" | "warn" | "bad" | "plain" } {
@@ -37,6 +38,7 @@
     if (!t.on) return { chip: "Off", tone: "plain" };
     if (t.problem && t.problem !== "offline" && t.problem !== "busy") return { chip: "Needs attention", tone: "bad" };
     if (t.problem) return { chip: "Waiting", tone: "warn" };
+    if (t.restoring) return { chip: "Restoring", tone: "warn" };
     if (s.pending > 0 || t.waiting > 0) return { chip: "Sending", tone: "warn" };
     return { chip: "Up to date", tone: "good" };
   }
@@ -68,6 +70,7 @@
       </div>
       {#if t.problem}<p role="status"><b>{problems[t.problem] ?? problems.failed}</b></p>{/if}
       {#if t.on}
+        {#if t.restoring}<p role="status">Getting the latest records from iCloud for the restore. Records added on your other devices are kept. Changes made here go out once this is done.</p>{/if}
         <dl class="facts">
           <dt>Last sync</dt><dd>{t.last_sync ? instant(t.last_sync) : "Not yet"}</dd>
           <dt>Changes waiting to send</dt><dd>{s.pending.toLocaleString()}</dd>

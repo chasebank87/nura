@@ -11,14 +11,14 @@
 
   // svelte-ignore state_referenced_locally
   const { id, version } = record;
+  const valuesOf = (r: Listed) => ({ name: r.name, category: r.category, description: r.description ?? "", folder_id: r.folder_id ?? "" });
+  const latest = () => documents.get(id).then((d) => ({ values: valuesOf(d.record), version: d.record.version }));
   // svelte-ignore state_referenced_locally
-  const form = new Form(`document:${id}`, {
-    name: record.name, category: record.category, description: record.description ?? "", folder_id: record.folder_id ?? "",
-  });
+  const form = new Form(`document:${id}`, valuesOf(record), { version, latest });
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    const receipt = await form.submit(() => documents.save(id, form.patch(), version), "Document saved");
+    const receipt = await form.submit(() => documents.save(id, form.patch(), form.version ?? version), "Document saved");
     if (!receipt) return;
     await goto(`/documents/${id}`);
   }

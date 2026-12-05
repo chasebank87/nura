@@ -12,7 +12,9 @@
   import { vault } from "$lib/vault/api";
   import Notices from "$lib/settings/Notices.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
-  import { call, changed, undoLast } from "./call";
+  import { sync } from "$lib/settings/api";
+  import { restoredText } from "$lib/settings/restored";
+  import { call, changed, undo, undoLast, undos } from "./call";
   import { closeWindow } from "./form.svelte";
   import Island from "./Island.svelte";
   import Palette from "./Palette.svelte";
@@ -49,7 +51,19 @@
     void goto(here.to);
   }
 
+  // A restore with sync on finishes after the unlock, once iCloud's copy is in. Rust says so once.
+  async function tellRestored() {
+    const done = await sync.restored().catch(() => null);
+    if (!done) return;
+    const said = restoredText(done);
+    if (!said.undo) return void toast.success(said.text, { duration: 15_000 });
+    undos.add({ batch: done.batch, label: done.label });
+    toast.success(said.text, { duration: 30_000, action: { label: "Undo", onClick: () => void undo(done.batch) } });
+  }
+
   onMount(() => {
+    void tellRestored();
+    document.addEventListener("nura-sync", tellRestored);
     start = step();
     void prefs.load().catch(() => {});
     void memory.load();
@@ -66,7 +80,10 @@
       }
       ready = true;
     })();
-    return () => delete document.documentElement.dataset.section;
+    return () => {
+      document.removeEventListener("nura-sync", tellRestored);
+      delete document.documentElement.dataset.section;
+    };
   });
   // Dialogs and messages are drawn outside the shell and take the section's color too.
   $effect(() => void (document.documentElement.dataset.section = current));

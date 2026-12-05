@@ -24,6 +24,7 @@ use super::{
     keys::{FIRST_GENERATION, SyncKeys, Zone},
     outbox,
     record::{self, ZoneHeader},
+    restore,
 };
 use crate::{
     error::Result,
@@ -98,6 +99,8 @@ pub struct Transport {
     pub files_up: u64,
     pub files_down: u64,
     pub damaged_files: u64,
+    /// A restore is taking in iCloud's copy, and nothing goes out until it has.
+    pub restoring: bool,
 }
 
 /// The kind of problem a `CKError` code means, or `None` for codes the transport handles itself.
@@ -143,6 +146,8 @@ pub struct Stepped {
     pub more: bool,
     /// A newer passphrase wrap from the keyring, for `keys.json`.
     pub wrap: Option<keyring::Wrap>,
+    /// A restore finished taking in iCloud's copy in this step.
+    pub restored: bool,
 }
 
 /// The transport state that Swift's callbacks and the worker share. Nothing here holds the vault.
@@ -297,6 +302,15 @@ impl Link {
         self.wake();
     }
 
+    /// Stops the transport on this device, as when the user deleted Nura's iCloud data. Turning sync on
+    /// again starts it.
+    pub fn off(&self) {
+        let _ = self.folder.forget_config();
+        self.on.store(false, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
     /// Whether Swift asked the transport to stop, once.
     pub fn take_stop(&self) -> bool {
         self.stop.swap(false, Ordering::SeqCst)
@@ -321,6 +335,7 @@ impl Link {
             files_up: Folder::names(&self.folder.blobs().join(blobs::Part::Out.dir())).len() as u64,
             files_down: Folder::names(&self.folder.blobs().join(blobs::Part::Want.dir())).len() as u64,
             damaged_files: saved.damaged_files,
+            restoring: self.on() && restore::pending(&self.folder),
         }
     }
 
@@ -350,9 +365,20 @@ impl Link {
     /// outbox. `first` is the first pass since the vault unlocked.
     pub fn step(&self, db: &mut Connection, keys: &SyncKeys, first: bool) -> Result<Stepped> {
         let mut out = Stepped::default();
-        if !self.on() || !super::enabled(db)? {
+        if !self.on() {
             return Ok(out);
         }
+        // A vault that a restore swapped in takes in iCloud's copy before anything goes out (`restore`).
+        if restore::begin(&self.folder, db, keys)? == restore::Begun::Other {
+            // It is another vault, with zones of its own. Sync stops here until the user turns it on for it.
+            self.off();
+            self.update(|s| s.problem = Some("other_vault".into()));
+            return Ok(out);
+        }
+        if !super::enabled(db)? {
+            return Ok(out);
+        }
+        let restoring = restore::active(db)?;
         if self.resend.swap(false, Ordering::SeqCst) {
             // The data zone is new or empty, so the blob zone may be too. Pieces already there are found
             // there again and not sent twice.
@@ -369,7 +395,7 @@ impl Link {
         outbox::settle(&self.folder, db)?;
         // Receipts name the device a change came from, when the keyring lists it.
         let devices = keyring::devices(db).unwrap_or_default();
-        let drained = inbox::drain(&self.folder, db, keys, &devices)?;
+        let drained = inbox::drain(&self.folder, db, keys, &devices, restoring.as_ref())?;
         out.applied = drained.applied;
         out.more = drained.more;
         if let Some(theirs) = &drained.keyring {
@@ -380,6 +406,16 @@ impl Link {
         }
         if drained.damaged > 0 {
             self.update(|s| s.damaged += drained.damaged as u64);
+        }
+        if restoring.is_some() {
+            if !restore::finish(&self.folder, db)? {
+                return Ok(out);
+            }
+            out.restored = true;
+            // Files the restored vault lists are checked against the blob zone, and missing pieces go up.
+            self.blob_reset.store(true, Ordering::SeqCst);
+            let header = record::seal_header(keys, &ZoneHeader::current())?;
+            outbox::put(&self.folder, &header.name, &header.bytes)?;
         }
         if self.blocked() {
             outbox::hold(&self.folder, db)?;
@@ -400,7 +436,7 @@ impl Link {
         policy: blobs::Policy,
         alive: crate::vault::store::Alive,
     ) -> Result<blobs::Stepped> {
-        if !self.on() || !super::enabled(db)? {
+        if !self.on() || !super::enabled(db)? || restore::pending(&self.folder) {
             return Ok(blobs::Stepped::default());
         }
         let reset = self.blob_reset.swap(false, Ordering::SeqCst);
@@ -417,7 +453,7 @@ impl Link {
 
     /// Seals what is dirty into the outbox, so it can go while the vault is locked.
     pub fn flush(&self, db: &Connection, keys: &SyncKeys) -> Result<usize> {
-        if !self.on() || !super::enabled(db)? || self.blocked() {
+        if !self.on() || !super::enabled(db)? || self.blocked() || restore::pending(&self.folder) {
             return Ok(0);
         }
         let rows = outbox::flush(&self.folder, db, keys)?.queued;
@@ -455,7 +491,7 @@ pub fn before_lock(vault: &Vault) {
     {
         // New document files are measured and their pieces queued first, so their records can go too.
         let files = match super::enabled(db) {
-            Ok(true) => {
+            Ok(true) if !restore::pending(&link.folder) => {
                 blobs::step(&link.folder, db, store, &keys, blobs::POLICY, false, blobs::Mode::Lock, &|| true)
             }
             _ => Ok(blobs::Stepped::default()),
@@ -540,7 +576,7 @@ pub fn run(link: &'static Arc<Link>, shared: Arc<crate::app::Shared>, changed: i
                     if stepped.queued > 0 {
                         super::bridge::queue();
                     }
-                    if stepped.applied.changed + stepped.applied.purged > 0 {
+                    if stepped.restored || stepped.applied.changed + stepped.applied.purged > 0 {
                         changed();
                     }
                     if stepped.more {

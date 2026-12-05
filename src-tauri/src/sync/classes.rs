@@ -313,6 +313,8 @@ pub const DEVICE_ONLY: &[&str] = &[
     "sync_keyring",
     "sync_device",
     "sync_blob",
+    "sync_restore",
+    "sync_restore_seen",
 ];
 
 /// The clock that a column's changes go under. The two trash columns form one register.

@@ -96,11 +96,15 @@ impl Engine {
         if !self.online {
             return 0;
         }
-        let (changes, token) = self.cloud.changes_since(&self.zone, self.token);
+        // After a restore, Rust asks for the whole zone again, this device's own saves included.
+        let asked = link.folder.root().join(super::restore::REFETCH);
+        let refetch = std::fs::read(&asked).ok();
+        let since = if refetch.is_some() { 0 } else { self.token };
+        let (changes, token) = self.cloud.changes_since(&self.zone, since);
         let mut got = 0;
         for (name, stored) in &changes {
             // This device's own save, coming back: Swift skips a record whose tag it saved.
-            if self.tags.get(name) == Some(&stored.tag) {
+            if refetch.is_none() && self.tags.get(name) == Some(&stored.tag) {
                 continue;
             }
             assert!(link.on_fetched(name, &stored.bytes));
@@ -108,6 +112,9 @@ impl Engine {
             got += 1;
         }
         self.token = token;
+        if refetch.is_some() && std::fs::read(&asked).ok() == refetch {
+            std::fs::remove_file(&asked).unwrap();
+        }
         link.on_event(event::FETCHED, 0);
         got
     }

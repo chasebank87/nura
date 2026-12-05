@@ -514,6 +514,8 @@ impl Vault {
             if !held {
                 let _ = fs::remove_file(&hold);
             }
+        } else {
+            crate::sync::restore::swapped(&self.root, crate::sync::restore::SNAPSHOT);
         }
         swapped
     }

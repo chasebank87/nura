@@ -6,7 +6,9 @@
 //!
 //! Commands: `create <pass>`, `unlock <pass>`, `lock`, `turn_on`, `add <name> [ssn]`, `offer`,
 //! `poll`, `confirm <code>`, `join <file>`, `join_poll`, `finish <pass>`, `passphrase <old> <new>`,
-//! `report [ssn]`, `doc <path> <name>`, `docs`, `purge_docs <pass>`, `pieces`.
+//! `report [ssn]`, `doc <path> <name>`, `docs`, `purge_docs <pass>`, `pieces`, and for restores (ticket
+//! 12): `phone <name> <phone>`, `has <name> <phone>`, `backup`, `restore <pass>` (the last `backup`),
+//! `restored` and `undo_restore`.
 
 use std::{
     path::{Path, PathBuf},
@@ -229,6 +231,59 @@ fn run(shared: &Shared, data: &Path, line: &str) -> Result<serde_json::Value> {
             worker::poke();
             Ok(serde_json::Value::Null)
         }
+        "phone" => {
+            let mut vault = shared.vault();
+            let db = vault.require_open_mut()?;
+            let id = customer_named(db, arg(1)?)?;
+            let batch = records::Batch::begin(db, "Edit customer")?;
+            batch.update("customer", &id, &row! { "phone" => arg(2)? }, None)?;
+            batch.commit(None)?;
+            worker::poke();
+            Ok(serde_json::Value::Null)
+        }
+        // Yes or no only, so the log never holds a value.
+        "has" => {
+            let vault = shared.vault();
+            let db = vault.require_open()?;
+            let Ok(id) = customer_named(db, arg(1)?) else { return Ok(serde_json::json!(false)) };
+            let phone = records::image(db, "customer", &id)?["phone"].clone();
+            Ok(serde_json::json!(phone.as_str() == Some(arg(2)?)))
+        }
+        "backup" => {
+            let vault = shared.vault();
+            let folder = data.join("live-backups");
+            std::fs::create_dir_all(&folder)?;
+            let source =
+                vault.backup_source(crate::vault::backup::Kind::Manual, crate::vault::attempts::now())?;
+            let made = crate::vault::backup::make(&source, &folder, &idle())?;
+            std::fs::write(data.join("live-backup.txt"), made.path.to_string_lossy().as_bytes())?;
+            Ok(serde_json::Value::Null)
+        }
+        "restore" => {
+            let path = PathBuf::from(std::fs::read_to_string(data.join("live-backup.txt"))?);
+            let mut vault = shared.vault();
+            let (ready, _) = vault.open_backup(&path, arg(1)?)?.prepare(&idle())?;
+            vault.finish_restore(ready)?;
+            Ok(serde_json::Value::Null)
+        }
+        "restored" => {
+            let vault = shared.vault();
+            let done = super::restore::take(vault.require_open()?)?;
+            let restoring = worker::link().is_some_and(|l| l.transport(true).restoring);
+            Ok(serde_json::json!({
+                "restoring": restoring,
+                "done": done.as_ref().map(|d| serde_json::json!({ "kept": d.kept, "restamped": d.restamped, "undoable": d.undoable })),
+            }))
+        }
+        "undo_restore" => {
+            let mut vault = shared.vault();
+            let db = vault.require_open_mut()?;
+            let batch: String =
+                db.query_row("SELECT batch FROM sync_restore WHERE id = 1", [], |r| r.get(0))?;
+            records::undo(db, &batch)?;
+            worker::poke();
+            Ok(serde_json::Value::Null)
+        }
         "pieces" => {
             let keys = shared.vault().sync_keys(super::keys::FIRST_GENERATION)?;
             let count = bridge::blob_count(&keys.zone_name(super::keys::Zone::Blobs));
@@ -236,6 +291,15 @@ fn run(shared: &Shared, data: &Path, line: &str) -> Result<serde_json::Value> {
         }
         _ => Err(AppError::NotFound),
     }
+}
+
+fn idle() -> crate::vault::backup::Work<'static> {
+    static NEVER: crate::vault::backup::Progress = crate::vault::backup::Progress::new();
+    crate::vault::backup::Work { stop: &|| false, progress: &NEVER }
+}
+
+fn customer_named(db: &rusqlite::Connection, name: &str) -> Result<String> {
+    Ok(db.query_row("SELECT id FROM customer WHERE name = ?1 AND deleted_at IS NULL", [name], |r| r.get(0))?)
 }
 
 mod erased {

@@ -24,6 +24,7 @@ use super::{
     hlc::{self, Hlc},
     record::{Record, Tombstone},
     repair,
+    restore::{self, Restoring},
 };
 use crate::{
     error::{AppError, Result},
@@ -73,7 +74,34 @@ pub fn apply_at(
     now_ms: u64,
     day: NaiveDate,
 ) -> Result<Applied> {
+    apply_in(db, incoming, devices, now_ms, day, None)
+}
+
+/// Applies fetched records now, during a restore when `restoring` names one (`restore`): where a fetched
+/// copy is newer and differs, the restored value stays and goes out again.
+pub fn apply_restoring(
+    db: &mut Connection,
+    records: Vec<Record>,
+    devices: &Devices,
+    restoring: Option<&Restoring>,
+) -> Result<Applied> {
+    apply_in(db, records, devices, hlc::wall_ms(), records::today(), restoring)
+}
+
+fn apply_in(
+    db: &mut Connection,
+    incoming: Vec<Record>,
+    devices: &Devices,
+    now_ms: u64,
+    day: NaiveDate,
+    restoring: Option<&Restoring>,
+) -> Result<Applied> {
     let mut out = Applied::default();
+    if restoring.is_some() {
+        let tx = db.transaction()?;
+        restore::seen(&tx, &incoming)?;
+        tx.commit()?;
+    }
     let now_s = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
     let stale = {
         let tx = db.transaction()?;
@@ -131,7 +159,7 @@ pub fn apply_at(
         tx.commit()?;
     }
     let mut touched = BTreeSet::new();
-    apply_groups(db, groups, devices, &mut out, &mut touched)?;
+    apply_groups(db, groups, devices, restoring, &mut out, &mut touched)?;
     // A batch that waited for a parent may have got it from a later batch in this apply.
     for _ in 0..MAX_RETRIES {
         let before = out.changed;
@@ -142,7 +170,7 @@ pub fn apply_at(
         if waiting.is_empty() {
             break;
         }
-        apply_groups(db, waiting, devices, &mut out, &mut touched)?;
+        apply_groups(db, waiting, devices, restoring, &mut out, &mut touched)?;
         if out.changed == before {
             break;
         }
@@ -218,6 +246,7 @@ fn apply_groups(
     db: &mut Connection,
     groups: Groups,
     devices: &Devices,
+    restoring: Option<&Restoring>,
     out: &mut Applied,
     touched: &mut BTreeSet<String>,
 ) -> Result<()> {
@@ -230,7 +259,7 @@ fn apply_groups(
         .collect();
     ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     for (_, batch, records) in ordered {
-        apply_group(db, batch.as_deref(), records, devices, out, touched)?;
+        apply_group(db, batch.as_deref(), records, devices, restoring, out, touched)?;
     }
     Ok(())
 }
@@ -283,10 +312,11 @@ fn apply_group(
     batch: Option<&str>,
     records: Vec<Queued>,
     devices: &Devices,
+    restoring: Option<&Restoring>,
     out: &mut Applied,
     touched: &mut BTreeSet<String>,
 ) -> Result<()> {
-    match write_group(db, batch, &records, devices) {
+    match write_group(db, batch, &records, devices, restoring) {
         Ok(done) => {
             out.changed += done.changed;
             out.unchanged += done.unchanged;
@@ -296,7 +326,7 @@ fn apply_group(
         }
         Err(AppError::Conflict) if records.len() > 1 => {
             for one in records {
-                apply_group(db, batch, vec![one], devices, out, touched)?;
+                apply_group(db, batch, vec![one], devices, restoring, out, touched)?;
             }
             Ok(())
         }
@@ -341,6 +371,7 @@ fn write_group(
     batch: Option<&str>,
     records: &[Queued],
     devices: &Devices,
+    restoring: Option<&Restoring>,
 ) -> Result<Group> {
     let label = records.iter().find_map(|(_, r)| r.label.as_deref());
     let applying = Batch::begin_remote(db, batch, label)?;
@@ -358,7 +389,7 @@ fn write_group(
             }
             repair::arrived(&applying.tx, &record.table, &record.id)?;
         }
-        let change = merge(&applying.tx, record, applying.now())?;
+        let change = merge(&applying.tx, record, applying.now(), restoring)?;
         // Where the file of a fetched document version is, for the download (ticket 11).
         super::blobs::learn(&applying.tx, record)?;
         let Some(change) = change else {
@@ -461,7 +492,12 @@ fn clocks_json(clocks: &BTreeMap<String, Hlc>) -> String {
 }
 
 /// Merges one record into its row. `None` when nothing changed.
-fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
+fn merge(
+    tx: &Connection,
+    record: &Record,
+    now: i64,
+    restoring: Option<&Restoring>,
+) -> Result<Option<Change>> {
     let spec = classes::table(&record.table).ok_or(AppError::Storage)?;
     let keys = key_values(spec, &record.id).ok_or(AppError::Storage)?;
     let local = local_clocks(tx, spec.name, &record.id)?;
@@ -483,6 +519,12 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
         let sql = format!("DELETE FROM main.{} WHERE {}", spec.name, where_key(spec));
         // A row that stays keeps only the removal clock: the tombstone carries no values for its others.
         let kept = purge_only(stone.purged);
+        if gone && let Some(restoring) = restoring {
+            // The restored copy has the row that another device removed since: it stays, and comes back there.
+            let kept = Remote { table: spec.name, row_id: &record.id, clocks: &kept };
+            restore::keep_removed(tx, spec, &record.id, &kept, restoring)?;
+            return Ok(None);
+        }
         let remote = if gone || row.is_none() {
             remote
         } else {
@@ -535,6 +577,10 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
                 [spec.name, record.id.as_str(), kept.as_str()],
             )?;
         }
+        let live = record.values.get("deleted_at").and_then(|v| v.to_sql()).is_none_or(|v| v == Sql::Null);
+        if restoring.is_some() && records::TABLES.contains(&spec.name) && live {
+            restore::count_kept(tx)?;
+        }
         return insert(tx, spec, record, &keys, &remote, now).map(Some);
     };
 
@@ -549,6 +595,14 @@ fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
         if row.get(column) != Some(&value) {
             sets.push((column, value));
         }
+    }
+    // During a restore the restored values stay where the fetched copy differs. A difference in the
+    // bookkeeping columns alone, such as `updated_at`, is no edit to keep.
+    if let Some(restoring) = restoring
+        && sets.iter().any(|(c, _)| !matches!(*c, "created_at" | "updated_at"))
+    {
+        restore::keep(tx, spec, &record.id, &sets, &remote, restoring)?;
+        return Ok(None);
     }
     // The row as it would be. If it breaks a uniqueness rule, it or the rival loses (spec, "Collisions and
     // repairs"), and a loss here is written instead of the record's value.

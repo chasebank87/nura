@@ -227,10 +227,21 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
         }
     }
 
+    /// Rust asks for the whole data zone again after a restore swapped the vault (`restore.rs`): while this
+    /// file exists, a pull starts from no token and delivers this device's own saves too. It is removed
+    /// after a pull that read the whole zone, if it still holds what that pull read at its start.
+    private var refetchFile: URL { folder.appendingPathComponent("refetch") }
+
+    private func refetchDone(_ asked: Data?) {
+        guard let asked, (try? Data(contentsOf: refetchFile)) == asked else { return }
+        try? FileManager.default.removeItem(at: refetchFile)
+    }
+
     /// Every change in the data zone since the saved token. Each record reaches the inbox before the token
     /// that passes it is saved, so a crash fetches it again rather than losing it.
     private func pullData() async {
-        var token = loadToken()
+        let refetch = try? Data(contentsOf: refetchFile)
+        var token = refetch == nil ? loadToken() : nil
         var got: Int32 = 0
         while true {
             let page: (
@@ -247,10 +258,12 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                 // With no token, the zone was never made: the engine creates it with its first send. With
                 // one, this device read the zone before and it is gone now, whether or not the engine's
                 // fetch reports it. Every row goes again, or the new zone would hold only later changes.
-                if token != nil {
+                if token != nil || (refetch != nil && loadToken() != nil) {
                     dropAllFields()
                     calls.event(eventZoneGone, zoneDeleted)
                 }
+                // A zone that isn't there holds nothing to fetch again.
+                refetchDone(refetch)
                 return
             } catch {
                 calls.event(eventError, code(error))
@@ -261,8 +274,8 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
                 let record = change.record
                 let name = record.recordID.recordName
                 guard validName(name), let data = record[bytesKey] as? Data else { continue }
-                // This device's own save, coming back. Rust already has it.
-                if let tag = record.recordChangeTag, tag == savedTag(record.recordID) { continue }
+                // This device's own save, coming back. Rust already has it, unless a restore replaced the vault.
+                if refetch == nil, let tag = record.recordChangeTag, tag == savedTag(record.recordID) { continue }
                 guard calls.deliver(name, data) else {
                     calls.event(eventError, -1)
                     return
@@ -274,6 +287,7 @@ private final class Transport: CKSyncEngineDelegate, @unchecked Sendable {
             saveToken(token)
             if !page.moreComing { break }
         }
+        refetchDone(refetch)
         if got > 0 { calls.event(eventReceived, got) }
         calls.event(eventFetched, 0)
     }

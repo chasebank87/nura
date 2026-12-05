@@ -2,9 +2,14 @@ import { beforeNavigate, goto } from "$app/navigation";
 import { onDestroy, onMount } from "svelte";
 import { asError, call, changed, explain, offerUndo, type Receipt, type Row } from "./call";
 import { Pace } from "./pace";
+import { rebase, type Clash, type Values } from "./rebase";
 import { firstToAsk } from "./shortcuts";
 
-type Values = Record<string, string | boolean>;
+/** The row as it is saved now, as form values, with its version. */
+export type Latest = { values: Values; version: number };
+
+/** What a form needs to recover when its save loses a race: the version it loaded, and a way to load the row again. */
+export type Saved = { version: number | null; latest: () => Promise<Latest | null> };
 
 /** Something on screen that may ask before the window closes: a form, or a page with its own unsaved work. `reopen` makes it ask again after it said to close. */
 export type CloseGuard = { asks: () => boolean; ask: () => void; reopen: () => void };
@@ -65,6 +70,8 @@ export async function goWith(href: string, state: App.PageState) {
   }
 }
 
+const clashProblem = "This record was saved somewhere else while you were editing. Everything you typed is still here. Choose which value to keep for each field below, then save again.";
+
 /** A form that sends only what changed, keeps input after errors, and saves an encrypted draft. */
 export class Form {
   values = $state<Values>({});
@@ -72,6 +79,12 @@ export class Form {
   problem = $state("");
   busy = $state(false);
   restored = $state(false);
+  /** The version of the row the form started from. Saves send it, and a save that lost a race moves it on. */
+  version = $state<number | null>(null);
+  /** Fields that were changed elsewhere while the user changed them too. The user picks a value for each. */
+  clashes = $state<Clash[]>([]);
+  /** Field names and choices, from the fields on screen, for the clash notice. */
+  labels: Record<string, { label: string; options?: readonly (readonly [string, string])[] }> = {};
   /** A blocked navigation or window close, until the user decides. */
   leaving = $state<URL | "close" | null>(null);
   /** Settles once the stored draft has been read. */
@@ -84,10 +97,13 @@ export class Form {
   #saving: Promise<unknown> = Promise.resolve();
   #ready = $state(false);
   #done = false;
+  #latest: Saved["latest"] | null = null;
 
-  /** `key` names the draft, such as "customer:new". */
-  constructor(key: string, initial: Values) {
+  /** `key` names the draft, such as "customer:new". `saved` is there when the form edits a saved row. */
+  constructor(key: string, initial: Values, saved?: Saved) {
     this.#key = key;
+    this.version = saved?.version ?? null;
+    this.#latest = saved?.latest ?? null;
     this.#original = { ...initial };
     this.values = { ...initial };
     // Nothing is saved before the stored draft was read, so it can't be erased first.
@@ -130,14 +146,30 @@ export class Form {
     return out;
   }
 
-  /** Saves, then says `done` and offers undo. An empty `done` leaves both to the caller. */
+  /**
+   * Saves, then says `done` and offers undo. An empty `done` leaves both to the caller. `work` reads
+   * `patch()` and `version` when it runs: when the row changed elsewhere since the form loaded it, the
+   * form loads it again and runs `work` once more with only the user's fields.
+   */
   async submit(work: () => Promise<Receipt>, done: string): Promise<Receipt | null> {
     if (this.busy) return null;
+    if (this.clashes.length) {
+      this.problem = clashProblem;
+      return null;
+    }
     this.busy = true;
     this.errors = {};
     this.problem = "";
     try {
-      const receipt = await work();
+      const receipt = await work().catch(async (raw) => {
+        if (asError(raw).code !== "conflict" || !(await this.#catchUp())) throw raw;
+        if (this.clashes.length) return null;
+        return work();
+      });
+      if (!receipt) {
+        this.problem = clashProblem;
+        return null;
+      }
       await this.#finish();
       changed.dispatchEvent(new Event("change"));
       if (done) offerUndo(receipt, done);
@@ -155,6 +187,27 @@ export class Form {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Loads the row again after a save lost a race. False when it didn't change, so the conflict was something else. */
+  async #catchUp(): Promise<boolean> {
+    const latest = await this.#latest?.().catch(() => null);
+    if (!latest || latest.version === this.version) return false;
+    const next = rebase(this.#original, this.values, latest.values);
+    this.#original = next.original;
+    this.values = next.values;
+    this.version = latest.version;
+    this.clashes = next.clashes;
+    return true;
+  }
+
+  /** The user picked a value for a field that changed in both places. */
+  settle(field: string, keep: "mine" | "theirs") {
+    const clash = this.clashes.find((c) => c.field === field);
+    if (!clash) return;
+    this.values[field] = keep === "mine" ? clash.mine : clash.theirs;
+    this.clashes = this.clashes.filter((c) => c !== clash);
+    if (!this.clashes.length) this.problem = "";
   }
 
   stay = () => {

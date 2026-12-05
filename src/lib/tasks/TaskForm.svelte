@@ -16,18 +16,19 @@
   // svelte-ignore state_referenced_locally
   const record = task;
   const from = (name: string) => (record ? null : page.url.searchParams.get(name)) ?? "";
-  const form = new Form(record ? `task:${record.id}` : `task:new:${from("customer")}${from("event")}`, {
-    title: record?.title ?? "", due_date: record?.due_date ?? todayText(), due_time: record?.due_time ?? "",
-    priority: record?.priority ?? "medium", purpose: record?.purpose ?? "other", is_follow_up: !!record?.is_follow_up, notes: record?.notes ?? "",
-    customer_id: record?.customer_id ?? from("customer"), policy_id: record?.policy_id ?? "", event_id: record?.event_id ?? from("event"),
+  const valuesOf = (t?: Task) => ({
+    title: t?.title ?? "", due_date: t?.due_date ?? todayText(), due_time: t?.due_time ?? "",
+    priority: t?.priority ?? "medium", purpose: t?.purpose ?? "other", is_follow_up: !!t?.is_follow_up, notes: t?.notes ?? "",
+    customer_id: t?.customer_id ?? from("customer"), policy_id: t?.policy_id ?? "", event_id: t?.event_id ?? from("event"),
   });
+  const latest = async () => (record ? tasks.get(record.id).then((t) => ({ values: valuesOf(t), version: t.version })) : null);
+  const form = new Form(record ? `task:${record.id}` : `task:new:${from("customer")}${from("event")}`, valuesOf(record), record ? { version: record.version, latest } : undefined);
   const links = new Loaded(tasks.links);
   const back = record ? `/tasks/${record.id}` : from("customer") ? `/customers/${from("customer")}` : "/tasks";
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    const patch = record ? form.patch() : filled(form.values);
-    const receipt = await form.submit(() => tasks.save(record?.id ?? null, patch, record?.version ?? null), "Task saved");
+    const receipt = await form.submit(() => tasks.save(record?.id ?? null, record ? form.patch() : filled(form.values), form.version), "Task saved");
     if (!receipt) return;
     await goto(record || !from("customer") ? `/tasks/${receipt.id}` : back);
   }

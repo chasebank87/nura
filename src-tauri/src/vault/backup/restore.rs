@@ -75,6 +75,7 @@ impl Vault {
             self.lock();
             fs::rename(&ready.0, &live)?;
             let _ = files::sync_parent(&live);
+            crate::sync::restore::swapped(&self.root, crate::sync::restore::BACKUP);
             return Ok(());
         }
         // Everything that can fail comes before the lock.
@@ -92,6 +93,8 @@ impl Vault {
             return swapped;
         }
         let _ = fs::remove_file(live.join(MARK));
+        // With sync on, iCloud's newer rows are kept and the restored values go out over the rest.
+        crate::sync::restore::swapped(&self.root, crate::sync::restore::BACKUP);
         Ok(())
     }
 
@@ -136,7 +139,9 @@ impl Vault {
         let place = replaced_dir(&self.root).join(new_id(now()));
         fs::rename(&path, &place)?;
         self.lock();
-        files::exchange(&self.dir(), &place)
+        files::exchange(&self.dir(), &place)?;
+        crate::sync::restore::swapped(&self.root, crate::sync::restore::REPLACED);
+        Ok(())
     }
 
     pub fn drop_old_replaced(&self, now: u64) {
@@ -156,6 +161,13 @@ pub struct Replaced {
     at: u64,
     delete_after: u64,
     size: u64,
+}
+
+impl Replaced {
+    #[cfg(test)]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 /// Reads the time in a folder name and refuses any other name.

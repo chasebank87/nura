@@ -307,6 +307,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
     *run.last.borrow_mut() = Some(seeded);
 
     run.ok("sync_status", super::commands::sync_status(st()));
+    run.ok("sync_restored", super::commands::sync_restored(st()));
     run.ok("sync_devices", super::commands::sync_devices(st()));
     // No such device: the keyring is device-only, so this only checks that nothing synced is stamped.
     run.any("sync_device_remove", super::commands::sync_device_remove(st(), "0000000000000000".into()));

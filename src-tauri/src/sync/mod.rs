@@ -26,6 +26,7 @@ pub mod outbox;
 pub mod pairing;
 pub mod record;
 pub mod repair;
+pub mod restore;
 pub mod triggers;
 pub mod worker;
 
@@ -45,6 +46,8 @@ mod merge_tests;
 mod pairing_tests;
 #[cfg(test)]
 mod repair_tests;
+#[cfg(test)]
+mod restore_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

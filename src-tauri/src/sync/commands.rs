@@ -120,6 +120,12 @@ pub async fn sync_status(shared: App<'_>) -> Result<Status> {
     read(&shared, status).await
 }
 
+/// A restore that finished taking in iCloud's copy, once, so the page can say what it kept and offer undo.
+#[tauri::command]
+pub async fn sync_restored(shared: App<'_>) -> Result<Option<super::restore::Restored>> {
+    read(&shared, super::restore::take).await
+}
+
 /// Turns iCloud sync on for this device, from Settings. Nothing syncs until the user does this.
 #[tauri::command]
 pub async fn sync_turn_on(shared: App<'_>) -> Result<Status> {

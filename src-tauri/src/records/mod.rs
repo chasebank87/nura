@@ -222,6 +222,18 @@ fn log(
     Ok(())
 }
 
+/// Writes the `change` row of a row that a restore kept over a newer copy from another device (ticket 12).
+/// `before` holds that newer copy, so undo of the restore batch puts it back.
+pub(crate) fn log_restored(
+    tx: &Connection,
+    batch: (&str, &str, i64),
+    table: &str,
+    id: &str,
+    before: Row,
+) -> Result<()> {
+    log(tx, batch, table, id, "update", Some(before))
+}
+
 /// Puts a live row into the Trash batch of another record, with `deleted_at` as that record has it.
 /// Sync does this with a child that a merge left live under a trashed owner (spec, "Trash and purge"):
 /// the child joins the owner's batch, so restoring the batch brings both back, and undo of the batch on
@@ -349,11 +361,13 @@ fn unchanged(table: &str, current: &Row, after: &Row, before: Option<&Row>) -> b
 
 /// Undo lasts until the app locks, so old images go away when it opens.
 pub fn forget_images(db: &Connection) -> Result<()> {
-    // A deletion can also clear links on records that stay. Restoring it needs those images.
+    // A deletion can also clear links on records that stay. Restoring it needs those images. A restore that
+    // is still taking in iCloud's copy keeps its images too, so it undoes as one batch once it is done.
     db.execute(
         &format!(
             "UPDATE change SET before = NULL, after = NULL WHERE after IS NOT NULL
-             AND NOT (action = 'update' AND batch IN ({}))",
+             AND NOT (action = 'update' AND batch IN ({}))
+             AND batch NOT IN (SELECT batch FROM sync_restore WHERE done = 0)",
             trash::BATCHES.as_str()
         ),
         [],
