@@ -77,3 +77,24 @@ Left open:
 - The live runs left test zones from these vaults in the development iCloud environment and a few nonce items in this Mac's data protection Keychain (service `com.chasebank87.nura.device`).
 
 OCR delegate review (workspace): 28 reviewable files, all reviewed. `Cargo.lock`, `transport_tests.rs` and `pairing_tests.rs` were excluded by default. Fixed during the work (High): the Keychain nonce was named by vault id only, so two folders of one vault on one device took a new device id at every unlock. No other Critical or High findings. The two Medium items above are still open.
+
+### 2026-12-05, independent review (agent, commit 523ca30)
+
+Reviewed with tickets 11 and 12. The one High finding and the test results are in ticket 12's Comments. Nothing in ticket 10's code needed a fix at High or above.
+
+Open, Medium:
+
+- A keyring wrap that `adopt_wrap` refuses is never tried again. `keyring::receive` saves the merged keyring before the worker calls `adopt_wrap`, and the worker ignores its error. If the write of `keys.json` fails, the app quits in between, or the other device used Argon2 settings outside this build's bounds (ticket 13 plans other settings on iOS), the keyring already holds the new wrap. The next copy compares equal, so this device keeps the old passphrase until the next change. The worker could compare the keyring's wrap with `keys.json` at each unlock and adopt it then.
+- A keyring change can be lost in a crash. `keyring::flush` writes the outbox file without a disk flush and clears `dirty` at once. `outbox::check` only looks at rows, so a lost keyring file (a passphrase wrap or a new member) waits until the next keyring change.
+- A keyring entry or wrap with a clock more than a day ahead is merged anyway. `receive` doesn't observe such clocks but `merge` still takes them. A device with a clock two days fast that changes the passphrase wins over later changes from devices with correct clocks. Those devices then go back to the earlier passphrase. The spec parks records more than 24 hours ahead.
+- Pairing calls hold the vault while CloudKit answers. `sync_pair_offer` passes `&s.vault()` to `offer_start`, which deletes the previous offer's seal (up to 30 seconds), and `sync_pair_join` holds the vault through the hello save. Every other command waits that long. `confirm_offer` already reads the identity first and lets go.
+- On iOS, `ns_device_name` uses `DispatchQueue.main.sync` from the worker or a command thread, and the callers hold the vault (`device::check` and `keyring::enter` during unlock). If the main thread waits for the vault, for example to lock on going to the background in ticket 13, the app deadlocks. It can't happen yet, because `ns_sync_available` is false on iOS. Ticket 13 should read the name on the main thread once and cache it.
+
+Open, Low:
+
+- `Ticket::encode` builds the pairing text through a plain `String` from `hex::encode_upper`, which isn't wiped. The text goes to the page anyway.
+- A device that someone removed from the list can't be added back. `enter` keeps the `removed` flag, and the device keeps syncing.
+- Pairing, the keyring and the device check use `FIRST_GENERATION` everywhere. Ticket 19 has to carry the generation in the sealed identity and in the keyring.
+- `Host.current().localizedName` on the Mac can do a slow name lookup. It runs under the vault lock the first time a device enters the keyring.
+
+Checked and fine: the confirmation code comes from X25519 plus the QR secret over a transcript of the id, both keys, the time and the hello, and it is compared in constant time. A wrong code ends the pairing on both sides, so a guess gets one try. Only a device that read the code can write a hello, because the hello is sealed under a key from the secret. The sealed identity is `keys.json` without Touch ID, so it holds only passphrase-wrapped keys, and the new device still needs the passphrase. Ephemeral keys, the shared secret and the session key are wiped on drop (`x25519-dalek` with `zeroize`, `Zeroizing` elsewhere). CloudKit sees the joining device's public key, record names that are HMACs under the secret, and sealed bytes. The device name and the keyring are sealed. Nothing logs keys, names or contents. With sync off, `device::check` returns before it touches the Keychain, `note_wrap` writes nothing, and Setup keeps "Restore a backup" in a build without iCloud.

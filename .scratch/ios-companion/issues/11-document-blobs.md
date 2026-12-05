@@ -80,3 +80,19 @@ Left open:
 - Low: if the blob task is in the middle of a pull when the account changes, it can write back the token that the reset just removed. The next pull then starts from that token and doesn't list the zone from the start.
 
 OCR delegate review (workspace): 27 reviewable files, all reviewed. `format_tests.rs` and `blob_tests.rs` were excluded by default. Fixed during the review (Medium): the blob pass read `seen` before `out`, so a piece whose upload finished between the two reads was queued and checked once more. It now reads each state before the one Swift marks next. No Critical or High findings.
+
+### 2026-12-05, independent review (agent, commit 523ca30)
+
+Reviewed with tickets 10 and 12. The one High finding and the test results are in ticket 12's Comments. Nothing in ticket 11's code needed a fix at High or above.
+
+Open, Medium:
+
+- An expiry purge can delete a file for good. A device whose 30-day purge reaches iCloud deletes the pieces and its own copy once the tombstone is acknowledged. If another device restored the document from Trash while offline, its restore wins when it reconnects (the spec's rule for expiry purges), and the row comes back. The pieces come back only if some device still holds the file. An iPhone with on-demand download usually doesn't, so the document returns without its file. Keeping pieces for some days after an expiry purge, and deleting them at once only for a passphrase purge, would close this.
+- After a restore, every document file is uploaded again (details in ticket 12's Comments). This adds to the open Medium about a whole-zone resend.
+- `before_lock` runs `blobs::step` in `Mode::Lock`, and `prepare` can read up to 512 MB of new files to check their hashes while the lock waits.
+
+Open, Low:
+
+- CloudKit sees each document file's size to the byte, because pieces are stored byte for byte and the last piece isn't padded. The spec accepts this for files, but it is more than record sizes reveal.
+
+Checked and fine: a downloaded file is kept only when its length and sha256 match the sealed record, and it is assembled by streaming through a 1 MiB buffer. Upload, download and in-flight budgets bound memory and disk. Swift's notes write the next state before they clear the last one, and the worker reads them in the opposite order, so a piece is never seen in neither state. A piece already in the zone counts as sent, so a restarted upload makes no second copy. With sync off, `sync_blob` stays empty, the documents list shows every file as here, and `not_downloaded` only changes the `damaged` error when the table lists the file.

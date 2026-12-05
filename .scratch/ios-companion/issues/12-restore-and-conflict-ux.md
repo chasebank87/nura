@@ -76,3 +76,29 @@ Left open:
 - Low: Undo of the restore is offered only in the message after it finishes, and in the undo list until the lock. No other screen offers it.
 
 OCR delegate review (workspace): 27 reviewable files, all reviewed. `transport_tests.rs`, `restore_tests.rs` and the two script tests were excluded by default. Fixed during the review (Medium): fetched copies that waited in the inbox before the swap could apply before the full fetch and become the before image of a kept row, so undo would put an older value back. `swapped` now clears the inbox first, before it asks for the fetch. No Critical or High findings.
+
+### 2026-12-05, independent review (agent, commit 523ca30)
+
+I read commits afee582, 3d25c7b and 9724a3d for tickets 10, 11 and 12 together. I looked for data loss in the transport, key handling, metadata leaks, Mac changes with sync off, Swift and Rust races, and memory on a large first sync.
+
+Fixed in 523ca30, with a test in `sync::restore_tests`:
+
+- High. A restore couldn't give back an SSN or Medicare ID changed on another device. History images never hold protected values, and `restore::keep` wrote no `protected_undo` row and no `change` row for the `protected` table. Every device took the backup's sealed value. When only a protected value differed, the restore wasn't offered as undoable. When other fields differed too, undo brought those back and left the older SSN. The restore now keeps both sealed values in `protected_undo`, as a protected save does. `finish` gives each such customer one `change` row once all records are in, so undo works whatever order the records applied in. A value that iCloud removed and the restore kept gets a `protected_undo` row with no before value, so undo removes it again. Test: `undoing_a_restore_brings_back_an_ssn_changed_on_the_other_mac` (two customers, one with only the SSN changed and one with the SSN and the phone). It failed before the fix.
+
+Open, Medium:
+
+- A restore can switch the passphrase without telling the user. The restored `keys.json` and `sync_keyring` hold the backup's wrap. The refetched keyring holds the newer wrap from any later passphrase change. It wins by clock, and the worker adopts it. The user unlocked the restored vault with the backup's passphrase, and the next unlock needs the newer one. A user who restored a backup because they forgot the newer passphrase is locked out of the restored copy too (the restored vault has no Touch ID). Two fixes are possible: keep the restored wrap and give it a new clock, as the restore does for fields, which moves every device back to the backup's passphrase; or ask before taking a newer wrap after a restore. The owner should pick one.
+- A crash between `finish`'s commit and the removal of `restore.json` leaves the mark in place with `done = 1`. `begin` then returns `Running` forever, so `restore::pending` stays true. Document files never sync again on that device, the lock flush is skipped, and Settings shows "Restoring". `begin` could remove the mark when the swap it names is already done.
+- A crash between the vault swap and `swapped` (in `finish_restore`, `return_replaced` and `restore_snapshot`) loses the restore mark. The restored vault then syncs as a normal vault from the old change token. It never receives rows that other devices added since the backup, and the old outbox copies of the replaced vault go out. The window is the time to write two small files.
+- After a restore finishes, `blob_reset` clears `seen/` but keeps the blob zone's change token. Swift's next listing reports only new pieces, so Rust queues every piece of every file again, and Swift uploads each one before CloudKit answers that it exists. A restore of a large vault uploads every document file again. Removing `blobs/token` on a reset would make Swift list the whole zone, and `upload` could skip names already in `seen/`.
+
+Open, Low:
+
+- A pull that was already running when the swap cleared the inbox can deliver an older copy of a record after the clear. Applied before the refetch's newer copy, it becomes the before image, and undo of the restore puts that older value back.
+- A crash in the middle of an apply pass can count a kept row twice in `kept`.
+
+Checked and fine: with sync off, `swapped` returns before writing anything, and the new `forget_images` condition reads an empty table. `finish` waits until the refetch file is gone and the inbox is empty, and Swift delivers every page before it removes the file, so no fetched record is left out of `sync_restore_seen`. The form rebase sends only the user's fields and keeps their typing on a clash.
+
+Test results after the fix: `cargo test` 661 passed, 0 failed, 8 ignored. `cargo clippy --all-targets -D warnings` with and without `--features live` and `cargo fmt --check` are clean. `bun run check` reports 0 errors and 0 warnings, and `bun test scripts` passes 96 tests. `scripts/mac-sync-dev.sh` built and signed the Mac app, and `tauri ios build --target aarch64-sim --debug` succeeded.
+
+OCR delegate review of the fix (workspace): 1 reviewable file (`restore.rs`), reviewed. `restore_tests.rs` was excluded by default. No findings.
