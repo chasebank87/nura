@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Lock } from "@lucide/svelte";
   import Chip from "$lib/app/Chip.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { plural } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
@@ -31,6 +32,7 @@
   // Each page with columns has its own place for them.
   const fitted = $derived(status.pages.filter((p) => p.columns));
   const unsure = $derived(fitted.filter((p) => !p.columns!.sure));
+  const fieldGroups = [{ label: "Customer", options: choices }, { label: "Policy", options: policyChoices }];
   const types = ["Medicare Advantage", "Prescription Drug Plan", "Medicare Supplement", "Dental", "Vision", "Long-Term Care"];
   $effect(() => {
     for (const p of fitted.slice(0, 6)) void pictures.want(p);
@@ -131,11 +133,7 @@
           {#if g.secret[i]}
             <p id="{uid}-{at}-{i}" class="secret"><Lock size={15} aria-hidden="true" /><span>Looks like a Social Security number or Medicare ID, so it is not read. Add it on the customer's page.</span></p>
           {:else}
-            <select id="{uid}-{at}-{i}" class="select" disabled={busy} value={mapping(g)[i] ?? ""} onchange={(e) => set(g, i, e.currentTarget.value)}>
-              <option value="">Leave this out</option>
-              <optgroup label="Customer">{#each choices as [field, label] (field)}<option value={field}>{label}</option>{/each}</optgroup>
-              <optgroup label="Policy">{#each policyChoices as [field, label] (field)}<option value={field}>{label}</option>{/each}</optgroup>
-            </select>
+            <Pick id="{uid}-{at}-{i}" disabled={busy} value={mapping(g)[i] ?? ""} options={[["", "Leave this out"]]} groups={fieldGroups} onchange={(v) => set(g, i, v)} />
           {/if}
         </div>
       {/each}
@@ -151,7 +149,7 @@
                 {@const page = status.pages.find((p) => p.id === w.spot?.page)}
                 <li class="word" class:open={!meaning(g, "status", w)}>
                   {@render printed(w, page)}
-                  <select class="select" aria-label="Meaning of {w.text}" value={meaning(g, "status", w)} onchange={(e) => (typed[key(g, "status", w)] = { ...typed[key(g, "status", w)], meaning: e.currentTarget.value })}><option value="">Choose</option>{#each meanings as [m, label] (m)}<option value={m}>{label}</option>{/each}</select>
+                  <Pick aria-label="Meaning of {w.text}" value={meaning(g, "status", w)} options={[["", "Choose"], ...meanings]} onchange={(v) => (typed[key(g, "status", w)] = { ...typed[key(g, "status", w)], meaning: v })} />
                 </li>
               {/each}
             </ul>
@@ -165,7 +163,7 @@
                 <li class="word pair">
                   {@render printed(w, page)}
                   <span class="flex gap-1.5"><Input class="h-8 min-w-0" aria-label="Name of {w.text}" value={meaning(g, "product", w)} maxlength={200} autocomplete="off" oninput={(e) => (typed[key(g, "product", w)] = { ...typed[key(g, "product", w)], meaning: e.currentTarget.value })} />
-                  <select class="select" aria-label="Plan type of {w.text}" value={planType(g, w)} onchange={(e) => (typed[key(g, "product", w)] = { ...typed[key(g, "product", w)], type: e.currentTarget.value })}><option value="">Type not set</option>{#each [...new Set([...types, planType(g, w)])].filter(Boolean) as t (t)}<option>{t}</option>{/each}</select></span>
+                  <Pick aria-label="Plan type of {w.text}" value={planType(g, w)} options={[["", "Type not set"], ...[...new Set([...types, planType(g, w)])].filter(Boolean).map((t) => [t, t] as const)]} onchange={(v) => (typed[key(g, "product", w)] = { ...typed[key(g, "product", w)], type: v })} /></span>
                 </li>
               {/each}
             </ul>

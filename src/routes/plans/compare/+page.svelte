@@ -9,6 +9,7 @@
   import Empty from "$lib/app/Empty.svelte";
   import { parseMoney, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -194,13 +195,10 @@
 <div class="grid gap-2">
   <section class="card flex flex-wrap items-end gap-3">
     <label class="grid w-28 gap-1.5 font-semibold">Plan year
-      <select class="select" bind:value={year}>{#each years as y (y)}<option value={y}>{y}</option>{/each}</select>
+      <Pick bind:value={() => String(year), (v) => (year = Number(v))} options={years.map((y) => [String(y), String(y)] as const)} />
     </label>
     <label class="grid w-64 max-w-full gap-1.5 font-semibold">Customer
-      <select class="select" bind:value={customer} onchange={() => (county = state_ = "")} disabled={!people.data}>
-        <option value="">None, pick a county</option>
-        {#each people.data ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-      </select>
+      <Pick bind:value={customer} onchange={() => (county = state_ = "")} disabled={!people.data} options={[["", "None, pick a county"], ...(people.data ?? []).map((p) => [p.id, p.name] as const)]} />
     </label>
     {#if person?.county_fips}
       <div class="grid gap-1.5">
@@ -209,16 +207,10 @@
       </div>
     {:else}
       <label class="grid w-44 gap-1.5 font-semibold">State
-        <select class="select" bind:value={state_} onchange={() => (county = "")} disabled={!places.data}>
-          <option value="">Choose a state</option>
-          {#each places.data ?? [] as s (s.fips)}<option value={s.fips}>{s.name}</option>{/each}
-        </select>
+        <Pick bind:value={state_} onchange={() => (county = "")} disabled={!places.data} options={[["", "Choose a state"], ...(places.data ?? []).map((s) => [s.fips, s.name] as const)]} />
       </label>
       <label class="grid w-56 max-w-full gap-1.5 font-semibold">County
-        <select class="select" bind:value={county} disabled={!state_}>
-          <option value="">Choose a county</option>
-          {#each places.data?.find((s) => s.fips === state_)?.counties ?? [] as [code, name] (code)}<option value={code}>{name}</option>{/each}
-        </select>
+        <Pick bind:value={county} disabled={!state_} options={[["", "Choose a county"], ...(places.data?.find((s) => s.fips === state_)?.counties ?? [])]} />
       </label>
     {/if}
   </section>
@@ -273,20 +265,20 @@
             <h2 id="picker-title">Plans in {l.county_name}</h2>
             <div class="fields mt-3">
               <label class="grid content-start gap-1.5 text-sm font-semibold">Plan type
-                <select class="select" bind:value={planType}><option value="">Any</option>{#each l.types as t (t)}<option value={t}>{t}</option>{/each}</select>
+                <Pick bind:value={planType} options={[["", "Any"], ...l.types.map((t) => [t, t] as const)]} />
               </label>
               <label class="grid content-start gap-1.5 text-sm font-semibold">Drug coverage
-                <select class="select" bind:value={drugs}><option value="">Any</option><option value="yes">Covers drugs</option><option value="no">No drug coverage</option></select>
+                <Pick bind:value={drugs} options={[["", "Any"], ["yes", "Covers drugs"], ["no", "No drug coverage"]]} />
               </label>
               <label class="wide grid content-start gap-1.5 text-sm font-semibold">Sort by
-                <select class="select" bind:value={sort}>{#each sorts as [value, name] (value)}<option {value}>{name}</option>{/each}</select>
+                <Pick bind:value={() => sort, (v) => (sort = v as Sort)} options={sorts} />
               </label>
             </div>
             <details class="more mt-3" bind:open={moreOpen}>
               <summary class="text-sm font-semibold">More filters{#if moreActive > 0}<span class="count">{moreActive}<span class="sr-only"> on</span></span>{/if}</summary>
               <div class="fields mt-3">
                 <label class="grid content-start gap-1.5 text-sm font-semibold">Carrier
-                  <select class="select" bind:value={carrier}><option value="">Any</option>{#each l.carriers as c (c)}<option value={c}>{c}</option>{/each}</select>
+                  <Pick bind:value={carrier} options={[["", "Any"], ...l.carriers.map((c) => [c, c] as const)]} />
                 </label>
                 <label class="grid content-start gap-1.5 text-sm font-semibold">Premium, at most
                   <Input inputmode="decimal" placeholder="Any" bind:value={maxPremium} aria-invalid={Number.isNaN(premiumCents)} />
@@ -297,7 +289,7 @@
                   {#if Number.isNaN(moopCents)}<span class="text-destructive text-sm font-normal">Type an amount such as 5000.</span>{/if}
                 </label>
                 <label class="grid content-start gap-1.5 text-sm font-semibold">Min stars
-                  <select class="select" bind:value={minStars}><option value="">Any</option>{#each stars as s (s)}<option value={String(Number(s) * 10)}>{s} stars</option>{/each}</select>
+                  <Pick bind:value={minStars} options={[["", "Any"], ...stars.map((s) => [String(Number(s) * 10), `${s} stars`] as const)]} />
                 </label>
               </div>
               <label class="mt-3 flex items-center gap-2 text-sm font-semibold"><input type="checkbox" class="tick" bind:checked={showSnp} />Show Special Needs Plans</label>
@@ -464,10 +456,7 @@
 
 <Ask bind:open={asking} title="Who is this policy for?" detail="Nura saves the comparison to their timeline, adds the plan to your catalog if needed, and opens a new policy with it." action="Choose" disabled={!who || !settled} onconfirm={() => (target ? finish(target, who) : false)}>
   <label class="grid gap-1.5 font-semibold">Customer
-    <select class="select" bind:value={who}>
-      <option value="">Choose a customer</option>
-      {#each people.data ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-    </select>
+    <Pick bind:value={who} options={[["", "Choose a customer"], ...(people.data ?? []).map((p) => [p.id, p.name] as const)]} />
   </label>
 </Ask>
 

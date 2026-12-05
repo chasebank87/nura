@@ -5,6 +5,7 @@
   import { money, plural, todayText } from "$lib/app/format";
   import { keep, recall } from "$lib/app/kept";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -47,10 +48,7 @@
   {#snippet children({ all, types })}
     <div class="flex flex-wrap items-center gap-3">
       <label class="flex items-center gap-2 text-sm font-semibold">Plan year
-        <select class="select w-auto" bind:value={year}>
-          <option value="all">All years</option>
-          {#each years(all) as y (y)}<option value={yearName(y)}>{yearName(y)}</option>{/each}
-        </select>
+        <Pick class="w-auto" bind:value={year} options={[["all", "All years"], ...years(all).map((y) => [yearName(y), yearName(y)] as const)]} />
       </label>
       <a class="text-sm underline" href="/settings/plan-types">Plan types</a>
       <a class="text-sm underline" href="/settings/plan-data">CMS plan data</a>

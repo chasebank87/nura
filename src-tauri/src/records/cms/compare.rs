@@ -307,7 +307,8 @@ struct Plan {
     detail: Option<(String, Option<String>, Option<bool>, bool)>,
 }
 
-fn county_text(fips: &str) -> String {
+/// A county in words, such as "Hamilton County, OH", or its code when the list doesn't have it.
+pub fn county_text(fips: &str) -> String {
     counties::find(fips).map_or_else(|| format!("county {fips}"), |(name, state)| format!("{name}, {state}"))
 }
 

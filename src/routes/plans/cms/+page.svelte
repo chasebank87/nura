@@ -6,6 +6,7 @@
   import Empty from "$lib/app/Empty.svelte";
   import { money, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import Pick from "$lib/app/Pick.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -69,13 +70,11 @@
     {:else}
       <section class="card grid gap-4 sm:grid-cols-3">
         <label class="grid gap-1.5 font-semibold">Plan year
-          <select class="select" bind:value={year}>
-            {#if !current}<option value={year}>{year}, no data</option>{/if}
-            {#each sets as s (s.plan_year)}<option value={s.plan_year}>{s.plan_year}</option>{/each}
-          </select>
+          <Pick bind:value={() => String(year), (v) => (year = Number(v))}
+            options={[...(current ? [] : [[String(year), `${year}, no data`] as const]), ...sets.map((s) => [String(s.plan_year), String(s.plan_year)] as const)]} />
         </label>
         <label class="grid gap-1.5 font-semibold">Sold in the county of
-          <select class="select" bind:value={customer}><option value="">Any county</option>{#each people as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select>
+          <Pick bind:value={customer} options={[["", "Any county"], ...people.map((p) => [p.id, p.name] as const)]} />
         </label>
         <label class="grid gap-1.5 font-semibold">Find<Input type="search" placeholder="Name, carrier or ID" bind:value={text} /></label>
       </section>
