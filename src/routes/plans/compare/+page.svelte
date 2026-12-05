@@ -192,7 +192,7 @@
 </Hero>
 
 <div class="grid gap-2">
-  <section class="card flex flex-wrap items-end gap-3">
+  <section class="card context flex flex-wrap items-end gap-3">
     <label class="grid w-28 gap-1.5 font-semibold">Plan year
       <select class="select" bind:value={year}>{#each years as y (y)}<option value={y}>{y}</option>{/each}</select>
     </label>
@@ -472,6 +472,8 @@
 </Ask>
 
 <style>
+  /* Phones: every picker takes the full row, so they line up. */
+  @container page (width < 500px) { .context > :global(label), .context > :global(div) { width: 100%; } }
   .old { color: var(--warn); }
 
   /* The picker and the comparison: side by side when there is room, one at a time when there isn't. */

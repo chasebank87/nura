@@ -63,7 +63,7 @@
       {#each list as step, i (step.key)}
         <li class="step" class:done={step.done}>
           <span class="mark" style:border-radius="var(--pebble-{(i % 4) + 1})" aria-hidden="true">{#if step.done}✓{/if}</span>
-          <div class="min-w-0 flex-1">
+          <div class="text">
             <p class="font-semibold">{step.title}<span class="sr-only">{step.done ? ", done" : ", not done yet"}</span></p>
             <p class="text-muted-foreground text-sm">{step.detail}</p>
           </div>
@@ -82,6 +82,8 @@
 
 <style>
   .step { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 22px; background: var(--background); }
+  /* The words keep a readable width. The buttons wrap underneath them on a narrow screen. */
+  .step .text { flex: 1 1 14rem; min-width: 0; }
   .step.done .font-semibold { color: var(--muted-foreground); }
   .mark {
     display: grid; flex: none; place-items: center; width: 1.5rem; height: 1.5rem;

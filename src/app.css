@@ -417,3 +417,29 @@
 		transition: none;
 	}
 }
+
+/* Touch screens: no grey flash on tap, and cards give back a little room on a phone. */
+@media (pointer: coarse) {
+	html {
+		-webkit-tap-highlight-color: transparent;
+	}
+}
+@container page (width < 500px) {
+	.card {
+		padding: 1rem;
+		border-radius: 1.6rem;
+	}
+}
+
+/* iOS gives date and time inputs a wide minimum size of their own. Keep them inside their card. Touch screens only, so the Mac keeps its native date fields. */
+@media (pointer: coarse) {
+	input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"]) {
+		min-width: 0;
+		max-width: 100%;
+		-webkit-appearance: none;
+		appearance: none;
+	}
+	input::-webkit-date-and-time-value {
+		text-align: left;
+	}
+}

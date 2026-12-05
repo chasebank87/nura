@@ -62,5 +62,11 @@
   .lite { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--good); }
   .off { background: var(--warn); }
   @keyframes pop { from { opacity: 0; transform: scale(0.92); } }
+  /* Phones: just Nura in the pill, so the search box keeps its room. The words stay for screen readers. */
+  @container page (width < 500px) {
+    .status { padding: 4px 8px; }
+    .status span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .panel-in { width: min(320px, calc(100vw - 24px)); }
+  }
   @media (prefers-reduced-motion: reduce) { .status { transition: none; } .panel-in { animation: none; } }
 </style>

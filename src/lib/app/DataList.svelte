@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts" generics="T extends { id: string }">
+  import { MediaQuery } from "svelte/reactivity";
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { Input } from "$lib/components/ui/input";
   import { exportable } from "$lib/reports/api";
@@ -33,6 +34,9 @@
   let filter = $state(before?.filter ?? "");
   // svelte-ignore state_referenced_locally
   let view = $state<"cards" | "table">(card ? (before?.view ?? "cards") : "table");
+  // A phone has no room for a wide table, so lists with cards always show cards there.
+  const phone = new MediaQuery("max-width: 700px");
+  const shown_view = $derived(card && phone.current ? "cards" : view);
   // svelte-ignore state_referenced_locally
   let order = $state(before?.order ?? { key: sort, down: false });
   let shown = $state(before?.shown ?? 60);
@@ -135,7 +139,7 @@
       <SavedViews {name} {now} {apply} />
       <div class="ml-auto flex flex-wrap items-center gap-2">
         {#if exportable(exports)}<ExportList list={exports} count={found.length} ids={() => found.map((r) => r.id)} />{/if}
-        {#if card}
+        {#if card && !phone.current}
           <div class="segment" role="group" aria-label="View">
             <button type="button" class="pill" aria-pressed={view === "cards"} onclick={() => choose("cards")}>Cards</button>
             <button type="button" class="pill" aria-pressed={view === "table"} onclick={() => choose("table")}>Table</button>
@@ -151,7 +155,7 @@
       {/each}
     </div>
   </div>
-  {#if view === "cards" && card && found.length}
+  {#if shown_view === "cards" && card && found.length}
     <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
       {#if selection}
         <label class="flex items-center gap-2 font-semibold"><input type="checkbox" class="tick" checked={chosen.length === found.length} indeterminate={chosen.length > 0 && chosen.length < found.length}
@@ -172,7 +176,7 @@
         <button type="button" class="pill" onclick={() => { text = ""; filter = ""; }}>Clear search and filters</button>
       </Empty>
     </section>
-  {:else if view === "cards" && card && groups}
+  {:else if shown_view === "cards" && card && groups}
     {#each groups as group (group.label)}
       {@const members = found.filter(group.match)}
       {#if members.length}
@@ -183,7 +187,7 @@
         </section>
       {/if}
     {/each}
-  {:else if view === "cards" && card}
+  {:else if shown_view === "cards" && card}
     <div class="cards">{#each found.slice(0, shown) as row (row.id)}{@render entry(row, false)}{/each}</div>
     {#if shown < found.length}<div use:loadMore class="h-8" aria-hidden="true"></div>{/if}
   {:else}

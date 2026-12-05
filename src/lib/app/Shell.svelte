@@ -2,7 +2,7 @@
   import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { onMount, tick, type Snippet } from "svelte";
-  import { BarChart3, CalendarDays, Check, FileText, House, Lock, MessageCircle, Package, Search, Settings, ShieldCheck, Users } from "@lucide/svelte";
+  import { BarChart3, CalendarDays, Check, Ellipsis, FileText, House, Lock, MessageCircle, Package, Search, Settings, ShieldCheck, Users } from "@lucide/svelte";
   import { toast } from "svelte-sonner";
   import { Toaster } from "$lib/components/ui/sonner";
   import { cmsDownload } from "$lib/plans/api";
@@ -144,6 +144,11 @@
     ["Vault", ["Settings"]],
   ];
   const hrefs = Object.fromEntries(places) as Record<Place, string>;
+  // On a phone the menu is a tab bar: four sections, and More for the rest.
+  const tabs: Place[] = ["Today", "Customers", "Tasks", "Activities"];
+  const rest = places.map(([name]) => name).filter((name) => !tabs.includes(name));
+  let more = $state(false);
+  afterNavigate(() => (more = false));
   let list = $state<HTMLElement>();
   let pill = $state<HTMLElement>();
   let moving = $state(false);
@@ -189,6 +194,23 @@
       <button type="button" title="Lock" onclick={() => vault.lock()}><Lock size={19} aria-hidden="true" /><span>Lock</span></button>
     </div>
   </nav>
+  <div class="tabs" role="navigation" aria-label="Sections">
+    {#each tabs as name (name)}
+      {@const Icon = icons[name]}
+      <a href={hrefs[name]} aria-current={current === name ? "page" : undefined}><Icon size={21} aria-hidden="true" /><span>{name === "Activities" ? "Activity" : name}</span></a>
+    {/each}
+    <button type="button" aria-expanded={more} aria-controls="more-sheet" class:on={rest.some((name) => name === current)} onclick={() => (more = !more)}><Ellipsis size={21} aria-hidden="true" /><span>More</span></button>
+  </div>
+  {#if more}
+    <button type="button" class="scrim" aria-label="Close More" onclick={() => (more = false)}></button>
+    <div id="more-sheet" class="sheet" role="dialog" aria-label="More sections">
+      {#each rest as name (name)}
+        {@const Icon = icons[name]}
+        <a href={hrefs[name]} aria-current={current === name ? "page" : undefined}><Icon size={22} aria-hidden="true" /><span>{name}</span></a>
+      {/each}
+      <button type="button" onclick={() => vault.lock()}><Lock size={22} aria-hidden="true" /><span>Lock</span></button>
+    </div>
+  {/if}
   <div class="page" {@attach scroller.attach}>
     <div class="top">
       <button type="button" class="find" onclick={() => (palette = true)}><Search size={17} aria-hidden="true" /><span>Search people, plans and files</span><kbd>⌘K</kbd></button>
@@ -244,5 +266,26 @@
     nav a:hover, nav a[aria-current] { border-radius: var(--pebble-2); }
     nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
-  @media (prefers-reduced-motion: reduce) { nav a, nav button, .pill.moving { transition: none; } }
+  /* Phones: the side menu gives way to a tab bar along the bottom, clear of the home indicator. */
+  .tabs, .sheet, .scrim { display: none; }
+  @media (max-width: 700px) {
+    .shell { grid-template-columns: minmax(0, 1fr); height: 100dvh; }
+    nav { display: none; }
+    .page { padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 96px); }
+    .top { gap: 8px; }
+    .find kbd { display: none; }
+    main { gap: 12px; padding-top: 12px; }
+    /* A frosted strip under the status bar, so scrolled content doesn't run behind the clock. */
+    .shell::before { content: ""; position: fixed; z-index: 21; inset: 0 0 auto; height: env(safe-area-inset-top); background: color-mix(in srgb, var(--background) 72%, transparent); backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3); pointer-events: none; }
+    .tabs { position: fixed; z-index: 20; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 6px); display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; padding: 6px; border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent); border-radius: 30px; background: color-mix(in srgb, var(--card) 82%, transparent); backdrop-filter: blur(28px) saturate(1.3); -webkit-backdrop-filter: blur(28px) saturate(1.3); box-shadow: var(--shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.07); }
+    .tabs a, .tabs button { display: grid; justify-items: center; gap: 2px; padding: 7px 0 6px; border-radius: 22px; color: var(--muted-foreground); font-size: 11px; font-weight: 700; transition: background-color 0.2s, color 0.2s, scale 0.5s var(--ease-blubber); }
+    .tabs [aria-current], .tabs .on { background: var(--section); color: var(--primary-foreground); box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--section) 80%, transparent); }
+    .scrim { position: fixed; inset: 0; z-index: 18; display: block; background: color-mix(in srgb, #1a1430 28%, transparent); }
+    .sheet { position: fixed; z-index: 19; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 86px); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; border-radius: 28px; background: var(--popover); box-shadow: var(--shadow-float); animation: rise 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
+    .sheet a, .sheet button { display: grid; justify-items: center; gap: 6px; padding: 14px 4px; border-radius: 22px; background: var(--background); color: var(--foreground); font-size: 13px; font-weight: 700; }
+    .sheet a:nth-child(3n + 1), .sheet button { border-radius: 24px 20px 26px 22px; }
+    .sheet [aria-current] { background: var(--section-soft); }
+  }
+  @keyframes rise { from { opacity: 0; translate: 0 12px; } }
+  @media (prefers-reduced-motion: reduce) { nav a, nav button, .pill.moving { transition: none; } .sheet { animation: none; } }
 </style>
