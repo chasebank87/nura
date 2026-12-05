@@ -37,7 +37,7 @@
     },
     "iOS": {
       "minimumSystemVersion": "17.0",
-      "bundleVersion": "4",
+      "bundleVersion": "5",
       "developmentTeam": "MZSC4FTLNA"
     }
   }
