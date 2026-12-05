@@ -19,6 +19,9 @@ test("letters and spaces are ignored", () => {
   expect(received("", "a")).toBe("");
   expect(enter("12", 2, "", 6)).toEqual({ code: "12", focus: 2 });
   expect(received("", "123 456")).toBe("123456");
+  expect(received("3", "3a")).toBe("");
+  expect(received("3", "a3")).toBe("");
+  expect(received("3", "3")).toBe("3");
 });
 
 test("a pasted or autofilled code fills every box, whichever box it lands in", () => {

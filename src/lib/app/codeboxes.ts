@@ -13,6 +13,8 @@ export const reach = (code: string, at: number, length: number) => Math.max(0, M
  */
 export function received(old: string, raw: string): string {
   const typed = digits(raw);
+  // A letter typed next to the old digit adds nothing, so focus stays put.
+  if (old && typed === old && raw !== old) return "";
   if (old && typed.length === 2) return typed.startsWith(old) ? typed.slice(1) : typed.slice(0, 1);
   return typed;
 }

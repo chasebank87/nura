@@ -58,7 +58,7 @@
     try {
       clip = (await navigator.clipboard.readText()).trim();
     } catch {
-      problem = "Nura couldn't read the clipboard. Copy the pairing code on the other device, then tap Paste again.";
+      problem = "Nura couldn't read the clipboard. Tap Paste the pairing code again, then tap Paste when iOS asks.";
       return;
     }
     if (!clip) {
