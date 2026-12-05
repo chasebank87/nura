@@ -319,8 +319,19 @@
 		@apply text-left font-semibold break-words tabular-nums;
 	}
 	.panel {
-		@apply grid w-full max-w-md gap-3 rounded-[2rem] bg-card p-6 text-left text-card-foreground;
+		@apply grid w-full max-w-md min-w-0 gap-3 rounded-[2rem] bg-card p-6 text-left text-card-foreground;
+		grid-template-columns: minmax(0, 1fr);
 		box-shadow: var(--shadow-rest);
+	}
+	.panel :where(form) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.panel :where(input, textarea, select) {
+		max-width: 100%;
+		min-width: 0;
+	}
+	@media (max-width: 420px) {
+		.panel { @apply p-5; }
 	}
 	.problem {
 		@apply text-sm font-semibold empty:hidden;

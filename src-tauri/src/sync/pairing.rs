@@ -323,11 +323,9 @@ impl Offer {
                     self.step = Step::Confirm { hello, session };
                 }
             }
-            Step::Sent { hello } => {
-                // The new device deletes the seal once it has it.
-                if rendezvous.get(&self.ticket.seal_name())?.is_none() {
-                    self.step = Step::Done { hello: hello.clone() };
-                }
+            // The new device deletes the seal once it has it.
+            Step::Sent { hello } if rendezvous.get(&self.ticket.seal_name())?.is_none() => {
+                self.step = Step::Done { hello: hello.clone() };
             }
             _ => {}
         }
