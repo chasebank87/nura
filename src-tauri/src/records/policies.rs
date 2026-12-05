@@ -473,7 +473,16 @@ fn end_one(batch: &Batch, id: &str, today: NaiveDate) -> Result<bool> {
         return Ok(false);
     }
     batch.update("policy", id, &row! { "status" => "ended" }, None)?;
-    history(batch, id, Some("active"), "ended", Some(end), Some("The last coverage date passed."))?;
+    // Every device ends the policy on its own, so the history row's id comes from the policy and its end.
+    super::create_automatic(
+        batch,
+        "policy_history",
+        row! {
+            "id" => super::automatic_id(&["policy", id, "ended", end]), "policy_id" => id,
+            "old_status" => "active", "new_status" => "ended", "effective_on" => end,
+            "reason" => "The last coverage date passed.", "recorded_at" => now(),
+        },
+    )?;
     Ok(true)
 }
 
@@ -482,7 +491,7 @@ pub fn end_passed(db: &mut Connection) -> Result<()> {
     end_passed_on(db, today())
 }
 
-fn end_passed_on(db: &mut Connection, today: NaiveDate) -> Result<()> {
+pub fn end_passed_on(db: &mut Connection, today: NaiveDate) -> Result<()> {
     let batch = Batch::begin(db, "Automatic policy ending")?;
     end_passed_in(&batch, today)?;
     batch.commit(None)?;
@@ -498,7 +507,12 @@ pub fn end_passed_in(batch: &Batch, today: NaiveDate) -> Result<()> {
     )? {
         let id = row["id"].as_str().unwrap_or_default();
         end_one(batch, id, today)?;
-        customers::evaluate_status(batch, row["customer_id"].as_str().unwrap_or_default(), Some(id))?;
+        customers::evaluate_status_on(
+            batch,
+            row["customer_id"].as_str().unwrap_or_default(),
+            Some(id),
+            today,
+        )?;
     }
     Ok(())
 }

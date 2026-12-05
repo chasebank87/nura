@@ -291,6 +291,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
     assert_eq!(unstamped, 0, "turning sync on leaves rows without stamps");
     *run.last.borrow_mut() = Some(seeded);
 
+    run.ok("sync_status", super::commands::sync_status(st()));
     run.ok("vault_ping", async {
         vault::commands::vault_ping(st());
         Ok(())

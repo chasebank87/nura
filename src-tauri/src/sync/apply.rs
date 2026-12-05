@@ -1,0 +1,573 @@
+//! Applies records fetched from other devices to this vault.
+//!
+//! Each register (a column, or the two trash columns together) keeps the value whose clock is higher,
+//! compared as `(HLC, device id)`. So the result is the same in any order and any number of times, and a
+//! dropped or repeated record fixes itself (spec, "One record per row, merged per field").
+//!
+//! Records apply one batch at a time, in a `Batch` that keeps the sender's batch id, so Trash on this
+//! device restores by the same `deleted_batch`. Each changed record row gets a receipt in `change`,
+//! labelled "From <device>", without images, so it can't be undone here. Then the status rule runs for the
+//! customers the batch touched, as a local batch of its own, and the reminders follow.
+//!
+//! A record whose newest clock is more than 24 hours ahead of this device's clock is parked, not applied.
+//! One that is 1 to 24 hours ahead applies, and the skew is kept for the warning in Settings. A batch the
+//! vault refuses, such as a child whose parent hasn't arrived, is parked to try again at the next apply.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+use rusqlite::{Connection, OptionalExtension, types::Value as Sql};
+
+use super::{
+    Remote, apply_remote,
+    classes::{self, Class, Key, PURGED, Table, register},
+    hlc::{self, Hlc},
+    record::Record,
+};
+use crate::{
+    error::{AppError, Result},
+    records::{self, Batch, customers},
+    vault::attempts::now,
+};
+
+/// Device names by device id, from the keyring (ticket 10). A device not listed shows as "another device".
+pub type Devices = BTreeMap<u64, String>;
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+/// A clock this far ahead applies with a warning.
+pub const WARN_AHEAD_MS: u64 = HOUR_MS;
+/// A clock further ahead than this is parked.
+pub const PARK_AHEAD_MS: u64 = 24 * HOUR_MS;
+
+/// What one apply did, by record.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// Records that changed a row.
+    pub changed: usize,
+    /// Records that brought nothing newer than this device had.
+    pub unchanged: usize,
+    /// Records parked after this apply, from it or from earlier ones.
+    pub parked: usize,
+    /// Records applied with a clock 1 to 24 hours ahead.
+    pub skewed: usize,
+    /// Tombstones of record tables, which ticket 06 applies.
+    pub deferred: usize,
+    /// Records of a table or row this build doesn't sync.
+    pub ignored: usize,
+}
+
+/// Applies fetched records now, on today's date.
+pub fn apply(db: &mut Connection, records: Vec<Record>, devices: &Devices) -> Result<Applied> {
+    apply_at(db, records, devices, hlc::wall_ms(), records::today())
+}
+
+/// Applies fetched records, with `now_ms` as this device's wall clock and `day` as its local date.
+/// Parked records that are due go with them.
+pub fn apply_at(
+    db: &mut Connection,
+    incoming: Vec<Record>,
+    devices: &Devices,
+    now_ms: u64,
+    day: NaiveDate,
+) -> Result<Applied> {
+    let mut out = Applied::default();
+    let mut queue: Vec<Queued> = parked(db)?.into_iter().map(|(id, r)| (Some(id), r)).collect();
+    queue.extend(incoming.into_iter().map(|r| (None, r)));
+    let mut groups = Groups::new();
+    let mut ahead_now = vec![];
+    let mut skew = 0;
+    for (parked_id, record) in queue {
+        match kind(&record) {
+            Kind::Ignore => {
+                out.ignored += 1;
+                if let Some(id) = parked_id {
+                    unpark(db, id)?;
+                }
+                continue;
+            }
+            Kind::Defer => {
+                out.deferred += 1;
+                continue;
+            }
+            Kind::Apply => {}
+        }
+        let ahead = newest(&record).map_or(0, |n| n.ms.saturating_sub(now_ms));
+        if ahead > PARK_AHEAD_MS {
+            ahead_now.push((parked_id, record, ahead));
+            continue;
+        }
+        if ahead > WARN_AHEAD_MS {
+            out.skewed += 1;
+            skew = skew.max(ahead);
+        }
+        groups.entry(record.batch.clone()).or_default().push((parked_id, record));
+    }
+    if !ahead_now.is_empty() || skew > 0 {
+        let tx = db.transaction()?;
+        for (parked_id, record, ahead) in &ahead_now {
+            match parked_id {
+                Some(id) => {
+                    tx.execute("UPDATE sync_parked SET ahead_ms = ?2 WHERE id = ?1", [*id, clamp(*ahead)])?;
+                }
+                None => park(&tx, record, "ahead", *ahead)?,
+            }
+        }
+        if skew > 0 {
+            tx.execute(
+                "INSERT INTO sync_skew (id, ahead_ms, at) VALUES (1, ?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET ahead_ms = excluded.ahead_ms, at = excluded.at",
+                [clamp(skew), now() as i64],
+            )?;
+        }
+        tx.commit()?;
+    }
+    let mut touched = BTreeSet::new();
+    apply_groups(db, groups, devices, &mut out, &mut touched)?;
+    // A batch that waited for a parent may have got it from a later batch in this apply.
+    for _ in 0..MAX_RETRIES {
+        let before = out.changed;
+        let mut waiting = Groups::new();
+        for (id, record) in parked_waiting(db)? {
+            waiting.entry(record.batch.clone()).or_default().push((Some(id), record));
+        }
+        if waiting.is_empty() {
+            break;
+        }
+        apply_groups(db, waiting, devices, &mut out, &mut touched)?;
+        if out.changed == before {
+            break;
+        }
+    }
+    out.parked = usize::try_from(crate::records::count(db, "SELECT count(*) FROM sync_parked", [])?)
+        .unwrap_or(usize::MAX);
+    recompute(db, &touched, day)?;
+    crate::reminders::sync(db, false);
+    Ok(out)
+}
+
+/// How many more passes an apply makes over records that wait for a parent.
+const MAX_RETRIES: usize = 8;
+
+/// A fetched record, with its id in `sync_parked` when it was parked before.
+type Queued = (Option<i64>, Record);
+type Groups = BTreeMap<Option<String>, Vec<Queued>>;
+
+/// Applies batches in the order their oldest clocks give, which puts a batch that made a parent before
+/// one that made its child. Inside a batch, parent tables come first.
+fn apply_groups(
+    db: &mut Connection,
+    groups: Groups,
+    devices: &Devices,
+    out: &mut Applied,
+    touched: &mut BTreeSet<String>,
+) -> Result<()> {
+    let mut ordered: Vec<(Option<Hlc>, Option<String>, Vec<Queued>)> = groups
+        .into_iter()
+        .map(|(batch, mut records)| {
+            records.sort_by(|a, b| order(&a.1).cmp(&order(&b.1)));
+            (records.iter().filter_map(|(_, r)| oldest(r)).min(), batch, records)
+        })
+        .collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, batch, records) in ordered {
+        apply_group(db, batch.as_deref(), records, devices, out, touched)?;
+    }
+    Ok(())
+}
+
+fn oldest(record: &Record) -> Option<Hlc> {
+    record.clocks.values().copied().min()
+}
+
+fn clamp(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
+enum Kind {
+    Apply,
+    Defer,
+    Ignore,
+}
+
+fn kind(record: &Record) -> Kind {
+    let Some(spec) = classes::table(&record.table) else { return Kind::Ignore };
+    if !spec.syncs_key(&record.id) || key_values(spec, &record.id).is_none() {
+        return Kind::Ignore;
+    }
+    if record.tombstone.is_some() && records::TABLES.contains(&spec.name) {
+        return Kind::Defer;
+    }
+    Kind::Apply
+}
+
+/// The newest clock a record carries.
+pub fn newest(record: &Record) -> Option<Hlc> {
+    record.clocks.values().copied().chain(record.tombstone.as_ref().map(|t| t.purged)).max()
+}
+
+fn order(record: &Record) -> (usize, &str) {
+    (classes::SYNCED.iter().position(|t| t.name == record.table).unwrap_or(usize::MAX), &record.id)
+}
+
+fn key_values<'a>(spec: &Table, id: &'a str) -> Option<Vec<&'a str>> {
+    match spec.key {
+        Key::Column(_) => Some(vec![id]),
+        Key::Pair(..) => id.split_once('/').map(|(a, b)| vec![a, b]),
+    }
+}
+
+/// Applies one batch in one transaction. When the vault refuses it, each record tries alone, so one bad
+/// record doesn't hold back the rest, and what is still refused is parked.
+fn apply_group(
+    db: &mut Connection,
+    batch: Option<&str>,
+    records: Vec<Queued>,
+    devices: &Devices,
+    out: &mut Applied,
+    touched: &mut BTreeSet<String>,
+) -> Result<()> {
+    match write_group(db, batch, &records, devices) {
+        Ok(done) => {
+            out.changed += done.changed;
+            out.unchanged += done.unchanged;
+            touched.extend(done.customers);
+            Ok(())
+        }
+        Err(AppError::Conflict) if records.len() > 1 => {
+            for one in records {
+                apply_group(db, batch, vec![one], devices, out, touched)?;
+            }
+            Ok(())
+        }
+        Err(AppError::Conflict) => {
+            let tx = db.transaction()?;
+            for (parked_id, record) in &records {
+                match parked_id {
+                    Some(id) => {
+                        tx.execute(
+                            "UPDATE sync_parked SET reason = 'waiting', ahead_ms = 0 WHERE id = ?1",
+                            [id],
+                        )?;
+                    }
+                    None => park(&tx, record, "waiting", 0)?,
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    changed: usize,
+    unchanged: usize,
+    customers: BTreeSet<String>,
+}
+
+fn write_group(
+    db: &mut Connection,
+    batch: Option<&str>,
+    records: &[Queued],
+    devices: &Devices,
+) -> Result<Group> {
+    let label = records.iter().find_map(|(_, r)| r.label.as_deref());
+    let applying = Batch::begin_remote(db, batch, label)?;
+    // A child may come before its parent inside one batch. The keys are checked at commit.
+    applying.tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+    let mut done = Group::default();
+    for (parked_id, record) in records {
+        let change = merge(&applying.tx, record, applying.now())?;
+        if let Some(id) = parked_id {
+            applying.tx.execute("DELETE FROM sync_parked WHERE id = ?1", [id])?;
+        }
+        let Some(change) = change else {
+            done.unchanged += 1;
+            continue;
+        };
+        done.changed += 1;
+        done.customers.extend(change.customers.iter().cloned());
+        if records::TABLES.contains(&record.table.as_str()) {
+            receipt(&applying, record, &change, devices)?;
+        }
+    }
+    applying.commit(None)?;
+    Ok(done)
+}
+
+/// What applying one record changed.
+struct Change {
+    action: &'static str,
+    fields: Vec<&'static str>,
+    /// Customers whose status may have to move.
+    customers: Vec<String>,
+}
+
+/// A `change` row for the receipt, labelled with the sending device and without images.
+fn receipt(batch: &Batch, record: &Record, change: &Change, devices: &Devices) -> Result<()> {
+    let device = newest(record).and_then(|n| devices.get(&n.device));
+    let from = device.map_or("another device", String::as_str);
+    let label = match &record.label {
+        Some(label) => format!("From {from}: {label}"),
+        None => format!("From {from}"),
+    };
+    let fields = serde_json::to_string(&change.fields).map_err(|_| AppError::Storage)?;
+    batch.tx.execute(
+        "INSERT INTO change (batch, at, label, tbl, row_id, action, fields) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![batch.id, batch.now(), label, record.table, record.id, change.action, fields],
+    )?;
+    Ok(())
+}
+
+fn is_system(column: &str) -> bool {
+    matches!(column, "version" | "created_at" | "updated_at" | "deleted_at" | "deleted_batch")
+}
+
+/// The clocks this device holds for a row.
+fn local_clocks(db: &Connection, table: &str, id: &str) -> Result<BTreeMap<String, Hlc>> {
+    let Some(stamps) = super::stamps(db, table, id)? else { return Ok(BTreeMap::new()) };
+    stamps
+        .clocks
+        .iter()
+        .map(|(name, at)| Ok((name.clone(), at.as_str().and_then(Hlc::parse).ok_or(AppError::Damaged)?)))
+        .collect()
+}
+
+fn where_key(spec: &Table) -> String {
+    spec.key_columns()
+        .iter()
+        .enumerate()
+        .map(|(n, c)| format!("{c} = ?{}", n + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// The row as this device has it, by column. Every name here comes from the class registry.
+fn local_row(db: &Connection, spec: &Table, keys: &[&str]) -> Result<Option<BTreeMap<&'static str, Sql>>> {
+    let columns: Vec<&'static str> = spec.columns.iter().map(|(c, _)| *c).collect();
+    let sql = format!("SELECT {} FROM main.{} WHERE {}", columns.join(", "), spec.name, where_key(spec));
+    let found: Option<Vec<Sql>> = db
+        .prepare_cached(&sql)?
+        .query_row(rusqlite::params_from_iter(keys), |r| (0..columns.len()).map(|n| r.get(n)).collect())
+        .optional()?;
+    Ok(found.map(|values| columns.into_iter().zip(values).collect()))
+}
+
+fn clocks_json(clocks: &BTreeMap<String, Hlc>) -> String {
+    let map: serde_json::Map<String, serde_json::Value> =
+        clocks.iter().map(|(name, at)| (name.clone(), at.encode().into())).collect();
+    serde_json::Value::Object(map).to_string()
+}
+
+/// Merges one record into its row. `None` when nothing changed.
+fn merge(tx: &Connection, record: &Record, now: i64) -> Result<Option<Change>> {
+    let spec = classes::table(&record.table).ok_or(AppError::Storage)?;
+    let keys = key_values(spec, &record.id).ok_or(AppError::Storage)?;
+    let local = local_clocks(tx, spec.name, &record.id)?;
+    let row = local_row(tx, spec, &keys)?;
+    let clocks = clocks_json(&record.clocks);
+    let remote = Remote { table: spec.name, row_id: &record.id, clocks: &clocks };
+    let newest_local = local.iter().filter(|(n, _)| *n != PURGED).map(|(_, at)| *at).max();
+    let newest_remote = record.clocks.iter().filter(|(n, _)| *n != PURGED).map(|(_, at)| *at).max();
+
+    // Only rows without history get here: settings, pins, saved views and protected values. These are often
+    // removed and made again, so whether one exists is last-writer-wins too (ticket 03's review).
+    if let Some(stone) = &record.tombstone {
+        let gone = row.is_some() && newest_local.is_none_or(|at| at < stone.purged);
+        let sql = format!("DELETE FROM main.{} WHERE {}", spec.name, where_key(spec));
+        apply_remote(tx, &remote, || {
+            if gone {
+                tx.execute(&sql, rusqlite::params_from_iter(&keys))?;
+            }
+            Ok(())
+        })?;
+        return Ok(gone.then(|| Change { action: "update", fields: vec![], customers: vec![] }));
+    }
+
+    let wins = |name: &str| record.clocks.get(name).is_some_and(|at| local.get(name).is_none_or(|l| at > l));
+    let Some(row) = row else {
+        if let Some(purged) = local.get(PURGED) {
+            // A record table's purge and a later restore are ticket 06's. Other rows come back when made later.
+            if records::TABLES.contains(&spec.name) || newest_remote.is_none_or(|at| at <= *purged) {
+                apply_remote(tx, &remote, || Ok(()))?;
+                return Ok(None);
+            }
+        }
+        return insert(tx, spec, record, &keys, &remote, now).map(Some);
+    };
+
+    let mut sets: Vec<(&'static str, Sql)> = vec![];
+    for (column, class) in spec.columns {
+        if *class == Class::Device || !wins(register(column)) {
+            continue;
+        }
+        // A derived column is in the record only while the sender had the status pinned. A value no SQLite
+        // type holds came from a newer build and can't be stored here.
+        let Some(value) = record.values.get(*column).and_then(|v| v.to_sql()) else { continue };
+        if row.get(column) != Some(&value) {
+            sets.push((column, value));
+        }
+    }
+    if sets.is_empty() {
+        apply_remote(tx, &remote, || Ok(()))?;
+        return Ok(None);
+    }
+    let mut assignments: Vec<String> = sets.iter().map(|(c, _)| format!("{c} = ?")).collect();
+    for (column, class) in spec.columns {
+        match (*column, class) {
+            ("version", Class::Device) => assignments.push("version = version + 1".into()),
+            ("at", Class::Device) => assignments.push(format!("at = {now}")),
+            _ => {}
+        }
+    }
+    let sql = format!(
+        "UPDATE main.{} SET {} WHERE {}",
+        spec.name,
+        assignments.join(", "),
+        spec.key_columns().iter().map(|c| format!("{c} = ?")).collect::<Vec<_>>().join(" AND ")
+    );
+    let values: Vec<Sql> =
+        sets.iter().map(|(_, v)| v.clone()).chain(keys.iter().map(|k| Sql::Text((*k).to_owned()))).collect();
+    apply_remote(tx, &remote, || {
+        tx.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(values))?;
+        Ok(())
+    })?;
+    let trashed = sets.iter().find(|(c, _)| *c == "deleted_at").map(|(_, v)| *v != Sql::Null);
+    let action = match trashed {
+        Some(true) => "trash",
+        Some(false) => "restore",
+        None => "update",
+    };
+    let mut customers = vec![];
+    match spec.name {
+        "customer" => customers.push(record.id.clone()),
+        "policy" => {
+            for value in
+                [row.get("customer_id"), sets.iter().find(|(c, _)| *c == "customer_id").map(|(_, v)| v)]
+            {
+                if let Some(Sql::Text(id)) = value {
+                    customers.push(id.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(Some(Change {
+        action,
+        fields: sets.iter().map(|(c, _)| *c).filter(|c| !is_system(c)).collect(),
+        customers,
+    }))
+}
+
+/// Makes a row this device doesn't have, from every value the record carries.
+fn insert(
+    tx: &Connection,
+    spec: &Table,
+    record: &Record,
+    keys: &[&str],
+    remote: &Remote,
+    now: i64,
+) -> Result<Change> {
+    let mut columns: Vec<&'static str> = spec.key_columns();
+    let mut values: Vec<Sql> = keys.iter().map(|k| Sql::Text((*k).to_owned())).collect();
+    for (column, class) in spec.columns {
+        let value = match (*column, class) {
+            ("version", Class::Device) => Some(Sql::Integer(1)),
+            ("at", Class::Device) => Some(Sql::Integer(now)),
+            (_, Class::Device) => None,
+            _ => record.values.get(*column).and_then(|v| v.to_sql()),
+        };
+        if let Some(value) = value {
+            columns.push(column);
+            values.push(value);
+        }
+    }
+    let sql = format!(
+        "INSERT INTO main.{} ({}) VALUES ({})",
+        spec.name,
+        columns.join(", "),
+        vec!["?"; columns.len()].join(", ")
+    );
+    apply_remote(tx, remote, || {
+        tx.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(&values))?;
+        Ok(())
+    })?;
+    let field = |name: &str| columns.iter().position(|c| *c == name).map(|n| &values[n]);
+    let customers: Vec<String> = match spec.name {
+        "customer" => vec![record.id.clone()],
+        "policy" => match field("customer_id") {
+            Some(Sql::Text(id)) => vec![id.clone()],
+            _ => vec![],
+        },
+        _ => vec![],
+    };
+    let skip = spec.key_columns();
+    Ok(Change {
+        action: "create",
+        fields: columns.into_iter().filter(|c| !is_system(c) && !skip.contains(c)).collect(),
+        customers,
+    })
+}
+
+/// Runs the status rule for customers a fetched change touched, unless their status is pinned. It is a
+/// local batch, like the rule's own runs, and its history rows have the ids every device works out.
+fn recompute(db: &mut Connection, touched: &BTreeSet<String>, day: NaiveDate) -> Result<()> {
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let batch = Batch::begin(db, customers::AUTOMATIC_LABEL)?;
+    for id in touched {
+        let state: Option<(i64, Option<i64>)> = batch
+            .tx
+            .query_row("SELECT status_pinned, deleted_at FROM customer WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if state == Some((0, None)) {
+            customers::evaluate_status_on(&batch, id, None, day)?;
+        }
+    }
+    batch.commit(None)?;
+    Ok(())
+}
+
+fn park(tx: &Connection, record: &Record, reason: &str, ahead: u64) -> Result<()> {
+    let cbor = record.encode()?;
+    tx.execute(
+        "INSERT INTO sync_parked (tbl, row_id, reason, ahead_ms, record, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![record.table, record.id, reason, clamp(ahead), cbor.as_slice(), now() as i64],
+    )?;
+    Ok(())
+}
+
+fn unpark(db: &Connection, id: i64) -> Result<()> {
+    db.execute("DELETE FROM sync_parked WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Every parked record. One that no longer decodes is dropped; the cloud still holds it.
+fn parked(db: &Connection) -> Result<Vec<(i64, Record)>> {
+    parked_where(db, "true")
+}
+
+fn parked_waiting(db: &Connection) -> Result<Vec<(i64, Record)>> {
+    parked_where(db, "reason = 'waiting'")
+}
+
+fn parked_where(db: &Connection, condition: &str) -> Result<Vec<(i64, Record)>> {
+    let found: Vec<(i64, Vec<u8>)> = {
+        let mut query =
+            db.prepare_cached(&format!("SELECT id, record FROM sync_parked WHERE {condition} ORDER BY id"))?;
+        query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    let mut out = vec![];
+    for (id, cbor) in found {
+        let cbor = zeroize::Zeroizing::new(cbor);
+        match Record::decode(&cbor) {
+            Ok(record) => out.push((id, record)),
+            Err(_) => unpark(db, id)?,
+        }
+    }
+    Ok(out)
+}

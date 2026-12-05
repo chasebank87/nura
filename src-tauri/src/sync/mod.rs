@@ -6,9 +6,12 @@
 //! `enable` runs, and a vault with sync off has no triggers.
 //!
 //! `keys` derives the sync keys from the vault key, and `record` turns a stamped row into the padded,
-//! encrypted record that CloudKit will hold, and back.
+//! encrypted record that CloudKit will hold, and back. `apply` merges fetched records into the vault,
+//! field by field.
 
+pub mod apply;
 pub mod classes;
+pub mod commands;
 pub mod hlc;
 pub mod keys;
 pub mod record;
@@ -17,7 +20,11 @@ pub mod triggers;
 #[cfg(test)]
 mod coverage;
 #[cfg(test)]
+pub mod fake_cloud;
+#[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod tests;
 
@@ -47,6 +54,25 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     enabled INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 INSERT OR IGNORE INTO sync_meta (id, device_id) VALUES (1, lower(hex(randomblob(8))));";
+
+/// `sync_parked` holds fetched records that can't apply yet: a clock more than 24 hours ahead (`ahead`),
+/// or a write the vault refused, such as a child whose parent hasn't arrived (`waiting`). The record is
+/// kept as its CBOR, inside the encrypted vault. `sync_skew` remembers the last clock that was ahead by
+/// more than an hour, for the warning in Settings. Both only add to the schema.
+pub const PARKING: &str = "
+CREATE TABLE IF NOT EXISTS sync_parked (
+    id INTEGER PRIMARY KEY,
+    tbl TEXT NOT NULL, row_id TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('ahead', 'waiting')),
+    ahead_ms INTEGER NOT NULL DEFAULT 0,
+    record BLOB NOT NULL,
+    at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS sync_skew (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    ahead_ms INTEGER NOT NULL,
+    at INTEGER NOT NULL
+) STRICT;";
 
 /// Sets up a migrated connection: the clock functions, the batch context, and the triggers when sync is on.
 pub fn attach(db: &Connection) -> Result<()> {
@@ -158,6 +184,35 @@ pub fn last_clock(db: &Connection) -> Result<String> {
 pub fn begin_batch(tx: &Connection, id: &str, label: &str) -> Result<()> {
     tx.prepare_cached("UPDATE temp.sync_ctx SET batch = ?1, label = ?2")?.execute([id, label])?;
     Ok(())
+}
+
+/// Shows a fetched batch to the triggers: the sender's id and label, or none.
+pub fn begin_remote_batch(tx: &Connection, id: Option<&str>, label: Option<&str>) -> Result<()> {
+    tx.prepare_cached("UPDATE temp.sync_ctx SET batch = ?1, label = ?2")?
+        .execute(rusqlite::params![id, label])?;
+    Ok(())
+}
+
+/// This device's id, as the clocks carry it.
+pub fn device_id(db: &Connection) -> Result<u64> {
+    let text: String = db.query_row("SELECT device_id FROM sync_meta WHERE id = 1", [], |r| r.get(0))?;
+    u64::from_str_radix(&text, 16).map_err(|_| AppError::Damaged)
+}
+
+/// The rows waiting to be sent, as (table, row name).
+pub fn dirty(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut query =
+        db.prepare_cached("SELECT tbl, row_id FROM sync_row WHERE dirty = 1 ORDER BY tbl, row_id")?;
+    let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Marks a row as sent, unless it changed after `clocks` was read for sending.
+pub fn mark_sent(db: &Connection, table: &str, row_id: &str, clocks: &str) -> Result<bool> {
+    let done = db
+        .prepare_cached("UPDATE sync_row SET dirty = 0 WHERE tbl = ?1 AND row_id = ?2 AND clocks = ?3")?
+        .execute([table, row_id, clocks])?;
+    Ok(done > 0)
 }
 
 /// Clears the batch before its transaction commits, so later writes outside a batch don't carry it.

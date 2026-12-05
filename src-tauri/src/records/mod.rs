@@ -87,6 +87,21 @@ impl<'a> Batch<'a> {
         Ok(Self { tx, id, label: label.to_owned(), now: now() as i64 })
     }
 
+    /// The batch of records fetched from another device. It keeps the sender's batch id and label, so Trash
+    /// here restores by the same `deleted_batch`. Records sent before batches were stamped have neither,
+    /// and get an id of their own for the receipts.
+    pub fn begin_remote(db: &'a mut Connection, id: Option<&str>, label: Option<&str>) -> Result<Self> {
+        let tx = db.transaction()?;
+        crate::sync::begin_remote_batch(&tx, id, label)?;
+        let id = id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+        Ok(Self { tx, id, label: label.unwrap_or_default().to_owned(), now: now() as i64 })
+    }
+
+    /// Seconds since 1970 when the batch began, as every row it writes records.
+    pub fn now(&self) -> i64 {
+        self.now
+    }
+
     pub fn create(&self, table: &str, mut row: Row) -> Result<String> {
         let id = match row.get("id").and_then(Value::as_str) {
             Some(id) => id.to_owned(),
@@ -364,6 +379,38 @@ pub fn purge(db: &mut Connection, batch: &str) -> Result<Vec<String>> {
     )?;
     tx.commit()?;
     Ok(files)
+}
+
+/// Nura's namespace for ids that every device works out the same way.
+const AUTOMATIC: uuid::Uuid = uuid::Uuid::from_u128(0x3c1d_9a4e_5b7f_4e02_8d61_f0a2_c47e_9b15);
+
+/// The id of a row an automatic rule writes. Every device that sees the same event writes the same id,
+/// so a synced history has one row for it (spec, "Derived columns and automatic rules").
+pub fn automatic_id(parts: &[&str]) -> String {
+    uuid::Uuid::new_v5(&AUTOMATIC, parts.join("\u{1f}").as_bytes()).to_string()
+}
+
+/// Writes the row of an automatic rule under its `automatic_id`. A row that exists already stays as it is,
+/// because this device or another one wrote it for the same event. One in Trash, such as after an undo,
+/// comes back with the new values, so the event shows again when it happens again.
+pub fn create_automatic(batch: &Batch, table: &str, row: Row) -> Result<()> {
+    let id = row.get("id").and_then(Value::as_str).ok_or(AppError::Storage)?;
+    let found = rows(&batch.tx, &format!("SELECT deleted_at FROM {} WHERE id = ?1", known(table)?), [id])?;
+    match found.first() {
+        None => batch.create(table, row).map(drop),
+        Some(existing) if existing["deleted_at"].is_null() => Ok(()),
+        Some(_) => {
+            let id = id.to_owned();
+            let before = image(&batch.tx, table, &id)?;
+            let mut patch = row;
+            patch.remove("id");
+            patch.insert("deleted_at".into(), Value::Null);
+            patch.insert("deleted_batch".into(), Value::Null);
+            batch.stamp(&mut patch, &before);
+            assign(&batch.tx, table, &id, &patch)?;
+            batch.log(table, &id, "restore", Some(before))
+        }
+    }
 }
 
 pub fn image(db: &Connection, table: &str, id: &str) -> Result<Row> {

@@ -42,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     crate::records::cms::files::MIGRATION,
     crate::records::customers::MEMBER_ID,
     crate::sync::MIGRATION,
+    crate::sync::PARKING,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
@@ -350,7 +351,13 @@ pub fn memory() -> Connection {
 /// A closed vault at the schema before sync, with one customer, for migration tests.
 #[cfg(test)]
 pub fn make_previous(path: &Path, key: &Key) {
-    let before = MIGRATIONS.iter().position(|m| *m == crate::sync::MIGRATION).unwrap();
+    make_before(path, key, crate::sync::MIGRATION);
+}
+
+/// A closed vault at the schema just before `migration`, with one customer, for migration tests.
+#[cfg(test)]
+pub fn make_before(path: &Path, key: &Key, migration: &str) {
+    let before = MIGRATIONS.iter().position(|m| *m == migration).unwrap();
     let mut db = connect(path, key, OpenFlags::SQLITE_OPEN_CREATE).unwrap();
     configure(&db).unwrap();
     migrate(&mut db, &MIGRATIONS[..before]).unwrap();
