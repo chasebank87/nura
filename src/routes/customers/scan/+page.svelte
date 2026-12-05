@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import Ask from "$lib/app/Ask.svelte";
   import { changed, offerUndo } from "$lib/app/call";
+  import { here, phone } from "$lib/app/device";
   import { plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
@@ -109,17 +110,25 @@
 </script>
 
 {#snippet away()}
-  <Button variant="secondary" size={slim ? "sm" : undefined} href="/customers">{data?.started ? "Leave for later" : "Back to customers"}</Button>
+  {#if !phone}<Button variant="secondary" size={slim ? "sm" : undefined} href="/customers">{data?.started ? "Leave for later" : "Back to customers"}</Button>{/if}
   {#if data?.started}<Button variant="ghost" size={slim ? "sm" : undefined} disabled={busy} onclick={() => (dropping = true)}>Discard scan</Button>{/if}
 {/snippet}
 {#if slim}<h1 class="sr-only">Scan printouts</h1>{:else}
-<Hero title="Scan printouts" detail={done ? "Finished." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
+<Hero title="Scan printouts" detail={phone ? "Scan a printed list on your iPad or Mac." : done ? "Finished." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
   {#snippet actions()}{@render away()}{/snippet}
 </Hero>
 {/if}
-{#if reading}<Working title="Reading the pages" unit="Page" detail="The text is read on this Mac. Stopping keeps the pages that were read." />{/if}
+{#if reading}<Working title="Reading the pages" unit="Page" detail="The text is read on {here}. Stopping keeps the pages that were read." />{/if}
 {#if problem && step !== "finish"}<p class="note bad" role="alert">{problem}</p>{/if}
-{#if done}
+{#if phone && !done}
+  <!-- Owner decision 10: reviewing a scan needs more room than an iPhone has. A scan stays on the device that made it. -->
+  <section class="card grid justify-items-center gap-3 px-6 py-8 text-center">
+    <Nura mood="wave" size={110} />
+    <h2 class="text-xl">Finish on iPad or Mac</h2>
+    <p class="max-w-sm">Matching columns and checking each customer against the printout needs a bigger screen. Start the scan on your iPad or Mac, and the customers it adds show up here.</p>
+    <Button href="/customers">Back to customers</Button>
+  </section>
+{:else if done}
   <section class="card grid justify-items-center gap-4 px-6 py-8 text-center">
     <span bind:this={party}><Nura mood={done.totals.added + done.totals.updated ? "joy" : "wave"} size={130} /></span>
     <h2 class="text-xl">{!done.complete ? "Scan finished, with some left out" : done.totals.added || done.totals.updated ? "Your printout is in Nura" : "The scan is finished"}</h2>

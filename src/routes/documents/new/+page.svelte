@@ -2,6 +2,7 @@
   import { beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { onDestroy, onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { toast } from "svelte-sonner";
   import { act, asError } from "$lib/app/call";
   import Ask from "$lib/app/Ask.svelte";
@@ -17,6 +18,8 @@
   import LinkPicker from "$lib/documents/LinkPicker.svelte";
   import Nura from "$lib/nura/Nura.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
+  // A phone has no window to drop files on, so the box offers the picker instead.
+  const touch = new MediaQuery("pointer: coarse");
 
   type Item = { token: string; file: string; name: string; description: string; result: Prepared | null; keep: boolean };
   const uid = $props.id();
@@ -156,7 +159,7 @@
   {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
   <section class="card drop" class:over>
     <Nura mood={over ? "joy" : "wave"} size={120} />
-    <h2>{over ? "Let go to add" : prefs.show_nura ? "Drop files on Nura" : "Drop files here"}</h2>
+    <h2>{over ? "Let go to add" : touch.current ? "Choose files to add" : prefs.show_nura ? "Drop files on Nura" : "Drop files here"}</h2>
     <p class="text-muted-foreground">Up to 250 MB each.</p>
     <Button variant="secondary" disabled={picking} onclick={pick}>Choose files</Button>
   </section>

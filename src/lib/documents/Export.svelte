@@ -1,6 +1,7 @@
 <script lang="ts">
   import { toast } from "svelte-sonner";
   import Ask from "$lib/app/Ask.svelte";
+  import { ios } from "$lib/app/device";
   import { plural } from "$lib/app/format";
   import { documents, why, type Exported, type ExportPlan } from "./api";
 
@@ -23,11 +24,12 @@
       : plan ? `${plan.clashes.length === 1 ? "A file with this name is" : "Files with these names are"} already in ${plan.folder}`
         : ids.length > 1 ? `These ${ids.length.toLocaleString()} copies won't be encrypted` : "This copy won't be encrypted",
   );
-  const detail = $derived(report || plan ? "" : "Anyone who can open the folder can read it. The document in Nura stays encrypted.");
+  const detail = $derived(report || plan ? "" : `Anyone who ${ios ? "gets a copy" : "can open the folder"} can read it. The document in Nura stays encrypted.`);
 
   async function run(chosen: ExportPlan): Promise<boolean> {
     const result = await documents.runExport(chosen.token, chosen.clashes.length ? clash : "refuse");
-    if (result.done) toast.success(`${plural(result.done, "copy", "copies")} exported to ${chosen.folder}`);
+    // iPhone and iPad export through the share sheet, so there is no folder to name.
+    if (result.done) toast.success(`${plural(result.done, "copy", "copies")} exported${ios ? "" : ` to ${chosen.folder}`}`);
     report = result;
     return result.failed.length === 0;
   }
@@ -52,7 +54,7 @@
   }
 </script>
 
-<Ask bind:open {title} {detail} action={report ? "Done" : plan ? "Export" : "Choose a folder"} onconfirm={next}>
+<Ask bind:open {title} {detail} action={report ? "Done" : plan ? "Export" : ios ? "Share" : "Choose a folder"} onconfirm={next}>
   {#if report}
     <p>{report.done ? `${plural(report.done, "copy", "copies")} finished.` : "No copy was made."}{left ? "" : " No partial file was left behind."}</p>
     <ul class="grid max-h-52 gap-1 overflow-auto">{#each report.failed as [name, error] (name)}<li><b class="break-words">{name}</b><br /><span class="text-muted-foreground text-sm">{why(error)}</span></li>{/each}</ul>

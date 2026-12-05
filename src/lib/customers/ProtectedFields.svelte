@@ -3,6 +3,7 @@
   import { toast } from "svelte-sonner";
   import Ask from "$lib/app/Ask.svelte";
   import { act, asError, explain } from "$lib/app/call";
+  import { here } from "$lib/app/device";
   import { Loaded } from "$lib/app/load.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -125,7 +126,7 @@
       {#if shown?.field === field}
         <div class="note grid gap-2" aria-live="polite">
           <p class="value" oncopy={(e) => e.preventDefault()}>{grouped(field, shown.value)}</p>
-          <p class="text-sm" aria-live="off">Hides in {left} seconds. Use the Copy button. The copy stays on this Mac and clears after 30 seconds.</p>
+          <p class="text-sm" aria-live="off">Hides in {left} seconds. Use the Copy button. The copy stays on {here} and clears after 30 seconds.</p>
           <div class="flex gap-2"><Button size="sm" onclick={copy}>Copy</Button><Button size="sm" variant="secondary" onclick={hide}>Hide now</Button></div>
         </div>
       {:else if checking === field}
