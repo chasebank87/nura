@@ -44,7 +44,7 @@ pub struct Files {
     regions: Option<Picked>,
 }
 
-type Id = (String, String, String);
+pub type Id = (String, String, String);
 
 struct PlanRow {
     name: String,
@@ -370,7 +370,7 @@ pub fn find(db: &Connection, year: i64, customer: Option<&str>, text: &str) -> R
     Ok(found)
 }
 
-fn kind_type(kind: &Value) -> &'static str {
+pub(super) fn kind_type(kind: &Value) -> &'static str {
     if kind == "drug" { "pt-drug" } else { "pt-advantage" }
 }
 
@@ -449,7 +449,7 @@ fn plan_for_sale(batch: &Batch, year: i64, id: &Id) -> Result<(String, bool)> {
     Ok((plan, added))
 }
 
-fn catalog_plan(batch: &Batch, year: i64, id: &Id) -> Result<(String, bool)> {
+pub(super) fn catalog_plan(batch: &Batch, year: i64, id: &Id) -> Result<(String, bool)> {
     let cms = one(&batch.tx, year, id)?;
     let own = own_plans(&batch.tx, year)?;
     if let Some(found) = own_match(&batch.tx, &own, &cms) {

@@ -62,7 +62,7 @@
   });
 
   const reasons: Record<string, string> = {
-    do_not_contact: "Do not contact", denied: "Contact denied", unverified: "Permission unverified", unknown: "Permission unknown",
+    do_not_contact: "Do not contact", denied: "Contact denied", unverified: "PTC unverified", unknown: "PTC unknown",
     channel: "Not allowed on this channel", duplicate: "Already has this task open",
   };
 

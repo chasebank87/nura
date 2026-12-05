@@ -11,6 +11,7 @@ pub mod csv;
 pub mod customers;
 pub mod documents;
 pub mod events;
+pub mod linking;
 pub mod matching;
 pub mod merge;
 pub mod money;

@@ -12,5 +12,6 @@
     <span class="text-muted-foreground block text-sm">{period}. {included}. {plural(total.policy_ids.length, "policy", "policies")} counted.</span>
     {#if total.undated > 0 || total.missing > 0}<span class="block text-sm font-semibold text-[var(--warn)]">{total.formula === "pipeline" ? `${total.undated.toLocaleString()} without an effective date` : `${total.undated.toLocaleString()} left out for a missing date`}, {plural(total.missing, "amount")} missing.</span>
     {:else}<span class="text-muted-foreground block text-sm">No missing dates or amounts.</span>{/if}
+    {#if total.estimated > 0}<span class="text-muted-foreground block text-sm">{plural(total.estimated, "policy", "policies")} estimated from <a class="underline" href="/settings/plan-types">stand-in amounts</a>.</span>{/if}
   </dd>
 </div>

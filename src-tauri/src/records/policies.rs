@@ -76,7 +76,7 @@ fn history(
 }
 
 /// Takes the plan's details, and refuses a plan that can't be sold or a match without a reason.
-fn take_plan(batch: &Batch, id: &str, customer: &str, reason: Option<&str>) -> Result<(Row, Row)> {
+pub(super) fn take_plan(batch: &Batch, id: &str, customer: &str, reason: Option<&str>) -> Result<(Row, Row)> {
     let plan = match live(&batch.tx, "plan", id) {
         Ok(plan) if !plans::retired(&plan, today()) => plan,
         _ => return invalid("plan_id", Reason::NotAllowed),
@@ -503,7 +503,7 @@ pub fn end_passed_in(batch: &Batch, today: NaiveDate) -> Result<()> {
     Ok(())
 }
 
-fn original_residual(batch: &Batch, policy: &str) -> Result<Option<Row>> {
+pub(super) fn original_residual(batch: &Batch, policy: &str) -> Result<Option<Row>> {
     Ok(rows(
         &batch.tx,
         "SELECT * FROM policy_residual WHERE policy_id = ?1 AND from_month = '0000-00' AND deleted_at IS NULL",
@@ -512,7 +512,7 @@ fn original_residual(batch: &Batch, policy: &str) -> Result<Option<Row>> {
     .pop())
 }
 
-fn set_residual(batch: &Batch, policy: &str, month: &str, amount: Value) -> Result<()> {
+pub(super) fn set_residual(batch: &Batch, policy: &str, month: &str, amount: Value) -> Result<()> {
     let found = rows(
         &batch.tx,
         "SELECT id FROM policy_residual WHERE policy_id = ?1 AND from_month = ?2 AND deleted_at IS NULL",

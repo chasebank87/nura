@@ -9,7 +9,7 @@ export type Change = { from: string; to: string; value: number; difference: numb
 export type Figure = {
   key: string; section: string; group: string; group_label: string; measure: string; label: string; formula: string; formula_name: string; how: string; from: string | null; to: string | null;
   unit: "count" | "cents" | "days"; value: number | null; kind: "customer" | "policy" | "event"; ids: string[]; amounts: number[];
-  base: string[] | null; percent: number | null; left_out: LeftOut[]; change: Change | null; slot: number | null;
+  base: string[] | null; percent: number | null; left_out: LeftOut[]; estimated: string[]; change: Change | null; slot: number | null;
 };
 export type Report = { from: string; to: string; today: string; calculated_at: number; figures: Figure[] };
 export type ListName = "customers" | "policies" | "plans" | "activities" | "tasks" | "events" | "documents";

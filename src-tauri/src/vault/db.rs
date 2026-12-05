@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     crate::records::customers::NAME_PARTS,
     crate::records::cms::files::MIGRATION,
     crate::records::customers::MEMBER_ID,
+    crate::records::plan_types::STAND_INS,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that

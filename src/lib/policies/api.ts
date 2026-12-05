@@ -20,7 +20,7 @@ export type Policy = {
 };
 export type Total = {
   formula: "in_force" | "run_rate" | "commission" | "residual" | "pipeline"; from: string | null; to: string | null; statuses: string[]; cents: number;
-  undated: number; missing: number; policy_ids: string[]; undated_ids: string[]; missing_ids: string[];
+  undated: number; missing: number; policy_ids: string[]; undated_ids: string[]; missing_ids: string[]; estimated: number; estimated_ids: string[];
 };
 export type Totals = { in_force: number; commission: Total; residual: Total; run_rate: Total; pipeline: Total };
 

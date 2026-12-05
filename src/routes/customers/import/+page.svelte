@@ -88,7 +88,7 @@
   {#if !preview}<Empty mood="happy" title="Choose a CSV file" detail="The first row must hold column names. Nothing is saved until you check the preview." />{/if}
   <label class="font-semibold" for="{uid}-file">CSV file</label>
   <input id="{uid}-file" type="file" accept=".csv,text/csv" onchange={pick} disabled={busy} />
-  <p class="text-muted-foreground text-sm">The file is not changed or kept. Social Security numbers, Medicare IDs and permission are never read from it, so every new customer starts with permission unknown.</p>
+  <p class="text-muted-foreground text-sm">The file is not changed or kept. Social Security numbers, Medicare IDs and PTC are never read from it, so every new customer starts with PTC unknown.</p>
 </section>
 {#if preview}
   <div class="split">

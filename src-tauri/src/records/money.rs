@@ -32,6 +32,10 @@ pub struct Policy {
     pub commission: Option<i64>,
     /// Month and amount, oldest first. `ORIGINAL_MONTH` sorts first.
     pub residuals: Vec<(String, Option<i64>)>,
+    /// Estimates for an unknown amount: the plan's, or else the stand-in of the plan type. Totals that use one
+    /// say so.
+    pub commission_stand_in: Option<i64>,
+    pub residual_stand_in: Option<i64>,
 }
 
 impl Policy {
@@ -65,6 +69,22 @@ impl Policy {
         self.residuals.iter().rev().find(|(from, _)| *from <= month).and_then(|(_, amount)| *amount)
     }
 
+    /// The commission, or its estimate. True when it is an estimate.
+    pub fn commission_or_estimate(&self) -> (Option<i64>, bool) {
+        match self.commission {
+            Some(cents) => (Some(cents), false),
+            None => (self.commission_stand_in, self.commission_stand_in.is_some()),
+        }
+    }
+
+    /// The residual of a month, or its estimate. True when it is an estimate.
+    pub fn residual_or_estimate(&self, day: NaiveDate) -> (Option<i64>, bool) {
+        match self.residual_in(day) {
+            Some(cents) => (Some(cents), false),
+            None => (self.residual_stand_in, self.residual_stand_in.is_some()),
+        }
+    }
+
     /// The word the interface shows: the status, except that a future active policy is scheduled.
     pub fn state(&self, day: NaiveDate) -> &'static str {
         match (self.status.as_str(), self.effective) {
@@ -90,6 +110,9 @@ pub struct Total {
     pub policy_ids: Vec<String>,
     pub undated_ids: Vec<String>,
     pub missing_ids: Vec<String>,
+    /// Policies whose amount in `cents` is a stand-in, not their own.
+    pub estimated: usize,
+    pub estimated_ids: Vec<String>,
 }
 
 impl Total {
@@ -111,6 +134,17 @@ impl Total {
             policy_ids: vec![],
             undated_ids: vec![],
             missing_ids: vec![],
+            estimated: 0,
+            estimated_ids: vec![],
+        }
+    }
+
+    fn add_maybe_estimated(&mut self, policy: &Policy, (amount, estimated): (Option<i64>, bool)) {
+        self.add(policy, amount);
+        // A policy's months come one after another, so its ID is last when it was counted already.
+        if estimated && self.estimated_ids.last() != Some(&policy.id) {
+            self.estimated_ids.push(policy.id.clone());
+            self.estimated += 1;
         }
     }
 
@@ -147,7 +181,7 @@ pub fn in_force(policies: &[Policy], day: NaiveDate) -> Total {
     for p in policies {
         match p.in_force(day) {
             None => total.undated(p),
-            Some(true) => total.add(p, p.residual_in(day)),
+            Some(true) => total.add_maybe_estimated(p, p.residual_or_estimate(day)),
             Some(false) => {}
         }
     }
@@ -164,7 +198,9 @@ pub fn commission(policies: &[Policy], from: NaiveDate, to: NaiveDate, today: Na
     for p in policies {
         match (p.started(today), p.effective) {
             (None, _) => total.undated(p),
-            (Some(true), Some(start)) if from <= start && start <= to => total.add(p, p.commission),
+            (Some(true), Some(start)) if from <= start && start <= to => {
+                total.add_maybe_estimated(p, p.commission_or_estimate());
+            }
             _ => {}
         }
     }
@@ -179,7 +215,7 @@ pub fn residual(policies: &[Policy], from: NaiveDate, to: NaiveDate) -> Total {
         for &day in &days {
             match p.in_force(day) {
                 None => total.undated(p),
-                Some(true) => total.add(p, p.residual_in(day)),
+                Some(true) => total.add_maybe_estimated(p, p.residual_or_estimate(day)),
                 Some(false) => {}
             }
         }
@@ -223,7 +259,7 @@ pub fn pipeline(policies: &[Policy]) -> Total {
         if p.effective.is_none() {
             total.undated(p);
         }
-        total.add(p, p.commission);
+        total.add_maybe_estimated(p, p.commission_or_estimate());
     }
     total
 }
@@ -256,10 +292,21 @@ pub fn load(db: &Connection) -> Result<Vec<Policy>> {
             .or_default()
             .push((text(&row, "from_month"), row["amount"].as_i64()));
     }
+    // A plan's amount that nobody confirmed is no estimate either. A linked policy finds its type through the
+    // plan, so a renamed type keeps its stand-ins; one without a plan only has the type's name.
     let found = rows(
         db,
-        "SELECT id, status, ever_active, effective_date, end_date, commission, review
-         FROM policy WHERE deleted_at IS NULL ORDER BY id",
+        "SELECT p.id, p.status, p.ever_active, p.effective_date, p.end_date, p.commission, p.review,
+            CASE WHEN pl.review LIKE '%default_commission_unverified%' OR pl.default_commission < 0 THEN NULL
+                ELSE pl.default_commission END AS plan_commission,
+            CASE WHEN pl.review LIKE '%default_residual_unverified%' OR pl.default_residual < 0 THEN NULL
+                ELSE pl.default_residual END AS plan_residual,
+            t.stand_in_commission, t.stand_in_residual
+         FROM policy p
+         LEFT JOIN plan pl ON pl.id = p.plan_id AND pl.deleted_at IS NULL
+         LEFT JOIN plan_type t ON t.deleted_at IS NULL
+            AND (t.id = pl.plan_type_id OR (pl.id IS NULL AND t.name = p.plan_type))
+         WHERE p.deleted_at IS NULL ORDER BY p.id",
         [],
     )?;
     Ok(found
@@ -268,6 +315,11 @@ pub fn load(db: &Connection) -> Result<Vec<Policy>> {
             let id = text(row, "id");
             let date = |field: &str| row[field].as_str().and_then(parse_date);
             let marks = review(row);
+            // An amount of its own that nobody confirmed stays missing, so the user is led to confirm it.
+            let unsure = |mark: &str| marks.iter().any(|m| m == mark);
+            let stand_in = |mark: &str, plan: &str, kind: &str| {
+                (!unsure(mark)).then(|| row[plan].as_i64().or(row[kind].as_i64())).flatten()
+            };
             let mut own = residuals.remove(&id).unwrap_or_default();
             if marks.iter().any(|m| m == RESIDUAL_UNVERIFIED) {
                 own.retain(|(month, _)| month != ORIGINAL_MONTH);
@@ -282,6 +334,12 @@ pub fn load(db: &Connection) -> Result<Vec<Policy>> {
                     .as_i64()
                     .filter(|_| !marks.iter().any(|m| m == COMMISSION_UNVERIFIED)),
                 residuals: own,
+                commission_stand_in: stand_in(
+                    COMMISSION_UNVERIFIED,
+                    "plan_commission",
+                    "stand_in_commission",
+                ),
+                residual_stand_in: stand_in(RESIDUAL_UNVERIFIED, "plan_residual", "stand_in_residual"),
             }
         })
         .collect())
@@ -345,7 +403,31 @@ mod tests {
             end: parse_date(end),
             commission: Some(1000),
             residuals: vec![(ORIGINAL_MONTH.into(), Some(1000))],
+            commission_stand_in: None,
+            residual_stand_in: None,
         }
+    }
+
+    #[test]
+    fn a_stand_in_fills_an_unknown_amount_and_is_counted_as_an_estimate() {
+        let day = d("2026-06-10");
+        let mut guessed = policy("active", "2026-03-01", "");
+        guessed.commission = None;
+        guessed.residuals = vec![(ORIGINAL_MONTH.into(), None)];
+        guessed.commission_stand_in = Some(500);
+        guessed.residual_stand_in = Some(30);
+        let mut own = policy("active", "2026-02-01", "");
+        own.commission_stand_in = Some(9);
+        own.residual_stand_in = Some(9);
+        let all = [guessed.clone(), own];
+        let c = commission(&all, d("2026-01-01"), day, day);
+        assert_eq!((c.cents, c.missing, c.estimated_ids.clone()), (1500, 0, vec![guessed.id.clone()]));
+        let r = residual(&all, d("2026-04-01"), d("2026-06-30"));
+        assert_eq!((r.cents, r.estimated), (3 * 1000 + 3 * 30, 1), "an estimated policy counts once");
+        assert_eq!(run_rate(&all, day).estimated_ids, [guessed.id.clone()]);
+        guessed.commission_stand_in = None;
+        let c = commission(&[guessed], d("2026-01-01"), day, day);
+        assert_eq!((c.cents, c.missing, c.estimated), (0, 1, 0), "without a stand-in it stays missing");
     }
 
     #[test]

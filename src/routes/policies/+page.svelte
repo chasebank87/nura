@@ -30,6 +30,10 @@
 <Hero title="Policies" detail={list.data ? `${list.data.length.toLocaleString()} total, ${list.data.filter((p) => p.in_force === 1).length.toLocaleString()} in force` : ""} mood="happy" prop="cape">
   {#snippet actions()}<Button href="/policies/new">New policy</Button>{/snippet}
 </Hero>
+{#if list.data?.some((p) => p.plan_id === null)}
+  {@const unlinked = list.data.filter((p) => p.plan_id === null).length}
+  <div class="note flex flex-wrap items-center gap-3"><span class="flex-1">{unlinked.toLocaleString()} {unlinked === 1 ? "policy has" : "policies have"} no plan from your catalog, so {unlinked === 1 ? "its" : "their"} commission and residual can't come from a plan.</span><Button variant="secondary" href="/policies/link">Link to plans</Button></div>
+{/if}
 <Section from={list}>
   {#snippet children(rows)}
     <DataList name="policies" {rows} {columns} {filters} find={(p) => `${p.customer_name} ${p.plan_name} ${p.plan_type} ${p.carrier} ${p.policy_number ?? ""} ${day(p.effective_date)} ${p.effective_date ?? ""} ${p.end_date ?? ""}`} href={(p) => `/policies/${p.id}`}>
