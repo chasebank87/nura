@@ -381,21 +381,49 @@ pub fn evaluate_after_undo(batch: &Batch, customer: &str) -> Result<()> {
     evaluate(batch, customer, None, true, today())
 }
 
-/// The day an automatic status change happened, from the policies alone: the first start among the
-/// policies in force for a change to in force, and the last end that passed for a change out of it.
-/// Two devices on different local days, or in time zones 10 hours apart, find the same day.
+/// What names an automatic status change, from synced data alone, never the local date.
+///
+/// For a change to in force: the first start among the policies in force, and how many times coverage
+/// stopped before, as live automatic history rows. A policy restored from Trash has the dates it had the
+/// first time, and without the count the second change would share the first one's id and leave no row.
+///
+/// For a change out of it: the last end that passed, and the Trash batches that hold the customer's
+/// policies, because a change caused by Trash has no date of its own.
+///
+/// Two devices on different local days, or in time zones 10 hours apart, find the same text.
 fn transition_day(db: &Connection, customer: &str, now_in_force: bool, day: NaiveDate) -> Result<String> {
-    let sql = if now_in_force {
-        "SELECT min(effective_date) FROM policy WHERE customer_id = ?1 AND deleted_at IS NULL
-         AND ever_active = 1 AND effective_date <= ?2
-         AND ((end_date IS NOT NULL AND ?2 <= end_date) OR (end_date IS NULL AND status = 'active'))"
-    } else {
+    let day = day.to_string();
+    if now_in_force {
+        let found: Option<String> = db.query_row(
+            "SELECT min(effective_date) FROM policy WHERE customer_id = ?1 AND deleted_at IS NULL
+             AND ever_active = 1 AND effective_date <= ?2
+             AND ((end_date IS NOT NULL AND ?2 <= end_date) OR (end_date IS NULL AND status = 'active'))",
+            rusqlite::params![customer, day],
+            |r| r.get(0),
+        )?;
+        let stopped = super::count(
+            db,
+            "SELECT count(*) FROM status_history WHERE customer_id = ?1 AND deleted_at IS NULL
+             AND automatic = 1 AND new_status = 'inactive'",
+            [customer],
+        )?;
+        return Ok(format!("{}|{stopped}", found.unwrap_or_default()));
+    }
+    let ended: Option<String> = db.query_row(
         "SELECT max(end_date) FROM policy WHERE customer_id = ?1 AND deleted_at IS NULL
-         AND ever_active = 1 AND end_date < ?2"
-    };
-    let found: Option<String> =
-        db.query_row(sql, rusqlite::params![customer, day.to_string()], |r| r.get(0))?;
-    Ok(found.unwrap_or_default())
+         AND ever_active = 1 AND end_date < ?2",
+        rusqlite::params![customer, day],
+        |r| r.get(0),
+    )?;
+    let mut trashed: Vec<String> = db
+        .prepare_cached(
+            "SELECT DISTINCT deleted_batch FROM policy WHERE customer_id = ?1 AND ever_active = 1
+             AND deleted_at IS NOT NULL AND deleted_batch IS NOT NULL",
+        )?
+        .query_map([customer], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    trashed.sort();
+    Ok(format!("{}|{}", ended.unwrap_or_default(), trashed.join(",")))
 }
 
 /// The history row of an automatic status change. Its id comes from the customer, the new status and the

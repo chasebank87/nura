@@ -600,3 +600,137 @@ fn the_parking_migration_is_additive_and_idempotent_on_a_vault_from_the_previous
     assert_eq!((status.enabled, status.pending, status.parked.len(), status.skew), (false, 0, 0, None));
     db::close(opened).unwrap();
 }
+
+/// A customer who stops being covered twice, each time because a policy went to Trash, has two rows for it.
+/// Both changes are worked out from the same policy dates, so the id must also tell them apart. This holds
+/// on a Mac with sync off, as before ticket 05.
+#[test]
+fn a_customer_who_loses_coverage_twice_through_trash_gets_two_history_rows() {
+    let mut vault = db::memory();
+    let on = day("2026-06-01");
+    let customer =
+        customers::save(&mut vault, None, row! { "name" => "Ada Lark" }, None, None).unwrap().id.unwrap();
+    let sell = |db: &mut Connection, effective: &str, end: Option<&str>| {
+        let batch = Batch::begin(db, "Add policy").unwrap();
+        let policy = batch
+            .create(
+                "policy",
+                row! {
+                    "customer_id" => customer, "plan_name" => "P", "plan_type" => "T", "carrier" => "C",
+                    "status" => "active", "ever_active" => 1, "effective_date" => effective, "end_date" => end,
+                },
+            )
+            .unwrap();
+        customers::evaluate_status_on(&batch, &customer, Some(&policy), on).unwrap();
+        batch.commit(None).unwrap();
+        policy
+    };
+    let remove = |db: &mut Connection, policy: &str| {
+        let batch = Batch::begin(db, "Delete policy").unwrap();
+        batch.trash("policy", policy).unwrap();
+        customers::evaluate_status_on(&batch, &customer, Some(policy), on).unwrap();
+        batch.commit(None).unwrap().batch
+    };
+    let news = |db: &Connection| -> Vec<String> {
+        db.prepare(
+            "SELECT new_status FROM status_history WHERE customer_id = ?1 AND deleted_at IS NULL
+             ORDER BY entered_at, rowid",
+        )
+        .unwrap()
+        .query_map([&customer], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    // An old policy that ended last year, so "the last end that passed" is the same both times.
+    sell(&mut vault, "2025-01-01", Some("2025-12-31"));
+    let first = sell(&mut vault, "2026-01-01", None);
+    remove(&mut vault, &first);
+    let second = sell(&mut vault, "2026-03-01", None);
+    remove(&mut vault, &second);
+    assert_eq!(value(&vault, "customer", &customer, "status"), "inactive");
+    assert_eq!(news(&vault), ["lead", "client", "inactive", "client", "inactive"]);
+}
+
+/// A policy deleted by mistake and restored from Trash makes the customer a client again, and the history
+/// shows it, as it did before ticket 05, although the policy's dates are the same as the first time.
+#[test]
+fn a_policy_restored_from_trash_shows_the_customer_becoming_a_client_again() {
+    let mut vault = db::memory();
+    let customer =
+        customers::save(&mut vault, None, row! { "name" => "Ada Lark" }, None, None).unwrap().id.unwrap();
+    let batch = Batch::begin(&mut vault, "Add policy").unwrap();
+    let policy = batch
+        .create(
+            "policy",
+            row! {
+                "customer_id" => customer, "plan_name" => "P", "plan_type" => "T", "carrier" => "C",
+                "status" => "active", "ever_active" => 1, "effective_date" => "2026-01-01",
+            },
+        )
+        .unwrap();
+    customers::evaluate_status(&batch, &customer, Some(&policy)).unwrap();
+    batch.commit(None).unwrap();
+    let deleted = policies::delete(&mut vault, &policy).unwrap().batch;
+    assert_eq!(value(&vault, "customer", &customer, "status"), "inactive");
+    records::restore(&mut vault, &deleted).unwrap();
+    assert_eq!(value(&vault, "customer", &customer, "status"), "client");
+    let news: Vec<String> = vault
+        .prepare(
+            "SELECT new_status FROM status_history WHERE customer_id = ?1 AND deleted_at IS NULL
+             ORDER BY entered_at, rowid",
+        )
+        .unwrap()
+        .query_map([&customer], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(news, ["lead", "client", "inactive", "client"]);
+}
+
+/// The same on two devices: the phone works out the changes from the Mac's records and writes no row of
+/// its own, so both show one row per change.
+#[test]
+fn two_devices_agree_on_history_through_delete_and_restore_of_a_policy() {
+    let cloud = FakeCloud::new();
+    let (mut a, mut b) = pair(&cloud);
+    let customer = customer(&mut a);
+    let policy = {
+        let batch = Batch::begin(&mut a.db, "Add policy").unwrap();
+        let policy = batch
+            .create(
+                "policy",
+                row! {
+                    "customer_id" => customer, "plan_name" => "P", "plan_type" => "T", "carrier" => "C",
+                    "status" => "active", "ever_active" => 1, "effective_date" => "2026-01-01",
+                },
+            )
+            .unwrap();
+        customers::evaluate_status(&batch, &customer, Some(&policy)).unwrap();
+        batch.commit(None).unwrap();
+        policy
+    };
+    settle(&mut [&mut a, &mut b]);
+    let deleted = policies::delete(&mut a.db, &policy).unwrap().batch;
+    settle(&mut [&mut a, &mut b]);
+    records::restore(&mut a.db, &deleted).unwrap();
+    settle(&mut [&mut a, &mut b]);
+    for replica in [&a, &b] {
+        let news: Vec<String> = replica
+            .db
+            .prepare(
+                "SELECT new_status FROM status_history WHERE customer_id = ?1 AND deleted_at IS NULL
+                 ORDER BY entered_at, id",
+            )
+            .unwrap()
+            .query_map([&customer], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let mut sorted = news.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["client", "client", "inactive", "lead"], "{}", replica.name);
+        assert_eq!(value(&replica.db, "customer", &customer, "status"), "client", "{}", replica.name);
+    }
+    assert_same(&a, &b);
+}

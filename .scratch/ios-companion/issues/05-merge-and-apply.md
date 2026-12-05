@@ -89,3 +89,26 @@ Left open:
 - Applying a record observes its clocks, so a peer 23 hours ahead moves this device's clock 23 hours ahead. That is how the HLC works; the 24-hour park limits it.
 - `apply` has no caller outside tests until the transport (ticket 09). Device names come from the `Devices` map, which pairing fills (ticket 10). Until then a receipt says "From another device".
 - "This device's clock is wrong" on the sending device needs the sender to learn of the parking. Only "A device's clock is wrong" has data now (`sync_status.skew`).
+
+### 2026-12-04, independent review of 4144508
+
+Fixed (High), with tests:
+
+- **Automatic status history lost repeated changes, on a Mac with sync off too.** `create_automatic` leaves an existing live row alone, so two different changes with the same id wrote one row. The out-of-force id only used the last passed `end_date`, which is empty (or an old year's date) when a policy went to Trash. So a customer who lost coverage twice through Trash, or once through Trash after an older policy ended, got no second "inactive" row. The in-force id only used the first `effective_date`, so a policy restored from Trash (same dates) left no second "client" row. Before ticket 05 both wrote a row. The fix is in `customers::transition_day`, and it still uses synced data only. Out of force, the key adds the sorted `deleted_batch` ids of the customer's trashed ever-active policies. In force, it adds the count of live automatic "inactive" rows. Tests: `a_customer_who_loses_coverage_twice_through_trash_gets_two_history_rows`, `a_policy_restored_from_trash_shows_the_customer_becoming_a_client_again` (both on a plain vault with sync off, and both failed before the fix), and `two_devices_agree_on_history_through_delete_and_restore_of_a_policy` (two replicas, one row per change on each, `assert_same`). The time-zone and two-device ending tests still pass.
+
+Open (Medium):
+
+- The status of a device that misses a state can differ from another device's and never converge. If B receives a policy's create and its trash in one apply, B never sees the customer in force. B keeps "lead" while A shows "inactive", and the synced history shows client and inactive. This is the same kind of gap the build comment describes for dates, but it comes from how records are grouped into applies, not from dates. Possible fix: seed a never-evaluated customer from the latest synced automatic history row. Note that a simple "adopt the latest row" breaks the 10-hour time-zone case.
+- In-force key: when a device whose status is still "lead" receives A's client and inactive rows together while its own date is still in force (time zones plus offline), it writes a second "client" row (a duplicate, nothing lost). This is rare.
+- `last_batch`/`last_label` are overwritten by a remote apply even while the row is still dirty with a local unsent change (`triggers::stamp`, `last_batch = excluded.last_batch`). After a save conflict, B sends its own edit under A's batch id and label. A then gets "From iPhone: <A's label>" receipts inside A's own batch id, so the attribution is wrong. Undo of that batch on A returns `NotFound` instead of `Conflict`. Keep the local batch while `sync_row.dirty = 1`.
+- Fake cloud `push`: if the server copy of a conflict is parked (`ahead` or `waiting`), the replica re-sends its own row over it. The cloud then loses the other device's newer value until that device edits the row again. The parked copy still applies locally later. Ticket 09 should not overwrite a server copy it could not merge.
+- Any non-constraint SQLite error in `write_group` (for example `SQLITE_MISMATCH` on a bad key type), or `Damaged` from a bad local clock, aborts the whole apply. The token is not advanced, so one bad record blocks sync until it is fixed. Park such records with their own reason instead.
+
+Open (Low):
+
+- A re-fetched record that is still parked is parked again as a duplicate row (`park` with no id). There is no dedupe by (table, row id, clocks).
+- Policy-ending ids `(policy, "ended", end)` still collide if an ended policy is made active again with the same past end date and ends again.
+- An out-of-force change with no passed end and no Trash (an `effective_date` moved into the future) still gets an empty date part.
+- Checked and fine: per-register LWW and `(HLC, device)` tie-break; idempotent re-apply; version bump for stale forms; skew parking before any clock is observed; tombstone vs create for settings and protected values in both orders; FK deferral and record-by-record fallback; no `unwrap` on fetched data; nothing logged; the `PARKING` migration only adds tables.
+
+Results after the fix: `cargo test` 568 passed, 0 failed, 5 ignored (3 new). `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` are clean, `bun run check` has 0 errors and `bun test scripts` has 89 passing. OCR delegate review: 1 reviewable file (`records/customers.rs`) reviewed, `merge_tests.rs` excluded by default path, no open findings.
