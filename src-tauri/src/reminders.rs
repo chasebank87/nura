@@ -1,6 +1,8 @@
-//! Mac reminders. Every notice has fixed text, so nothing about a record leaves the vault except a time.
+//! Reminders on the Mac, iPhone and iPad. Every notice has fixed text, so nothing about a record leaves the
+//! vault except a time.
 //!
-//! The app replaces the whole schedule after each change. macOS keeps it while the app is locked or closed.
+//! The app replaces the whole schedule after each change, after each unlock and after each batch it applies
+//! from another device. The system keeps it while the app is locked or closed.
 
 use std::{
     collections::BTreeSet,
@@ -32,7 +34,7 @@ unsafe extern "C" {
 const TITLE: &str = "Nura";
 const TIMED: &str = "Something on your list is coming up.";
 const DAILY: &str = "Your list for today is ready.";
-/// macOS keeps at most 64 for each app. The rest leaves room for snoozed ones.
+/// macOS and iOS keep at most 64 for each app. The rest leaves room for snoozed ones.
 const MAX_TIMED: usize = 44;
 const DAILY_DAYS: u64 = 14;
 const LEADS: &[i64] = &[0, 5, 10, 15, 30, 60, 120];
@@ -184,8 +186,26 @@ pub fn start() {
     unsafe { ns_notify_start() }
 }
 
-/// Matches the Mac's schedule to the open vault. A problem here never fails the change that caused it.
+#[cfg(test)]
+thread_local! {
+    /// Plans this test thread would have handed to the system, when it listens for them.
+    pub static HEARD: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Matches the device's schedule to the open vault. A problem here never fails the change that caused it.
+/// Every device runs this after an unlock and after it applies changes from another device, so a reminder
+/// set on the Mac reaches an iPhone at its next unlock (owner decision 7).
 pub fn sync(db: &Connection, force: bool) {
+    #[cfg(test)]
+    if HEARD.with(|h| h.borrow().is_some()) {
+        if let Ok(text) = load(db)
+            .and_then(|prefs| plan(db, &prefs, tasks::local_now()))
+            .map(|p| serde_json::to_string(&p).unwrap_or_default())
+        {
+            HEARD.with(|h| h.borrow_mut().as_mut().map(|all| all.push(text)));
+        }
+        return;
+    }
     if !STARTED.load(Ordering::SeqCst) {
         return;
     }

@@ -15,7 +15,9 @@
   import { cms, cmsDownload, cmsFiles, figureNames, salesYear, type ChosenFiles, type CmsFilesPreview, type Dataset, type Files, type ImportPreview } from "$lib/plans/api";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
   import { Switch } from "$lib/components/ui/switch";
-  import { failureText, FILES, HOST, lossText, outcomeText, PAGES, when, type DownloadStatus, type Review } from "$lib/plans/download";
+  import { failureText, FILES, HOST, lossText, outcomeText, PAGES, progressText, when, type DownloadStatus, type Progress, type Review } from "$lib/plans/download";
+  import { page } from "$app/state";
+  import { counties, type State } from "$lib/customers/api";
 
   const sets = new Loaded(cms.datasets);
   const uid = $props.id();
@@ -75,9 +77,53 @@
     }
   }
 
+  // The check runs in the foreground, so the page says what it is doing.
+  let step = $state.raw<Progress | null>(null);
+  let stepTimer: ReturnType<typeof setInterval> | undefined;
+  function follow(on: boolean) {
+    clearInterval(stepTimer);
+    step = null;
+    if (on) stepTimer = setInterval(() => void cmsDownload.progress().then((p) => (step = p)).catch(() => {}), 1000);
+  }
+  $effect(() => () => clearInterval(stepTimer));
+
+  // iPhone and iPad keep the plans of some states only (owner decision 8).
+  let states = $state.raw<State[]>([]);
+  let adding = $state("");
+  if (ios) void counties().then((all) => (states = all)).catch(() => {});
+  const stateName = (fips: string) => states.find((s) => s.fips === fips)?.name ?? fips;
+  const listed = (codes: string[]) => (codes.length === 0 ? "none yet" : codes.map(stateName).join(", "));
+  async function keepStates(more: string[]) {
+    try {
+      download = await cmsDownload.states(more);
+      return true;
+    } catch (error) {
+      downloadProblem = explain(asError(error));
+      return false;
+    }
+  }
+  async function addState(fips: string) {
+    if (!fips || !download || download.more.includes(fips)) return;
+    if (!(await keepStates([...download.more, fips]))) return;
+    adding = "";
+    if (download.on) void checkNow(true);
+  }
+  // Compare plans sends ?add=<state> when it has no plans for a county in another state.
+  const asked = page.url.searchParams.get("add");
+  if (ios && asked) {
+    void (async () => {
+      await loadDownload();
+      if (!download) return;
+      if (!download.more.includes(asked) && !download.states?.includes(asked)) await keepStates([...download.more, asked]);
+      if (download.on) void checkNow(true);
+      else downloadAsking = true;
+    })();
+  }
+
   async function checkNow(manual: boolean) {
     downloadBusy = true;
     downloadNote = downloadProblem = "";
+    follow(true);
     try {
       const done = await cmsDownload.check(manual);
       download = done.status;
@@ -87,6 +133,7 @@
       downloadProblem = explain(asError(error));
     } finally {
       downloadBusy = false;
+      follow(false);
     }
   }
 
@@ -97,7 +144,8 @@
       downloadProblem = explain(asError(error));
       return true;
     }
-    void checkNow(false);
+    // A phone asked for plan data now, so it doesn't wait for the weekly check.
+    void checkNow(ios);
     return true;
   }
 
@@ -280,7 +328,22 @@
     {#if download.failure}<p class="note bad" role="alert">{failureText(download.failure)} Your plan data is unchanged.</p>{/if}
     <div class="flex flex-wrap items-center gap-3">
       <Button variant="secondary" disabled={downloadBusy} onclick={() => checkNow(true)}>{downloadBusy ? "Checking" : "Check now"}</Button>
-      {#if downloadBusy}<span class="text-muted-foreground text-sm" role="status">Downloading can take a few minutes.</span>{/if}
+      {#if downloadBusy}<span class="text-muted-foreground text-sm" role="status">{step ? `${progressText(step)}. ` : ""}Downloading can take a few minutes. Keep Nura open until it is done.</span>{/if}
+    </div>
+  {/if}
+  {#if download?.states}
+    {@const d = download}
+    <div class="grid gap-2">
+      <p>On {here}, Nura downloads the full files and keeps only the plans sold in the states where your customers live, so they take less room. States kept: {listed(d.states ?? [])}.</p>
+      {#if d.more.length}
+        <ul class="flex flex-wrap gap-2" aria-label="States you added">{#each d.more as fips (fips)}<li class="flex items-center gap-1"><Chip>{stateName(fips)}</Chip><Button variant="ghost" size="sm" disabled={downloadBusy} aria-label="Stop adding {stateName(fips)}" onclick={() => keepStates(d.more.filter((m) => m !== fips))}>Remove</Button></li>{/each}</ul>
+        <p class="text-muted-foreground text-sm">Plans already downloaded stay until the next release.</p>
+      {/if}
+      <div class="flex flex-wrap items-end gap-2">
+        <div class="grid gap-1.5"><Label for="{uid}-state">Also keep a state</Label>
+          <select id="{uid}-state" class="select" bind:value={adding} disabled={downloadBusy}><option value="">Choose a state</option>{#each states.filter((s) => !d.states?.includes(s.fips)) as s (s.fips)}<option value={s.fips}>{s.name}</option>{/each}</select></div>
+        <Button variant="secondary" disabled={!adding || downloadBusy} onclick={() => addState(adding)}>Add state</Button>
+      </div>
     </div>
   {/if}
   {#if downloadNote}<p role="status">{downloadNote}</p>{/if}

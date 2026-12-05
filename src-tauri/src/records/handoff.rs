@@ -28,6 +28,15 @@ fn new_folder(root: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// A new empty folder for a file coming in, such as a document camera scan. It sits with dropped files,
+/// so a lock or the next launch removes it too.
+#[cfg(target_os = "ios")]
+pub fn incoming_folder() -> Result<PathBuf> {
+    let folder = std::env::temp_dir().join(IN).join(hex::encode(random::<16>()));
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+    Ok(folder)
+}
+
 /// Removes every file waiting to be shared or added.
 #[cfg(target_os = "ios")]
 pub fn clear() {

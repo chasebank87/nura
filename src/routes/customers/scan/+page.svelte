@@ -1,9 +1,10 @@
 <script lang="ts">
   import { tick } from "svelte";
   import Ask from "$lib/app/Ask.svelte";
-  import { changed, offerUndo } from "$lib/app/call";
+  import { changed, offerUndo, type Receipt } from "$lib/app/call";
   import { here, phone } from "$lib/app/device";
-  import { plural } from "$lib/app/format";
+  import { sync } from "$lib/settings/api";
+  import { plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
@@ -107,6 +108,21 @@
   }
 
   function mark(page: Page) { marking = page; }
+
+  // iPhone: pages and reading happen here, then the pages go to an iPad or Mac as one document for
+  // matching and review (owner decision 10). A scan itself stays on the device that made it.
+  const handoff = $derived(phone && !!data?.started && step !== "pages");
+  let syncing = $state(true);
+  let sent = $state("");
+  if (phone) void sync.status().then((s) => (syncing = s.enabled)).catch(() => {});
+  async function send() {
+    const name = `Scan ${todayText()}`;
+    let receipt: Receipt | undefined;
+    if (await run(async () => (receipt = await scan.send(name)))) {
+      sent = name;
+      if (receipt) offerUndo(receipt, `${name} saved to Documents`, "Save scan to Documents");
+    }
+  }
 </script>
 
 {#snippet away()}
@@ -114,19 +130,29 @@
   {#if data?.started}<Button variant="ghost" size={slim ? "sm" : undefined} disabled={busy} onclick={() => (dropping = true)}>Discard scan</Button>{/if}
 {/snippet}
 {#if slim}<h1 class="sr-only">Scan printouts</h1>{:else}
-<Hero title="Scan printouts" detail={phone ? "Scan a printed list on your iPad or Mac." : done ? "Finished." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
+<Hero title="Scan printouts" detail={done ? "Finished." : phone ? "Scan a printed list with the camera here. Matching and review happen on your iPad or Mac." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
   {#snippet actions()}{@render away()}{/snippet}
 </Hero>
 {/if}
 {#if reading}<Working title="Reading the pages" unit="Page" detail="The text is read on {here}. Stopping keeps the pages that were read." />{/if}
 {#if problem && step !== "finish"}<p class="note bad" role="alert">{problem}</p>{/if}
-{#if phone && !done}
-  <!-- Owner decision 10: reviewing a scan needs more room than an iPhone has. A scan stays on the device that made it. -->
+{#if handoff && data && !done}
+  <!-- Owner decision 10: matching and review need more room than an iPhone has. -->
   <section class="card grid justify-items-center gap-3 px-6 py-8 text-center">
     <Nura mood="wave" size={110} />
     <h2 class="text-xl">Finish on iPad or Mac</h2>
-    <p class="max-w-sm">Matching columns and checking each customer against the printout needs a bigger screen. Start the scan on your iPad or Mac, and the customers it adds show up here.</p>
-    <Button href="/customers">Back to customers</Button>
+    <p class="max-w-sm">{plural(data.totals.read, "page")} read{data.totals.found ? `, with ${plural(data.totals.found, "record")} found` : ""}. Matching columns and checking each customer against the printout needs a bigger screen.</p>
+    <div class="w-full max-w-sm text-left"><Counts totals={data.totals} /></div>
+    {#if sent}
+      <p class="note max-w-md" role="status">{sent} is in Documents. On your iPad or Mac, open Scan printouts, choose From Documents and add its pages.</p>
+    {:else}
+      <p class="max-w-sm">Save the pages to Documents.{syncing ? " Your iPad and Mac get them with your other records." : " Turn on sync in Settings so they reach your iPad or Mac."} Protected numbers are covered.</p>
+    {/if}
+    <div class="flex flex-wrap justify-center gap-2">
+      {#if !sent}<Button disabled={busy} onclick={send}>Save to Documents</Button>{/if}
+      <Button variant="secondary" disabled={busy} onclick={() => (chosen = "pages")}>Back to pages</Button>
+      <Button variant="ghost" disabled={busy} onclick={() => (dropping = true)}>Discard scan</Button>
+    </div>
   </section>
 {:else if done}
   <section class="card grid justify-items-center gap-4 px-6 py-8 text-center">
@@ -145,10 +171,10 @@
       {:else if marking}
         <Mark page={marking} number={s.pages.findIndex((p) => p.id === marking?.id) + 1} onclose={() => (marking = undefined)} ondone={async () => { marking = undefined; await status.reload(); chosen = "match"; }} />
       {:else}
-        <div class="flex flex-wrap items-center gap-2" class:slim><nav class="steps" aria-label="Scan steps">{#each steps as [key, label], i (key)}<button type="button" aria-current={step === key ? "step" : undefined} disabled={!usable(key)} onclick={() => { problem = ""; chosen = key; void status.reload(); }}><i>{i + 1}</i>{label}</button>{/each}</nav>{#if slim}<span class="ml-auto flex gap-2">{@render away()}</span>{/if}</div>
+        <div class="flex flex-wrap items-center gap-2" class:slim class:hidden={phone}><nav class="steps" aria-label="Scan steps">{#each steps as [key, label], i (key)}<button type="button" aria-current={step === key ? "step" : undefined} disabled={!usable(key)} onclick={() => { problem = ""; chosen = key; void status.reload(); }}><i>{i + 1}</i>{label}</button>{/each}</nav>{#if slim}<span class="ml-auto flex gap-2">{@render away()}</span>{/if}</div>
         {#if step === "pages"}
           <Pages status={s} reload={status.reload} onread={read} onmark={mark} />
-          {#if s.totals.found && !s.totals.waiting}<div><Button onclick={() => (chosen = "match")}>Go on with {plural(s.totals.found, "record")}</Button></div>{/if}
+          {#if s.totals.found && !s.totals.waiting}<div><Button onclick={() => (chosen = "match")}>{phone ? "Finish on iPad or Mac" : `Go on with ${plural(s.totals.found, "record")}`}</Button></div>{/if}
         {:else if step === "match"}
           <Match status={s} reload={status.reload} onmark={mark} ondone={() => (chosen = "review")} />
         {:else if step === "review" && byPerson}

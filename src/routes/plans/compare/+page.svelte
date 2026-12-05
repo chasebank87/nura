@@ -7,7 +7,7 @@
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
-  import { here } from "$lib/app/device";
+  import { here, ios } from "$lib/app/device";
   import { parseMoney, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
@@ -15,13 +15,16 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { counties, countyText, customers } from "$lib/customers/api";
-  import { comparison, dataAge, salesYear } from "$lib/plans/api";
+  import { cmsDownload, comparison, dataAge, salesYear } from "$lib/plans/api";
   import {
     MOST, addPlan, ageNotice, cellNote, keyOf, keyText, premiumOf, removePlan, replacePlan, shownGroups, snpName, sourceText,
     type Cell, type Filters, type Key, type Sort,
   } from "$lib/plans/compare";
 
   const people = new Loaded(customers.list);
+  // iPhone and iPad keep plan data for some states only (owner decision 8).
+  let kept = $state<string[] | null>(null);
+  if (ios) void cmsDownload.status().then((d) => (kept = d.states)).catch(() => {});
   const places = new Loaded(counties);
   let year = $state(Number(page.url.searchParams.get("year")) || salesYear(todayText()));
   let customer = $state(page.url.searchParams.get("customer") ?? "");
@@ -264,10 +267,24 @@
           <Empty mood="happy" title="Pick a customer or a county" detail="The list shows the plans sold in that county." />
         {/if}
       </section>
+    {:else if !l.dataset && ios}
+      <section class="card">
+        <Empty mood="happy" title="No plan data on {here} for {year}" detail="Nura can download the {year} plans from cms.gov for the states where your customers live.">
+          <Button href={(l.county ?? county) ? `/settings/plan-data?add=${(l.county ?? county).slice(0, 2)}` : "/settings/plan-data"}>Get plan data</Button>
+        </Empty>
+      </section>
     {:else if !l.dataset}
       <section class="card">
         <Empty mood="happy" title="No CMS data for {year}" detail="Import the CMS Landscape and PBP files for {year} to compare plans.">
           <Button href="/settings/plan-data">{l.download ? "Download or import CMS data" : "Import CMS data"}</Button>
+        </Empty>
+      </section>
+    {:else if l.total === 0 && kept && l.county && !kept.includes(l.county.slice(0, 2))}
+      {@const code = l.county.slice(0, 2)}
+      {@const state = places.data?.find((s) => s.fips === code)?.name ?? "this state"}
+      <section class="card">
+        <Empty mood="happy" title="No {state} plans on {here}" detail="{here[0].toUpperCase()}{here.slice(1)} keeps plan data only for the states where your customers live.">
+          <Button href="/settings/plan-data?add={code}">Get {state} plans</Button>
         </Empty>
       </section>
     {:else if l.total === 0}

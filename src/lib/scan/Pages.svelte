@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { ChevronLeft, ChevronRight, FilePlus, RotateCw, ScanLine, Smartphone, Trash2 } from "@lucide/svelte";
+  import { Camera, ChevronLeft, ChevronRight, FilePlus, FileText, RotateCw, ScanLine, Smartphone, Trash2 } from "@lucide/svelte";
   import { onDestroy, onMount } from "svelte";
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
-  import { plural } from "$lib/app/format";
+  import { ios, phone } from "$lib/app/device";
+  import { instant, plural } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
-  import { documents, watchDrag, type Picked } from "$lib/documents/api";
+  import { documents, watchDrag, type Listed, type Picked } from "$lib/documents/api";
+  import { sync } from "$lib/settings/api";
   import { explainScan, scan, type Devices, type Page, type Status } from "./api";
   import { Pictures } from "./pictures.svelte";
   import Working from "./Working.svelte";
@@ -89,6 +91,58 @@
     if (showDevices) void scan.closeDevices().catch(() => {});
   });
 
+  // iPhone and iPad: the document camera. Its pages come in through the same poll as a scanner's.
+  // Polling stops once the camera closed and every page it took is in.
+  let cameraSeen = false;
+  async function openCamera() {
+    cameraSeen = false;
+    if (!showDevices) { showDevices = true; void poll(); }
+    await device(scan.camera);
+  }
+  $effect(() => {
+    if (!ios || !devices || !showDevices) return;
+    if (devices.state === "scanning") cameraSeen = true;
+    else if ((cameraSeen || devices.problem) && !devices.waiting && !devices.added) {
+      // The status line goes with the poll, so a problem moves to the list that stays.
+      if (devices.problem) problems = [...problems, deviceProblem[devices.problem] ?? "The camera stopped."];
+      showDevices = false; clearTimeout(timer); void scan.closeDevices().catch(() => {});
+    }
+  });
+
+  // Pages from a document, such as a scan an iPhone sent. Offered on iPhone and iPad, and on a Mac that
+  // syncs, so a Mac without sync looks as it always has.
+  let fromDocuments = $state(ios);
+  let showDocuments = $state(false);
+  let papers = $state.raw<Listed[]>();
+  if (!ios) void sync.status().then((s) => (fromDocuments = s.enabled)).catch(() => {});
+  async function toggleDocuments() {
+    showDocuments = !showDocuments;
+    if (!showDocuments) return;
+    try {
+      const all = await documents.list();
+      papers = all.filter((d) => d.mime === "application/pdf" || d.mime.startsWith("image/")).sort((a, b) => b.added_at - a.added_at).slice(0, 12);
+    } catch (error) {
+      problems = [explainScan(error)];
+    }
+  }
+  async function addDocument(d: Listed) {
+    if (busy) return;
+    busy = true;
+    problems = [];
+    adding = d.name;
+    try {
+      const done = await scan.addDocument(d.current_version_id);
+      if (done.problem) problems = [`${d.name} ${refused[done.problem] ?? "couldn't be added."}`];
+      else { said = `${plural(done.pages, "page")} added from ${d.name}`; showDocuments = false; }
+    } catch (error) {
+      problems = [explainScan(error)];
+    } finally {
+      adding = "";
+      busy = false;
+      await reload();
+    }
+  }
+
   async function device(work: () => Promise<void>) {
     deviceFailed = "";
     try { await work(); } catch (error) { deviceFailed = explainScan(error); }
@@ -111,9 +165,27 @@
   <div class="flex flex-wrap items-center gap-2">
     <h2 class="mr-auto">{pages.length ? plural(pages.length, "page") : "Add pages"}</h2>
     <Button disabled={busy} onclick={() => addFiles(() => documents.pick(true))}><FilePlus size={17} aria-hidden="true" />Add files</Button>
-    <Button variant="secondary" aria-expanded={showDevices} aria-controls="scan-devices" onclick={toggleDevices}><ScanLine size={17} aria-hidden="true" />Scanner, iPhone or iPad</Button>
+    {#if ios}<Button variant="secondary" disabled={busy} onclick={openCamera}><Camera size={17} aria-hidden="true" />Scan with the camera</Button>
+    {:else}<Button variant="secondary" aria-expanded={showDevices} aria-controls="scan-devices" onclick={toggleDevices}><ScanLine size={17} aria-hidden="true" />Scanner, iPhone or iPad</Button>{/if}
+    {#if fromDocuments}<Button variant="secondary" aria-expanded={showDocuments} aria-controls="scan-documents" onclick={toggleDocuments}><FileText size={17} aria-hidden="true" />From Documents</Button>{/if}
   </div>
-  {#if showDevices}
+  {#if showDocuments}
+    <div id="scan-documents" class="devices grid gap-2">
+      <p class="text-muted-foreground text-sm">PDFs and pictures in Documents, newest first. A scan sent from an iPhone is here.</p>
+      {#if !papers}<p role="status" class="text-sm">Looking in Documents</p>
+      {:else if papers.length === 0}<p class="text-sm">There are no PDFs or pictures in Documents yet.</p>
+      {:else}
+        <ul class="grid gap-2">{#each papers as d (d.id)}<li class="flex flex-wrap items-center gap-2"><span class="min-w-0 flex-1"><b class="block truncate">{d.name}</b><span class="text-muted-foreground text-sm">Added {instant(d.added_at)}{d.local === "cloud" ? ", in iCloud" : ""}</span></span><Button variant="secondary" size="sm" disabled={busy} onclick={() => addDocument(d)}>Add pages</Button></li>{/each}</ul>
+      {/if}
+    </div>
+  {/if}
+  {#if showDevices && ios}
+    <div id="scan-devices" class="grid gap-1" role="status">
+      {#if devices?.state === "scanning"}<p class="text-sm font-semibold">The camera is open. Select Save when every page is in.</p>
+      {:else if devices?.waiting}<p class="text-sm font-semibold">Adding {plural(devices.waiting, "page")}</p>{/if}
+      {#if deviceFailed || devices?.problem}<p class="problem text-destructive" role="alert">{deviceFailed || (deviceProblem[devices?.problem ?? ""] ?? "The camera stopped.")}</p>{/if}
+    </div>
+  {:else if showDevices}
     <div id="scan-devices" class="devices grid gap-3">
       <div class="two">
         <div class="grid justify-items-start gap-2">
@@ -133,7 +205,7 @@
     </div>
   {/if}
   {#if pages.length === 0}
-    <Empty mood="happy" prop="box" title="Put your printout here" detail="Drop PDFs or pictures on this window, or choose them. Up to 200 pages in one scan." />
+    <Empty mood="happy" prop="box" title="Put your printout here" detail={ios ? "Scan the pages with the camera, or choose PDFs or pictures. Up to 200 pages in one scan." : "Drop PDFs or pictures on this window, or choose them. Up to 200 pages in one scan."} />
   {:else}
     <ol class="pages">
       {#each pages as page, i (page.id)}
@@ -158,7 +230,8 @@
             <button type="button" disabled={busy} aria-label="Turn page {i + 1}" title="Turn" onclick={() => change(() => scan.turn(page.id), `Page ${i + 1} turned. It will be read again`)}><RotateCw size={16} aria-hidden="true" /></button>
             <button type="button" disabled={busy} aria-label="Remove page {i + 1}" title="Remove" onclick={() => change(() => scan.removePage(page.id), `Page ${i + 1} removed`)}><Trash2 size={16} aria-hidden="true" /></button>
           </div>
-          {#if page.state === "read"}<button type="button" class="pill bg-secondary justify-self-start" onclick={() => onmark(page)}>{page.manual ? "Change your marks" : "Mark by hand"}</button>{/if}
+          <!-- Marking by hand is part of review, which an iPhone leaves to an iPad or Mac (owner decision 10). -->
+          {#if page.state === "read" && !phone}<button type="button" class="pill bg-secondary justify-self-start" onclick={() => onmark(page)}>{page.manual ? "Change your marks" : "Mark by hand"}</button>{/if}
         </li>
       {/each}
     </ol>

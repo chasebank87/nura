@@ -11,6 +11,7 @@
   import { Label } from "$lib/components/ui/label";
   import { Switch } from "$lib/components/ui/switch";
   import SettingsNav from "$lib/settings/SettingsNav.svelte";
+  import { sync } from "$lib/settings/api";
 
   type Prefs = { tasks: boolean; task_lead: number; events: boolean; event_lead: number; daily: boolean; daily_time: string };
   type State = "unavailable" | "ask" | "denied" | "allowed";
@@ -18,6 +19,9 @@
   const status = new Loaded(() => call<{ state: State; prefs: Prefs }>("reminder_status"));
   const leads = [[0, "At the time"], [5, "5 minutes before"], [10, "10 minutes before"], [15, "15 minutes before"], [30, "30 minutes before"], [60, "1 hour before"], [120, "2 hours before"]] as const;
   let busy = $state(false);
+  // With sync on, these choices and the tasks behind them reach every device (owner decision 7).
+  let syncing = $state(false);
+  void sync.status().then((s) => (syncing = s.enabled)).catch(() => {});
 
   async function save(prefs: Prefs) {
     busy = true;
@@ -72,6 +76,7 @@
         <Switch id="daily" checked={prefs.daily} disabled={busy} onCheckedChange={(on) => save({ ...prefs, daily: on })} />
       </div>
     </section>
+    {#if syncing}<p class="note">Every device that holds this vault shows these reminders, with the same choices. An iPhone or iPad updates its reminders the next time you unlock Nura on it.</p>{/if}
     <p class="note">You can snooze a reminder for 10 minutes or 1 hour without opening your vault. Your {device} keeps the times of upcoming reminders outside the vault so it can show them while Nura is closed.</p>
   {/snippet}
 </Section>

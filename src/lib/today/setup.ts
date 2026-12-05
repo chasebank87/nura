@@ -56,10 +56,11 @@ export function steps(f: Facts): Step[] {
   }
   if (f.planYears) {
     const done = f.planYears.includes(f.year);
+    // iPhone and iPad download plan data for their customers' states (owner decision 8).
     list.push({
-      key: "plans", title: `Import ${f.year} plan data`, done,
+      key: "plans", title: ios ? `Get ${f.year} plan data` : `Import ${f.year} plan data`, done,
       detail: done ? `CMS plan data for ${f.year} is ready for Compare plans.` : `Compare plans needs CMS plan data for ${f.year} to show what's sold in each county.`,
-      actions: [{ label: "Import plan data", href: "/settings/plan-data" }],
+      actions: [{ label: ios ? "Get plan data" : "Import plan data", href: "/settings/plan-data" }],
     });
   }
   return list;

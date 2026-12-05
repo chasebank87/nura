@@ -911,6 +911,46 @@ pub async fn document_pick(app: AppHandle, shared: App<'_>, many: bool) -> Resul
     .await
 }
 
+/// What the document camera gave. Matches swift/ios/ScanDevices.swift.
+#[cfg(target_os = "ios")]
+fn camera_document(path: &std::path::Path) -> Result<Vec<PathBuf>> {
+    use std::ffi::{CString, c_char};
+    // SAFETY: this matches `ns_camera_document` in swift/ios/ScanDevices.swift. Swift copies the path.
+    unsafe extern "C" {
+        fn ns_camera_document(path: *const c_char) -> i32;
+    }
+    let text = CString::new(path.to_str().ok_or(AppError::Storage)?).map_err(|_| AppError::Storage)?;
+    match unsafe { ns_camera_document(text.as_ptr()) } {
+        0 => Ok(vec![]),
+        -1 => Err(AppError::Invalid { field: "camera", reason: Reason::NotAllowed }),
+        n if n > 0 => Ok(vec![path.to_path_buf()]),
+        _ => Err(AppError::Storage),
+    }
+}
+
+/// Scans paper with the document camera into one PDF and puts it on the desk, like a picked file.
+/// Empty when the user cancels. iPhone and iPad only: the Mac adds scans from Continuity Camera as files.
+#[tauri::command]
+pub async fn document_camera(shared: App<'_>) -> Result<Vec<Picked>> {
+    blocking(&shared, |s, epoch| {
+        s.vault().require_open()?;
+        #[cfg(target_os = "ios")]
+        {
+            let folder = super::handoff::incoming_folder()?;
+            let name = format!("Scan {}.pdf", chrono::Local::now().format("%Y-%m-%d %H.%M"));
+            // The vault stays free while the camera is open, so a lock can close it.
+            let paths = camera_document(&folder.join(name))?;
+            receive(s, epoch, paths)
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = epoch;
+            Err(AppError::NotFound)
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn document_dropped(shared: App<'_>) -> Result<Vec<Picked>> {
     blocking(&shared, |s, epoch| {
@@ -978,6 +1018,28 @@ pub async fn document_read(shared: App<'_>, version: String) -> Result<Response>
         not_downloaded(s, &store, &found.file, read).map(Response::new)
     })
     .await
+}
+
+/// The name and bytes of one version, for a scan that takes its pages from a document. A file that is
+/// still in iCloud fails with `NotDownloaded`.
+pub fn read_version(
+    shared: &Shared,
+    epoch: u64,
+    version: &str,
+) -> Result<(String, zeroize::Zeroizing<Vec<u8>>)> {
+    let (found, store) = {
+        let mut vault = shared.vault();
+        let (db, store, _) = vault.workspace()?;
+        (content(db, version)?, store.clone())
+    };
+    let read = store.read(&found.file, &found.wrapped, found.size, &alive(shared, epoch));
+    let bytes = not_downloaded(shared, &store, &found.file, read)?;
+    Ok((found.name, zeroize::Zeroizing::new(bytes)))
+}
+
+/// Adds one staged file as a new document, for a scan sent from an iPhone.
+pub fn add_staged(db: &mut Connection, store: &Store, staged: &Staged, name: &str) -> Result<Receipt> {
+    add(db, store, vec![(staged, row! { "name" => name, "category" => "general" }, true)], &[])
 }
 
 /// A file another device added that this one hasn't downloaded is not damaged: it is in iCloud.

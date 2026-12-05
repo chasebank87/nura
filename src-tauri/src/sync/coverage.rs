@@ -74,6 +74,10 @@ const NOT_RUN: &[(&str, &str)] = &[
         "opens a system panel; the test gets tokens from document_dropped, which shares the code",
     ),
     ("document_export_choose", "opens a system panel; reads only"),
+    (
+        "document_camera",
+        "opens the iOS document camera; the test gets tokens from document_dropped, which shares the code",
+    ),
     ("cms_files_pick", "opens a system panel; keeps a path in memory only"),
     ("backup_choose_folder", "opens a system panel; the test sets the folder through schedule::set_folder"),
     ("restore_choose", "opens a system panel; restore_choose_known, which runs, shares the code"),
@@ -494,6 +498,8 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("cms_download_status", cms::download::cms_download_status(st()));
     run.ok("cms_download_turn", cms::download::cms_download_turn(st(), false));
     run.any("cms_download_dismiss", cms::download::cms_download_dismiss(st(), year));
+    run.ok("cms_download_progress", cms::download::cms_download_progress());
+    run.ok("cms_download_states", cms::download::cms_download_states(st(), vec!["39".into()]));
     run.any("cms_files_preview", cms::files::cms_files_preview(st(), year, "missing".into(), None));
     run.any("cms_files_import", cms::files::cms_files_import(st(), year, "missing".into(), None));
     run.ok("plan_copy_candidates", plans::plan_copy_candidates(st(), Some(year), year + 1));
@@ -842,6 +848,16 @@ fn every_command_stamps_every_synced_column_it_changes() {
         run.any("scan_page_turn", scan::commands::scan_page_turn(st(), pages[0].clone()));
     }
     run.ok("scan_read", scan::commands::scan_read(st()));
+    // An iPhone hands its pages to an iPad or Mac as one PDF document (owner decision 10).
+    let sent = run.write("scan_send", scan::commands::scan_send(st(), "Printout from the iPhone".into()));
+    let sent_version: String = run.db(|db| {
+        db.query_row(
+            "SELECT current_version_id FROM document WHERE id = ?1",
+            [sent.id.as_deref().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
     run.ok("scan_progress", async { Ok(scan::commands::scan_progress()) });
     run.any("scan_lines", scan::commands::scan_lines(st(), pages[0].clone()));
     run.any("scan_mark", scan::commands::scan_mark(st(), pages[0].clone(), None));
@@ -878,6 +894,9 @@ fn every_command_stamps_every_synced_column_it_changes() {
         Ok(())
     });
     run.ok("scan_start", scan::commands::scan_start(st(), true));
+    // The iPad or Mac takes the sent pages back out of the PDF.
+    let added = run.ok("scan_add_document", scan::commands::scan_add_document(st(), sent_version));
+    assert_eq!((added.pages, added.problem), (1, None), "the sent PDF holds the page");
     run.any("scan_page_remove", scan::commands::scan_page_remove(st(), "missing".into()));
     run.ok("scan_discard", scan::commands::scan_discard(st()));
 

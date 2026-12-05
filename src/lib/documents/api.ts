@@ -32,6 +32,8 @@ export const documents = {
   useVersion: (id: string, version: string, expected: number) => call<Receipt>("document_use_version", { id, version, expected }),
   pick: (many: boolean) => call<Picked[]>("document_pick", { many }),
   dropped: () => call<Picked[]>("document_dropped"),
+  /** iPhone and iPad: scans paper with the document camera into one PDF. Empty when cancelled. */
+  camera: () => call<Picked[]>("document_camera"),
   prepare: (token: string) => call<Prepared>("document_prepare", { token }),
   discard: (tokens: string[]) => call<void>("document_discard", { tokens }),
   add: (files: { token: string; patch: Row; keep: boolean }[], links: { kind: Kind; id: string }[]) => call<Receipt>("document_add", { files, links }),

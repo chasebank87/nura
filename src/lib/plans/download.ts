@@ -14,7 +14,19 @@ export type DownloadStatus = {
   failure: string | null;
   /** Releases waiting for the user, one per year. Empty while the download is off. */
   reviews: Review[];
+  /** iPhone and iPad: the two-digit state codes kept, from customers and `more`. Null on the Mac, which keeps every state. */
+  states: string[] | null;
+  /** States the user added on this device. */
+  more: string[];
 };
+export type Progress = { year: number; step: "checking" | "landscape" | "pbp" | "reading" | "saving" };
+
+const steps: Record<Progress["step"], string> = {
+  checking: "Checking cms.gov", landscape: "Downloading the Landscape file", pbp: "Downloading the PBP benefits file",
+  reading: "Reading the files", saving: "Saving the plans",
+};
+/** What a running check is doing, in a few words. */
+export const progressText = (p: Progress) => `${steps[p.step] ?? "Working"} for ${p.year}`;
 export type Imported = { year: number; release: string | null; plans: number };
 export type Outcome = { ran: boolean; busy: boolean; imported: Imported[]; unchanged: number[]; unpublished: number[]; status: DownloadStatus };
 
@@ -35,6 +47,7 @@ const failures: Record<string, string> = {
   status: "www.cms.gov answered with an error.",
   moved: "The CMS page that links the plan files has moved or changed. You can open www.cms.gov/medicare/coverage/prescription-drug-coverage in a browser, download the files yourself and import them below.",
   unreadable: "The downloaded files couldn't be read.",
+  no_states: "No customer has a county or ZIP code yet, so there is no state to download plans for. Add one below, or add customers first.",
 };
 export const failureText = (code: string) => failures[code] ?? "The check didn't finish.";
 

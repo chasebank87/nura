@@ -631,3 +631,43 @@ fn an_ipad_edit_made_just_before_leaving_goes_out_locked_and_a_mac_edit_waits_fo
     mac.round();
     assert_eq!(synced(&ipad.db), synced(&mac.db));
 }
+
+#[test]
+fn a_reminder_set_on_the_mac_reaches_the_iphone_schedule_at_its_next_unlock() {
+    let (_cloud, mut iphone, mut mac) = two();
+    customer(&mut mac.db, "Ann");
+    settle(&mut iphone, &mut mac);
+    let heard = || crate::reminders::HEARD.with(|h| h.borrow().clone().unwrap_or_default());
+    crate::reminders::HEARD.with(|h| *h.borrow_mut() = Some(vec![]));
+
+    // On the Mac: reminders for timed tasks, and a task due tomorrow at 10:00.
+    let tomorrow = crate::records::tasks::local_now().date() + chrono::Days::new(1);
+    mac.db
+        .execute(
+            "INSERT INTO setting VALUES ('reminders', ?1) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            [r#"{"tasks":true,"task_lead":15,"events":false,"event_lead":60,"daily":false,"daily_time":"09:00"}"#],
+        )
+        .unwrap();
+    crate::records::tasks::save(
+        &mut mac.db,
+        None,
+        row! { "title" => "Call Ann", "due_date" => tomorrow.to_string(), "due_time" => "10:00" },
+        None,
+    )
+    .unwrap();
+    mac.round();
+    crate::reminders::HEARD.with(|h| *h.borrow_mut() = Some(vec![]));
+
+    // The iPhone is locked: the records wait in its inbox and its schedule stays as it was.
+    assert!(iphone.engine.pull(&iphone.link) >= 2);
+    assert!(heard().is_empty(), "nothing is applied or scheduled while locked");
+
+    // The unlock applies them and rebuilds the schedule with the Mac's reminder, 15 minutes early.
+    let stepped = iphone.link.step(&mut iphone.db, &iphone.keys, true).unwrap();
+    assert!(stepped.applied.changed > 0);
+    let plans = heard();
+    let last = plans.last().expect("the apply rebuilt the schedule");
+    assert!(last.contains(&format!("{tomorrow}T09:45")), "{last}");
+    assert!(!last.contains("Call Ann"), "a notice never holds the task's title");
+    crate::reminders::HEARD.with(|h| *h.borrow_mut() = None);
+}

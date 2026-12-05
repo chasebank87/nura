@@ -6,6 +6,7 @@ pub mod commands;
 mod fields;
 mod ink;
 mod layout;
+mod paper;
 mod people;
 mod pieces;
 #[cfg(test)]

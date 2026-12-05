@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     app::{App, LongWork, Shared, blocking, read, write},
-    error::{AppError, Reason, Result},
+    error::{AppError, Reason, Result, invalid},
 };
 
 #[derive(Serialize)]
@@ -147,6 +147,80 @@ pub async fn scan_add(shared: App<'_>, token: String) -> Result<Added> {
         };
         let bytes = load(&waiting.path);
         let result = add_one(s, epoch, &waiting.name, bytes.as_ref().map(|b| &b[..]).map_err(|e| *e));
+        s.touch_activity();
+        result
+    })
+    .await
+}
+
+/// Hands a scan to another device as one PDF document (owner decision 10). The pages go in as they are,
+/// with protected numbers painted over, the same as pages kept when a scan finishes. The scan stays.
+pub(super) fn send(shared: &Shared, epoch: u64, name: &str) -> Result<crate::records::Receipt> {
+    let name = name.trim();
+    if name.is_empty() {
+        return invalid("name", Reason::Required);
+    }
+    let _turn = Turn::take()?;
+    let _work = LongWork::begin();
+    let (pages, from, to) = {
+        let mut vault = shared.vault();
+        let (from, to) = (pictures(&mut vault)?, vault.workspace()?.1.clone());
+        let db = vault.require_open()?;
+        super::require(db)?;
+        let ids: Vec<String> = db
+            .prepare("SELECT id FROM scan_page ORDER BY position")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut pages = vec![];
+        for id in &ids {
+            if let Some(page) = picture(db, "id = ?1", params![id])? {
+                let words = db.query_row("SELECT words FROM scan_page WHERE id = ?1", [id], |r| r.get(0))?;
+                pages.push((page, covers(words)));
+            }
+        }
+        (pages, from, to)
+    };
+    if pages.is_empty() {
+        return invalid("pages", Reason::Required);
+    }
+    let live = alive(shared, epoch);
+    // A page that fails stops the PDF. Its own error, such as a lock, is the one the page hears.
+    let failed = std::cell::Cell::new(None);
+    let io = |e: AppError| {
+        failed.set(Some(e));
+        std::io::Error::other("page")
+    };
+    let pdf = super::paper::Pdf::new(pages.len(), |i| {
+        let (page, hidden) = &pages[i];
+        let read = from.read(&page.file, &page.wrapped, page.size, &live).map_err(io)?;
+        let mut jpeg = zeroize::Zeroizing::new(read);
+        if !hidden.is_empty() {
+            jpeg = vision::cover(&jpeg, hidden).map_err(io)?;
+        }
+        Ok(super::paper::Page { jpeg, turn: i64::from(page.turn) })
+    });
+    let staged = to.stage_from(pdf, &live).map_err(|e| failed.take().unwrap_or(e))?;
+    let mut vault = shared.vault();
+    check(shared, epoch)?;
+    let (db, store, _) = vault.workspace()?;
+    crate::records::documents::add_staged(db, store, &staged, name)
+}
+
+#[tauri::command]
+pub async fn scan_send(shared: App<'_>, name: String) -> Result<crate::records::Receipt> {
+    blocking(&shared, move |s, epoch| send(s, epoch, &name)).await
+}
+
+/// Adds the pages of a document, such as a scan sent from an iPhone. A file still in iCloud fails with
+/// `not_downloaded`, and the page asks for it first.
+#[tauri::command]
+pub async fn scan_add_document(shared: App<'_>, version: String) -> Result<Added> {
+    blocking(&shared, move |s, epoch| {
+        let _turn = Turn::take()?;
+        let _work = LongWork::begin();
+        super::require(s.vault().require_open()?)?;
+        let (name, bytes) = crate::records::documents::read_version(s, epoch, &version)?;
+        let result = add_one(s, epoch, &name, Ok(&bytes));
         s.touch_activity();
         result
     })
