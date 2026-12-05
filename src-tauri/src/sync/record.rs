@@ -119,7 +119,7 @@ impl Field {
         })
     }
 
-    fn to_cbor(&self) -> Value {
+    pub(super) fn to_cbor(&self) -> Value {
         match self {
             Field::Null => Value::Null,
             Field::Int(n) => Value::Integer(Integer::from(*n)),
@@ -130,7 +130,7 @@ impl Field {
         }
     }
 
-    fn from_cbor(value: Value) -> Self {
+    pub(super) fn from_cbor(value: Value) -> Self {
         match value {
             Value::Null => Field::Null,
             Value::Integer(n) => i64::try_from(n).map_or(Field::Other(Value::Integer(n)), Field::Int),
@@ -238,12 +238,12 @@ fn text(key: &str) -> Value {
     Value::Text(key.to_owned())
 }
 
-fn clock_bytes(hlc: &Hlc) -> Value {
+pub(super) fn clock_bytes(hlc: &Hlc) -> Value {
     // The text form is 32 hex digits, so it always decodes to 16 bytes.
     Value::Bytes(hex::decode(hlc.encode()).unwrap_or_default())
 }
 
-fn clock_from(value: Value) -> Result<Hlc> {
+pub(super) fn clock_from(value: Value) -> Result<Hlc> {
     match value {
         Value::Bytes(b) if b.len() == 16 => Hlc::parse(&hex::encode(b)).ok_or(AppError::Damaged),
         _ => damaged(),
@@ -264,14 +264,14 @@ fn optional_text(value: Value) -> Result<Option<String>> {
     }
 }
 
-fn map_from(value: Value) -> Result<Entries> {
+pub(super) fn map_from(value: Value) -> Result<Entries> {
     match value {
         Value::Map(entries) => Ok(entries),
         _ => damaged(),
     }
 }
 
-fn format_from(value: Value) -> Result<u8> {
+pub(super) fn format_from(value: Value) -> Result<u8> {
     match value {
         Value::Integer(n) => u8::try_from(n).ok().filter(|f| *f > 0).ok_or(AppError::Damaged),
         _ => damaged(),
@@ -279,7 +279,7 @@ fn format_from(value: Value) -> Result<u8> {
 }
 
 /// Splits a map into the known keys, in the order of `known`, and the rest. A repeated known key is damage.
-fn split(entries: Entries, known: &[&str]) -> Result<(Vec<Option<Value>>, Entries)> {
+pub(super) fn split(entries: Entries, known: &[&str]) -> Result<(Vec<Option<Value>>, Entries)> {
     let mut found: Vec<Option<Value>> = vec![None; known.len()];
     let mut extra = vec![];
     for (key, value) in entries {
@@ -460,6 +460,8 @@ impl Record {
                 {
                     record.blob = super::blobs::info(db, file)?;
                 }
+                // What a newer build wrote that this one can't store goes back out with the row.
+                super::unknown::fill(db, &mut record)?;
             }
             None => {
                 let Some(purged) = record.clocks.get(PURGED).copied() else { return Ok(None) };
@@ -484,7 +486,7 @@ impl Record {
     }
 }
 
-fn encode(value: &Value) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn encode(value: &Value) -> Result<Zeroizing<Vec<u8>>> {
     let mut out = Zeroizing::new(vec![]);
     ciborium::into_writer(value, &mut *out).map_err(|_| AppError::Storage)?;
     Ok(out)
@@ -493,7 +495,7 @@ fn encode(value: &Value) -> Result<Zeroizing<Vec<u8>>> {
 /// CBOR nests a record three or four deep. Anything much deeper is refused.
 const DEPTH: usize = 32;
 
-fn decode(cbor: &[u8]) -> Result<Value> {
+pub(super) fn decode(cbor: &[u8]) -> Result<Value> {
     let mut rest = cbor;
     let value =
         ciborium::de::from_reader_with_recursion_limit(&mut rest, DEPTH).map_err(|_| AppError::Damaged)?;
@@ -633,6 +635,21 @@ impl ZoneHeader {
         Self { sync_format: SYNC_FORMAT, min_reader: MIN_READER, extra: vec![] }
     }
 
+    /// The header a build that writes `mine` puts over this one, or `None` when this one already says as
+    /// much. Each number only goes up, so an older build never lowers what a newer one set, and keys this
+    /// build doesn't know stay. A build that may not send to this zone changes nothing.
+    pub fn raised(&self, mine: &ZoneHeader) -> Option<ZoneHeader> {
+        if may_send_as(Some(self), mine.sync_format).is_err() {
+            return None;
+        }
+        let up = ZoneHeader {
+            sync_format: self.sync_format.max(mine.sync_format),
+            min_reader: self.min_reader.max(mine.min_reader),
+            extra: self.extra.clone(),
+        };
+        (up.sync_format != self.sync_format || up.min_reader != self.min_reader).then_some(up)
+    }
+
     fn to_cbor(&self) -> Value {
         let mut out = vec![
             (text("sync_format"), Value::Integer(Integer::from(self.sync_format))),
@@ -680,8 +697,13 @@ pub fn open_header(keys: &SyncKeys, zone: &str, name: &str, bytes: &[u8]) -> Res
 /// Whether this build may send to a zone with this header. A zone that a newer build marked as needing a
 /// newer reader gets nothing from this one, and the user is asked to update ("Update Nura on this device").
 pub fn may_send(header: Option<&ZoneHeader>) -> Result<()> {
+    may_send_as(header, SYNC_FORMAT)
+}
+
+/// `may_send` for a build that reads formats up to `reads`.
+pub fn may_send_as(header: Option<&ZoneHeader>, reads: u8) -> Result<()> {
     match header {
-        Some(h) if h.min_reader > SYNC_FORMAT => Err(AppError::NewerVersion),
+        Some(h) if h.min_reader > reads => Err(AppError::NewerVersion),
         _ => Ok(()),
     }
 }

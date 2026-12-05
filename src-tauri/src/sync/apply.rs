@@ -390,6 +390,10 @@ fn write_group(
             repair::arrived(&applying.tx, &record.table, &record.id)?;
         }
         let change = merge(&applying.tx, record, applying.now(), restoring)?;
+        // What a newer build wrote that this one can't store is kept for the next time the row goes out.
+        if let Some(spec) = classes::table(&record.table) {
+            super::unknown::keep(&applying.tx, spec, record, || row_exists(&applying.tx, spec, &record.id))?;
+        }
         // Where the file of a fetched document version is, for the download (ticket 11).
         super::blobs::learn(&applying.tx, record)?;
         let Some(change) = change else {
@@ -483,6 +487,13 @@ fn local_row(db: &Connection, spec: &Table, keys: &[&str]) -> Result<Option<BTre
         .query_row(rusqlite::params_from_iter(keys), |r| (0..columns.len()).map(|n| r.get(n)).collect())
         .optional()?;
     Ok(found.map(|values| columns.into_iter().zip(values).collect()))
+}
+
+/// Whether the row a record names is in this vault.
+fn row_exists(db: &Connection, spec: &Table, id: &str) -> Result<bool> {
+    let keys = key_values(spec, id).ok_or(AppError::Storage)?;
+    let sql = format!("SELECT 1 FROM main.{} WHERE {}", spec.name, where_key(spec));
+    Ok(db.prepare_cached(&sql)?.exists(rusqlite::params_from_iter(keys))?)
 }
 
 fn clocks_json(clocks: &BTreeMap<String, Hlc>) -> String {

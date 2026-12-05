@@ -315,6 +315,7 @@ pub const DEVICE_ONLY: &[&str] = &[
     "sync_blob",
     "sync_restore",
     "sync_restore_seen",
+    "sync_unknown",
 ];
 
 /// The clock that a column's changes go under. The two trash columns form one register.

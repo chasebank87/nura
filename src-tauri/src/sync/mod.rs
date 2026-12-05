@@ -30,6 +30,7 @@ pub mod rekey;
 pub mod repair;
 pub mod restore;
 pub mod triggers;
+pub mod unknown;
 pub mod worker;
 
 #[cfg(test)]
@@ -52,6 +53,8 @@ mod rekey_tests;
 mod repair_tests;
 #[cfg(test)]
 mod restore_tests;
+#[cfg(test)]
+mod skew_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -393,6 +396,8 @@ pub struct Stone {
 /// Keeps the tombstone of a record row that this device just removed, from the clocks its delete stamped.
 /// Does nothing when the delete stamped nothing, which is the case while sync is off.
 pub fn note_tombstone(tx: &Connection, table: &str, row_id: &str, passphrase: bool) -> Result<()> {
+    // What a newer build wrote to the row goes with it, whether sync is on or not.
+    unknown::forget(tx, table, row_id)?;
     tx.execute(
         "INSERT INTO sync_tombstone (tbl, row_id, purged, base_trash, passphrase)
          SELECT tbl, row_id, json_extract(clocks, '$._purged'), json_extract(clocks, '$.trash'), ?3

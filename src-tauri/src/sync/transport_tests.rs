@@ -671,3 +671,93 @@ fn a_reminder_set_on_the_mac_reaches_the_iphone_schedule_at_its_next_unlock() {
     assert!(!last.contains("Call Ann"), "a notice never holds the task's title");
     crate::reminders::HEARD.with(|h| *h.borrow_mut() = None);
 }
+
+/// The schema-skew drill (ticket 20): a newer build adds a synced column and later raises `min_reader`,
+/// while an older build edits the same rows. The older build keeps what the newer one wrote, then stops
+/// sending and asks for an update, and an update lets its waiting edits go.
+#[test]
+fn the_schema_skew_drill() {
+    use super::{hlc::Hlc, record::Field, skew_tests::from_newer_build};
+
+    let (cloud, mut newer, mut older) = two();
+    // Format 2 adds a column. Format 1 readers may still send, so `min_reader` stays at 1.
+    newer.link.pretend_build(record::SYNC_FORMAT + 1, record::MIN_READER);
+    // Updated in place: the first step after the unlock raises the zone's header.
+    newer.link.step(&mut newer.db, &newer.keys, true).unwrap();
+    let ann = customer(&mut newer.db, "Ann");
+    settle(&mut newer, &mut older);
+    let zone = newer.engine.zone().to_owned();
+    let header_name = newer.keys.header_name();
+    let header = |cloud: &FakeCloud, keys: &SyncKeys| {
+        let stored = cloud.get(&zone, &header_name).unwrap();
+        record::open_header(keys, &zone, &header_name, &stored.bytes).unwrap()
+    };
+    assert_eq!(
+        header(&cloud, &newer.keys).sync_format,
+        record::SYNC_FORMAT + 1,
+        "the newer build raised the format"
+    );
+    assert_eq!(header(&cloud, &newer.keys).min_reader, record::MIN_READER);
+
+    // The newer build writes its new column, as that build would seal the row.
+    let name = newer.keys.record_name("customer", &ann);
+    let base = record::Record::read(&newer.db, "customer", &ann).unwrap().unwrap();
+    let at =
+        Hlc { ms: super::hlc::wall_ms() + 1000, counter: 0, device: super::device_id(&newer.db).unwrap() };
+    let written = from_newer_build(&base, at, "Annie");
+    let sealed = record::seal(&newer.keys, &written).unwrap();
+    let tag = cloud.get(&zone, &name).map(|s| s.tag);
+    assert!(matches!(cloud.save(&zone, &name, sealed.bytes, tag), Saved::Done(_)));
+
+    // The older build fetches it and edits another field of the same row.
+    older.engine.pull(&older.link);
+    older.step();
+    edit(&mut older.db, "customer", &ann, row! { "phone" => "555 0120" });
+    older.round();
+    let in_cloud = |cloud: &FakeCloud, keys: &SyncKeys| {
+        let stored = cloud.get(&zone, &name).unwrap();
+        record::open(keys, &zone, &name, &stored.bytes).unwrap()
+    };
+    let after = in_cloud(&cloud, &newer.keys);
+    assert_eq!(after.values.get("phone"), Some(&Field::Text("555 0120".into())), "the older edit went out");
+    assert_eq!(after.values.get("nickname"), Some(&Field::Text("Annie".into())), "no field was lost");
+    assert_eq!(after.clocks.get("nickname"), Some(&at));
+    assert_eq!(after.values.get("notes"), written.values.get("notes"));
+    assert_eq!(after.extra, written.extra);
+    assert_eq!(after.format, record::SYNC_FORMAT + 1);
+
+    // A later release of the newer build needs format 2 readers. It raises `min_reader` at its next unlock.
+    newer.link.pretend_build(record::SYNC_FORMAT + 1, record::SYNC_FORMAT + 1);
+    newer.link.step(&mut newer.db, &newer.keys, true).unwrap();
+    newer.engine.queue(&newer.link);
+    newer.engine.send(&newer.link);
+    assert_eq!(header(&cloud, &newer.keys).min_reader, record::SYNC_FORMAT + 1);
+    assert_eq!(header(&cloud, &newer.keys).extra, vec![], "nothing else in the header changed");
+
+    // The older build stops sending and shows "Update Nura on this device".
+    older.engine.pull(&older.link);
+    older.step();
+    assert_eq!(older.link.transport(true).problem.as_deref(), Some("update_needed"));
+    edit(&mut older.db, "customer", &ann, row! { "email" => "ann@example.net" });
+    older.step();
+    assert_eq!(older.engine.send(&older.link), 0, "an older build sends nothing");
+    assert_eq!(older.link.transport(true).waiting, 0);
+    assert_eq!(older.dirty(), 1, "the edit waits on this device");
+    assert_eq!(in_cloud(&cloud, &newer.keys), after, "the cloud copy is untouched");
+    // Even a full resend (an account change) can't lower the zone's header from the older build.
+    older.link.on_event(event::RESET, 0);
+    older.step();
+    older.engine.send(&older.link);
+    assert_eq!(header(&cloud, &newer.keys).min_reader, record::SYNC_FORMAT + 1);
+    assert_eq!(in_cloud(&cloud, &newer.keys), after);
+
+    // Updating the older build lets the waiting edit go, with the newer build's fields still there.
+    older.link.pretend_build(record::SYNC_FORMAT + 1, record::SYNC_FORMAT + 1);
+    older.round();
+    assert_eq!(older.link.transport(true).problem, None);
+    let last = in_cloud(&cloud, &newer.keys);
+    assert_eq!(last.values.get("email"), Some(&Field::Text("ann@example.net".into())));
+    assert_eq!(last.values.get("nickname"), Some(&Field::Text("Annie".into())));
+    newer.round();
+    assert_eq!(value(&newer.db, "customer", &ann, "email"), "ann@example.net");
+}

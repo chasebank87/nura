@@ -121,11 +121,13 @@ pub fn create(table: &Table) -> String {
             stamp(table, "NEW", &format!("nura_stamp({})", updated(table))),
         );
     }
+    // A row removed for good takes what a newer build wrote to it (`unknown`) with it.
     sql += &format!(
         "CREATE TEMP TRIGGER IF NOT EXISTS sync_{name}_delete AFTER DELETE ON main.{name} {}
-        BEGIN {} END;",
+        BEGIN {} DELETE FROM sync_unknown WHERE tbl = '{name}' AND row_id = {}; END;",
         when([filter(table, "OLD")]),
         stamp(table, "OLD", &format!("nura_stamp('{PURGED}', 1)")),
+        key(table, "OLD"),
     );
     sql
 }

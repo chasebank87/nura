@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     crate::sync::keyring::MIGRATION,
     crate::sync::blobs::MIGRATION,
     crate::sync::restore::MIGRATION,
+    crate::sync::unknown::MIGRATION,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that

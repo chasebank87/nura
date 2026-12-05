@@ -73,6 +73,8 @@ struct Saved {
     /// The `min_reader` of the zone header this device last fetched. The header comes once, so this
     /// is kept, and each build compares it with the format it reads: an update lifts the block.
     min_reader: Option<u8>,
+    /// The `sync_format` of that header. A status file from before this was kept has none.
+    sync_format: Option<u8>,
     /// Fetched records this vault could not open.
     damaged: u64,
     /// Rows too large to send.
@@ -169,6 +171,8 @@ pub struct Link {
     blob_reset: AtomicBool,
     stop: AtomicBool,
     bell: (Mutex<bool>, std::sync::Condvar),
+    /// The header this build writes: the format it writes and the oldest reader that may send with it.
+    build: ZoneHeader,
 }
 
 impl Link {
@@ -186,7 +190,14 @@ impl Link {
             blob_reset: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             bell: (Mutex::new(false), std::sync::Condvar::new()),
+            build: ZoneHeader::current(),
         }
+    }
+
+    /// Makes this link act as a build with other format numbers, for the mixed-version drill.
+    #[cfg(test)]
+    pub(super) fn pretend_build(&mut self, sync_format: u8, min_reader: u8) {
+        self.build = ZoneHeader { sync_format, min_reader, extra: vec![] };
     }
 
     pub fn on(&self) -> bool {
@@ -214,7 +225,8 @@ impl Link {
     fn blocked(&self) -> bool {
         let min_reader = self.saved().min_reader;
         min_reader.is_some_and(|min_reader| {
-            record::may_send(Some(&ZoneHeader { min_reader, ..ZoneHeader::current() })).is_err()
+            let zone = ZoneHeader { min_reader, ..self.build.clone() };
+            record::may_send_as(Some(&zone), self.build.sync_format).is_err()
         })
     }
 
@@ -395,11 +407,14 @@ impl Link {
         }
         let config = Config { data_zone: keys.zone_name(Zone::Data), blob_zone: keys.zone_name(Zone::Blobs) };
         self.folder.save_config(&config)?;
-        let header = record::seal_header(keys, &ZoneHeader::current())?;
+        let header = record::seal_header(keys, &self.build)?;
         outbox::put(&self.folder, &header.name, &header.bytes)?;
         self.update(|s| {
             s.problem = None;
-            s.min_reader = None;
+            // The header this device just queued. Over a header already in the zone the save conflicts,
+            // and the copy that comes back through the inbox replaces these.
+            s.min_reader = Some(self.build.min_reader);
+            s.sync_format = Some(self.build.sync_format);
         });
         self.on.store(true, Ordering::SeqCst);
         Ok(config)
@@ -430,8 +445,7 @@ impl Link {
             outbox::resend_all(&self.folder, db)?;
             // A new or emptied zone needs the header too. Over a header already there, the save conflicts
             // and this copy is dropped.
-            let header = record::seal_header(keys, &ZoneHeader::current())?;
-            outbox::put(&self.folder, &header.name, &header.bytes)?;
+            self.put_header(keys)?;
         }
         if first {
             outbox::check(&self.folder, db)?;
@@ -446,7 +460,21 @@ impl Link {
             out.wrap = keyring::receive(db, theirs)?;
         }
         if let Some(header) = &drained.header {
-            self.update(|s| s.min_reader = Some(header.min_reader));
+            self.update(|s| {
+                s.min_reader = Some(header.min_reader);
+                s.sync_format = Some(header.sync_format);
+            });
+            self.raise_header(keys, header)?;
+        } else if first {
+            // An updated build: the header came once, long before. What this device saw of it is enough
+            // unless a newer build wrote it, whose keys only the fetched copy holds.
+            let saved = self.saved();
+            if let Some(min_reader) = saved.min_reader {
+                let sync_format = saved.sync_format.unwrap_or(min_reader);
+                if sync_format <= self.build.sync_format {
+                    self.raise_header(keys, &ZoneHeader { sync_format, min_reader, extra: vec![] })?;
+                }
+            }
         }
         if drained.damaged > 0 {
             self.update(|s| s.damaged += drained.damaged as u64);
@@ -458,8 +486,7 @@ impl Link {
             out.restored = true;
             // Files the restored vault lists are checked against the blob zone, and missing pieces go up.
             self.blob_reset.store(true, Ordering::SeqCst);
-            let header = record::seal_header(keys, &ZoneHeader::current())?;
-            outbox::put(&self.folder, &header.name, &header.bytes)?;
+            self.put_header(keys)?;
         }
         if self.blocked() {
             outbox::hold(&self.folder, db)?;
@@ -475,6 +502,41 @@ impl Link {
             rekey::note_uploaded(&self.folder)?;
         }
         Ok(out)
+    }
+
+    /// Puts the zone header back, for a new or emptied zone: this build's numbers, or the higher ones this
+    /// device last saw there. A build that may not send puts nothing, so it can't lower the zone's header.
+    fn put_header(&self, keys: &SyncKeys) -> Result<()> {
+        if self.blocked() {
+            return Ok(());
+        }
+        let saved = self.saved();
+        let header = ZoneHeader {
+            sync_format: self.build.sync_format.max(saved.sync_format.unwrap_or(0)),
+            min_reader: self.build.min_reader.max(saved.min_reader.unwrap_or(0)),
+            extra: vec![],
+        };
+        let sealed = record::seal_header(keys, &header)?;
+        outbox::put(&self.folder, &sealed.name, &sealed.bytes)?;
+        self.update(|s| {
+            s.min_reader = Some(header.min_reader);
+            s.sync_format = Some(header.sync_format);
+        });
+        Ok(())
+    }
+
+    /// Puts a raised zone header in the outbox when this build writes a newer format or needs a newer reader
+    /// than `zone` says (spec, "Schema changes"). A save over a newer copy conflicts, the copy comes back
+    /// through the inbox, and the next step raises that one.
+    fn raise_header(&self, keys: &SyncKeys, zone: &ZoneHeader) -> Result<()> {
+        let Some(up) = zone.raised(&self.build) else { return Ok(()) };
+        let sealed = record::seal_header(keys, &up)?;
+        outbox::put(&self.folder, &sealed.name, &sealed.bytes)?;
+        self.update(|s| {
+            s.min_reader = Some(up.min_reader);
+            s.sync_format = Some(up.sync_format);
+        });
+        Ok(())
     }
 
     /// One pass over document files (`blobs::step`), after `step`.

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The Mac development build with iCloud sync (scripts/mac-sync-dev.sh). The Developer ID release has no
-     CloudKit entitlement until a Developer ID profile with iCloud exists, and then sync stays hidden. -->
+<!-- The Mac development build with iCloud sync (scripts/mac-sync-dev.sh), on CloudKit's development
+     environment. The Developer ID release uses Entitlements.release.plist. -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.application-identifier</key>
