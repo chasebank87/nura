@@ -222,7 +222,7 @@ impl Link {
     }
 
     /// Whether another device uses a sync format this build can't write.
-    fn blocked(&self) -> bool {
+    pub(super) fn blocked(&self) -> bool {
         let min_reader = self.saved().min_reader;
         min_reader.is_some_and(|min_reader| {
             let zone = ZoneHeader { min_reader, ..self.build.clone() };

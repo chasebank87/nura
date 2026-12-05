@@ -134,6 +134,8 @@ export function sayKeys(raw: unknown): string {
         return "Your passphrase is too easy to guess for a recovery record. Change it to a longer one first.";
       case "moved":
         return `The keys were reset on another device. Pair ${here} again.`;
+      case "update":
+        return `Another device uses a newer version of Nura. Update Nura on ${here} before you reset the keys.`;
     }
   }
   return sayPairing(raw);

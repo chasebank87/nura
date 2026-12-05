@@ -6,15 +6,16 @@
 #
 # Steps:
 #   1. Build number: N from --build-number, or one more than the highest of the builds App Store Connect
-#      has for the app and bundle.iOS.bundleVersion. It is written to src-tauri/tauri.conf.json,
-#      src-tauri/gen/apple/project.yml and src-tauri/gen/apple/nura_iOS/Info.plist. Commit that change.
+#      has for the app and bundle.iOS.bundleVersion. A number App Store Connect already has is refused.
+#      It is written to src-tauri/tauri.conf.json, src-tauri/gen/apple/project.yml and
+#      src-tauri/gen/apple/nura_iOS/Info.plist. Commit that change.
 #   2. `tauri ios build --archive-only` makes the archive (Xcode's automatic signing, Apple Development).
 #   3. `xcodebuild -exportArchive` signs it for the App Store with manual signing: the profile in
 #      PROFILE_NAME and the Apple Distribution certificate whose key is only in the release keychain. That
 #      keychain goes first in the search list for the export alone, and the list is put back on exit.
 #   4. Checks of the .ipa: bundle id, display name Nura, the build number and version, the mascot icon,
-#      ITSAppUsesNonExemptEncryption false, the profile and certificate it was signed with, and for a sync
-#      build (NuraCloudKit) the remote-notification background mode, aps-environment production and the
+#      ITSAppUsesNonExemptEncryption false, the profile and certificate it was signed with, and sync:
+#      NuraCloudKit true, the remote-notification background mode, aps-environment production and the
 #      iCloud container.
 #   5. Unless --no-upload: `altool --validate-app`, then `altool --upload-app` with the App Store Connect
 #      API key, then the API is polled until the build's processing state is VALID.
@@ -22,7 +23,8 @@
 # Needs: Xcode, bun, the rustup toolchain with the aarch64-apple-ios target, and in ASC_DIR
 # (~/.appstoreconnect): key_id, issuer_id, private_keys/AuthKey_<key_id>.p8 and
 # release-keychain-password. The API key can't use cloud-managed certificates, so the export always signs
-# manually. Secrets are never printed: the issuer id is removed from altool's output.
+# manually. Secrets are never printed: the issuer id is removed from altool's output before it is shown or
+# saved, and the keychain password goes to `security` on its standard input, not in its arguments.
 #
 # Settings, with their defaults: OUT_DIR (a new temporary folder), ASC_DIR, ASC_APP_ID (6843207242),
 # RELEASE_KEYCHAIN (~/Library/Keychains/nura-release.keychain-db), PROFILE_NAME
@@ -39,7 +41,7 @@ while [[ $# -gt 0 ]]; do
     --build-number) build_number="${2:?--build-number needs a number}"; shift 2 ;;
     --no-upload) upload=0; shift ;;
     --repo) repo="$(cd "${2:?--repo needs a path}" && pwd)"; shift 2 ;;
-    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,34p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -71,8 +73,10 @@ key_id="$(tr -d ' \n' < "$asc_dir/key_id")"
 issuer="$(tr -d ' \n' < "$asc_dir/issuer_id")"
 [[ -f "$asc_dir/private_keys/AuthKey_$key_id.p8" ]] || fail "no API key file in $asc_dir/private_keys"
 [[ "$issuer" =~ ^[0-9a-f-]{36}$ ]] || fail "issuer_id isn't a UUID"
-# altool's output goes through this, so the issuer id never reaches a log.
-redact() { sed -e "s/$issuer/<issuer>/g"; }
+[[ "$keychain" != *[[:space:]]* ]] || fail "the release keychain's path has a space in it"
+# altool's output goes through this, so the issuer id never reaches the screen or a log file. The id is
+# passed in the environment and matched in any case.
+redact() { ISSUER="$issuer" perl -pe 's/\Q$ENV{ISSUER}\E/<issuer>/gi'; }
 
 # Runs a step that might wait for a password prompt. Past the limit it is stopped and reported.
 limited() {
@@ -110,12 +114,16 @@ api() {
 version="$(plutil -extract version raw -o - "$conf")"
 short="${version%%-*}"
 current="$(plutil -extract bundle.iOS.bundleVersion raw -o - "$conf")"
+# Every build number App Store Connect has for the app, one per line. A number can be used only once.
+used="$(api "builds?filter%5Bapp%5D=$app_id&fields%5Bbuilds%5D=version&limit=200" |
+  python3 -c 'import json, sys; print("\n".join(b["attributes"]["version"] for b in json.load(sys.stdin)["data"]))')"
 if [[ -z "$build_number" ]]; then
-  uploaded="$(api "builds?filter%5Bapp%5D=$app_id&fields%5Bbuilds%5D=version&limit=200" |
-    python3 -c 'import json, sys; print(max([int(b["attributes"]["version"]) for b in json.load(sys.stdin)["data"] if b["attributes"]["version"].isdigit()] or [0]))')"
+  uploaded="$(grep -E '^[0-9]+$' <<< "$used" | sort -n | tail -n 1)"
+  uploaded="${uploaded:-0}"
   build_number=$(( (uploaded > current ? uploaded : current) + 1 ))
 fi
 [[ "$build_number" =~ ^[1-9][0-9]*$ ]] || fail "the build number must be a whole number"
+! grep -qxF "$build_number" <<< "$used" || fail "App Store Connect already has build $build_number"
 say "Nura $short ($build_number), from version $version"
 
 # The same number in all three places that hold it. `tauri ios init` makes Info.plist from project.yml.
@@ -185,12 +193,14 @@ cat > "$options" << EOF
 </plist>
 EOF
 
-# The search list as it is now, put back exactly on any exit.
+# The search list as it is now, put back exactly on any exit. A run that was killed before it could put the
+# list back leaves the release keychain in it, so that one is left out of the saved list.
 saved_list=()
 while IFS= read -r line; do
   line="${line#"${line%%[![:space:]]*}"}"
   line="${line#\"}"
-  saved_list+=("${line%\"}")
+  line="${line%\"}"
+  [[ "$line" == "$keychain" ]] || saved_list+=("$line")
 done < <(security list-keychains -d user)
 [[ ${#saved_list[@]} -gt 0 ]] || fail "couldn't read the keychain search list"
 restore_list() { security list-keychains -d user -s "${saved_list[@]}"; }
@@ -198,8 +208,9 @@ trap restore_list EXIT
 trap 'exit 130' INT TERM
 
 say "Unlocking the release keychain"
-limited "$step_limit" security unlock-keychain -p "$(< "$asc_dir/release-keychain-password")" "$keychain" ||
-  fail "couldn't unlock $keychain"
+# `security -i` reads the command from its standard input, so the password is never in a process's arguments.
+printf 'unlock-keychain -p %s %s\n' "$(< "$asc_dir/release-keychain-password")" "$keychain" |
+  limited "$step_limit" security -i || fail "couldn't unlock $keychain"
 security find-identity -v -p codesigning "$keychain" | grep -q "$identity_sha1" ||
   fail "the release keychain has no signing identity $identity_sha1"
 security list-keychains -d user -s "$keychain" "${saved_list[@]}"
@@ -282,15 +293,15 @@ entitled() { plutil -extract "$1" raw -o - "$out/entitlements.plist" 2> /dev/nul
 [[ "$(entitled application-identifier)" == "$team.$bundle_id" ]] || fail "wrong application-identifier"
 [[ "$(entitled get-task-allow)" != true ]] || fail "get-task-allow is on"
 [[ "$(entitled beta-reports-active)" == true ]] || fail "beta-reports-active is off, so TestFlight refuses it"
-if [[ "$(value NuraCloudKit)" == true ]]; then
-  [[ "$(entitled aps-environment)" == production ]] || fail "aps-environment is '$(entitled aps-environment)'"
-  [[ "$(entitled com\\.apple\\.developer\\.icloud-container-identifiers.0)" == "$container" ]] ||
-    fail "the iCloud container is missing"
-  plutil -extract com\\.apple\\.developer\\.icloud-services xml1 -o - "$out/entitlements.plist" | grep -q CloudKit ||
-    fail "CloudKit is missing from icloud-services"
-  plutil -extract UIBackgroundModes xml1 -o - "$info" | grep -q remote-notification ||
-    fail "the remote-notification background mode is missing"
-fi
+# Sync.swift touches CloudKit only when NuraCloudKit is true, so without it the build would ship without sync.
+expect NuraCloudKit true
+[[ "$(entitled aps-environment)" == production ]] || fail "aps-environment is '$(entitled aps-environment)'"
+[[ "$(entitled com\\.apple\\.developer\\.icloud-container-identifiers.0)" == "$container" ]] ||
+  fail "the iCloud container is missing"
+plutil -extract com\\.apple\\.developer\\.icloud-services xml1 -o - "$out/entitlements.plist" | grep -q CloudKit ||
+  fail "CloudKit is missing from icloud-services"
+plutil -extract UIBackgroundModes xml1 -o - "$info" | grep -q remote-notification ||
+  fail "the remote-notification background mode is missing"
 say "The .ipa passed its checks: $ipa"
 
 # --- 5. Validate, upload, wait for processing -------------------------------------------------------------
@@ -301,8 +312,8 @@ if [[ $upload == 0 ]]; then
 fi
 altool() {
   local code=0
-  xcrun altool "$@" -t ios --apiKey "$key_id" --apiIssuer "$issuer" > "$out/altool.log" 2>&1 || code=$?
-  redact < "$out/altool.log"
+  xcrun altool "$@" -t ios --apiKey "$key_id" --apiIssuer "$issuer" 2>&1 | redact > "$out/altool.log" || code=$?
+  cat "$out/altool.log"
   return "$code"
 }
 say "Validating"

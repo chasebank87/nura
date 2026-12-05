@@ -208,6 +208,11 @@ pub fn reset(
         if !super::enabled(db)? || !link.on() {
             return Err(AppError::KeyReset { problem: "off" });
         }
+        // New zones get this build's header. A build that a newer one stopped from sending would put a lower
+        // `min_reader` there and send into them, so it is updated first (ticket 20).
+        if link.blocked() {
+            return Err(AppError::KeyReset { problem: "update" });
+        }
         let running = plan(&link.folder).is_some_and(|p| p.stage != Stage::Done);
         if running || restore::pending(&link.folder) || restore::active(db)?.is_some() {
             return Err(AppError::KeyReset { problem: "busy" });

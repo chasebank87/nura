@@ -17,7 +17,7 @@ use super::{
     blob_tests::Pieces,
     blobs::Policy,
     commands::join_finish,
-    fake_cloud::FakeCloud,
+    fake_cloud::{FakeCloud, Saved},
     folder::Folder,
     keyring::{self, Me},
     keys::{SyncKeys, Zone},
@@ -447,6 +447,26 @@ fn a_reset_needs_the_passphrase_icloud_and_every_document_here_and_one_device_wi
 }
 
 /// A crash at any point of a reset leaves the old keys or the new, never a mix.
+#[test]
+fn a_device_that_must_update_cant_reset_the_keys() {
+    // A reset writes this build's zone header into new zones, so an older build could leave a zone whose
+    // `min_reader` a newer build raised and send into the new one. It is asked to update first.
+    let (cloud, keys, mut a, _b, _c, ann, _doc) = three();
+    let data = a.vault.current_sync_keys().unwrap();
+    let newer = record::ZoneHeader { min_reader: record::MIN_READER + 1, ..record::ZoneHeader::current() };
+    let sealed = record::seal_header(&data, &newer).unwrap();
+    let tag = cloud.get(&sealed.zone, &sealed.name).map(|s| s.tag);
+    assert!(matches!(cloud.save(&sealed.zone, &sealed.name, sealed.bytes, tag), Saved::Done(_)));
+    rounds(&mut [&mut a], &keys, now(), 2);
+    assert_eq!(a.problem().as_deref(), Some("update_needed"));
+    assert_eq!(
+        rekey::reset(&mut a.vault, &a.link, &keys, GOOD, now()).err(),
+        Some(AppError::KeyReset { problem: "update" })
+    );
+    assert_eq!(a.generation(), 1, "nothing changed");
+    assert_eq!(a.ssn(&ann, GOOD).unwrap(), SSN_KEPT);
+}
+
 #[test]
 fn a_reset_cut_short_anywhere_finishes_or_rolls_back() {
     // Before the commit point: the staged folder goes, and the vault is as it was.
