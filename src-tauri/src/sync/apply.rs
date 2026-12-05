@@ -315,7 +315,9 @@ fn write_group(
     }
     // One resolver before commit: types that lost their name hand over their records, folder cycles are
     // cut, and children follow a trashed owner. Foreign keys are checked at commit.
-    repair::follow_redirects(&applying.tx)?;
+    if records.iter().any(|(_, r)| repair::follows(&r.table)) {
+        repair::follow_redirects(&applying.tx)?;
+    }
     if records.iter().any(|(_, r)| r.table == "folder") {
         repair::folder_cycles(&applying.tx)?;
     }

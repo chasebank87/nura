@@ -76,3 +76,11 @@ Left open:
 - Notices have no "seen" state or removal yet. That belongs with the Settings UI (ticket 12).
 
 OCR delegate review (workspace): 9 reviewable files reviewed (`records/mod.rs`, `records/trash.rs`, `sync/apply.rs`, `sync/classes.rs`, `sync/commands.rs`, `sync/mod.rs`, `sync/record.rs`, `sync/repair.rs`, `vault/db.rs`). Test files and two other tickets' notes were excluded by default. No Medium or higher findings.
+
+### 2026-12-04, agent: independent review of tickets 06 and 07
+
+I found no Critical or High defect in this ticket's commit. The review notes and the two fixes, both in ticket 07's redirect code, are in `07-collisions-and-repairs.md`. These Medium items for this ticket are still open:
+
+- A remote expiry purge cascades to live records that need the purged row, including NOT NULL type links. The local purge would refuse with `InUse`. See ticket 07's note for the case where a type that lost its name and then expired takes an offline device's new activity with it.
+- `purge_row` leaves `document_link` rows that name the purged record by `kind` and `record_id`.
+- A tombstone for a row this device never had leaves nothing behind. Ticket 09 has to keep the server copy at least as strong as any tombstone, as the fake cloud's merge-then-save does.

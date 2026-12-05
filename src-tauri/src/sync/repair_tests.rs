@@ -419,3 +419,47 @@ fn the_repairs_migration_is_additive_and_idempotent_on_a_vault_from_the_previous
     assert_eq!(everything(&opened), before);
     db::close(opened).unwrap();
 }
+
+#[test]
+fn a_losing_type_restored_later_keeps_the_activities_logged_with_it() {
+    let cloud = FakeCloud::new();
+    let (mut a, mut b) = pair(&cloud);
+    let mut types = vec![];
+    for (replica, name) in [(&mut a, "Webinar"), (&mut b, "webinar")] {
+        types.push(
+            activity_types::save(&mut replica.db, None, row! { "name" => name }, None).unwrap().id.unwrap(),
+        );
+    }
+    let first = clock(&a, "activity_type", &types[0], "created_at")
+        < clock(&b, "activity_type", &types[1], "created_at");
+    let (keeper, loser) = if first { (&types[0], &types[1]) } else { (&types[1], &types[0]) };
+    meet(&mut a, &mut b, true);
+    assert!(!live(&a.db, "activity_type", loser));
+    // The user frees the name, brings the losing type back from Trash and logs an activity with it.
+    edit(&mut a.db, "activity_type", keeper, row! { "name" => "Webinar (live)" });
+    let batch = value(&a.db, "activity_type", loser, "deleted_batch").as_str().unwrap().to_owned();
+    records::restore(&mut a.db, &batch).unwrap();
+    let logged = add(&mut a.db, "activity", row! { "type_id" => loser, "date" => "2026-12-02" });
+    settle(&mut [&mut a, &mut b]);
+    for replica in [&a, &b] {
+        assert!(live(&replica.db, "activity_type", loser), "{}", replica.name);
+        assert_eq!(
+            value(&replica.db, "activity", &logged, "type_id"),
+            loser.as_str(),
+            "{}: a type that is live again keeps its activities",
+            replica.name
+        );
+        healthy(replica);
+    }
+    assert_same(&a, &b);
+}
+
+#[test]
+fn only_batches_that_touch_types_or_their_records_follow_redirects() {
+    for table in ["activity_type", "plan_type", "activity", "plan", "customer_interest"] {
+        assert!(repair::follows(table), "{table}");
+    }
+    for table in ["customer", "policy", "task", "folder", "document", "setting"] {
+        assert!(!repair::follows(table), "{table}");
+    }
+}

@@ -162,15 +162,38 @@ fn references(table: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// Whether a batch with a record of this table can need `follow_redirects`: it brings a type, which can
+/// lose its name, or a record that names a type. Other batches skip the scan of every redirect.
+pub fn follows(table: &str) -> bool {
+    matches!(table, "activity_type" | "plan_type") || TYPED.contains(&table)
+}
+
+/// The tables whose records name a type.
+const TYPED: &[&str] = &["activity", "plan", "customer_interest"];
+
 /// Moves every record that names a type that lost its name, in Trash or not, to the type that kept it.
-/// A moved row that now breaks a pair rule goes through `make_room` like any other.
+/// A moved row that now breaks a pair rule goes through `make_room` like any other. A losing type that is
+/// live again, because someone brought it back from Trash after freeing the name, keeps its records.
 pub fn follow_redirects(tx: &Connection) -> Result<()> {
     let redirects: Vec<(String, String, String)> = tx
         .prepare_cached("SELECT tbl, from_id, to_id FROM sync_redirect")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (table, from, to) in redirects {
-        for (child, column) in references(&table) {
+        let kind = match table.as_str() {
+            "activity_type" => "activity_type",
+            "plan_type" => "plan_type",
+            _ => continue,
+        };
+        let live = records::count(
+            tx,
+            &format!("SELECT count(*) FROM {kind} WHERE id = ?1 AND deleted_at IS NULL"),
+            [&from],
+        )?;
+        if live > 0 {
+            continue;
+        }
+        for (child, column) in references(kind) {
             for kid in records::ids_any(tx, child, column, &from)? {
                 let mut after = records::image(tx, child, &kid)?;
                 after.insert((*column).to_owned(), Value::String(to.clone()));
