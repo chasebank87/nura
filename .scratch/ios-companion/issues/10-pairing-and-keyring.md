@@ -30,3 +30,50 @@ A second device gets the vault identity from an existing device without the vaul
 ## Notes
 
 Files: new `src-tauri/src/sync/{pairing.rs,keyring.rs,device.rs}`, `src-tauri/src/vault/mod.rs`, `src-tauri/src/vault/backup/restore.rs`, `src-tauri/swift/Sync.swift` (rendezvous record, Keychain nonce), new `src/lib/settings/Devices.svelte`.
+
+## Comments
+
+### 2026-12-05, agent: built (commit afee582)
+
+What I built:
+
+- `sync/pairing.rs`: the protocol, with the rendezvous behind a `Rendezvous` trait. The member's pairing code is `NURA1` plus uppercase hex (QR alphanumeric mode): version, a 16-byte pairing id, a 256-bit one-time secret, the member's ephemeral X25519 key and the time. The new device writes a hello record (its ephemeral key, then its name and platform sealed under a key from the secret). Both sides derive the 6-digit code and the session key with HKDF over X25519 plus the secret, salted with the transcript hash (id, both keys, time, hello). The user types the code shown on the new device into the member. A match seals `keys.json` without `touch` (XChaCha20-Poly1305, AAD bound to the transcript) into a seal record. The new device still needs the passphrase to open it, and the passphrase check counts toward the usual delay rules.
+- Rendezvous: one CloudKit zone in the private database, named by a fixed hash, with record names `HMAC(secret, purpose | id)`. The new device deletes the seal as soon as it reads it. The hello stays until the code expires, so a second use of the code finds the name taken (`pair_used`). The member deletes both records at expiry: the open pairing on its next poll, ended pairings through the worker (`pairing::retire` and `tidy`), and anything a quit left behind through a sweep at launch and at each new code (records older than 5 minutes).
+- Failures: a wrong code ends the pairing on both sides (`pair_wrong_code` on the member; the new device gets a sealed refusal, `pair_refused`). An old code fails with `pair_expired` on both sides. A reused one fails with `pair_used`. Each has its own plain message (`sayPairing`).
+- `sync/keyring.rs`: the keyring record (name `HMAC(name key, "keyring")`, sealed under the record key and padded like any record). It holds members by device id (name, platform, added clock, change clock, removed flag) and the passphrase wrap with its clock. It merges per entry by clock, keeps unknown fields, and goes through the outbox and inbox like the header. Turning sync on puts no wrap in it, so an old wrap (for example from a restored backup) never goes over a newer one. A passphrase change or reset with sync on writes the new wrap. The worker hands a newer wrap to `Vault::adopt_wrap`, which keeps Touch ID and checks the Argon2 bounds. Receipts now name the sending device from the keyring.
+- `sync/device.rs`: a random nonce in the vault (`sync_device`) and in this device's Keychain (`AfterFirstUnlockThisDeviceOnly`, data protection keychain, `kSecAttrSynchronizable` false, never iCloud Keychain), checked at every unlock with sync on. The Keychain item is named by vault id plus a hash of the vault folder. A mismatch gives the vault a new device id and nonce, and it joins the keyring as a new member. A build without the iCloud entitlement skips the check. The live run showed why the folder belongs in the name: two folders of one vault on one Mac kept taking each other's nonce.
+- `Vault::join` and `commands::join_finish`: the new device writes `keys.json`, makes an empty `records.db`, turns on sync without stamping anything (`sync::enable_joined`), clears any old `sync/` state and starts the transport on the member's zones. Its default plan and activity types carry no clocks, so the member's edits to them win (tested).
+- Joining by backup: restoring a backup and turning on sync uses the same zone names, and `turn_on` now enters this device in the keyring and runs the device check, so the restored copy gets its own id.
+- UI: Setup shows "Join a vault" (pairing code or backup) when the build can reach iCloud, and keeps "Restore a backup" otherwise, so the release build looks the same. `Join.svelte` takes the code by paste or a text file (the camera is ticket 18). Settings > Sync shows `Devices.svelte` once sync is on: the device list with Remove, and "Add a device" with the QR code (drawn from the `qrcode` crate's module grid, no image features), the text, Copy, and the code entry.
+- Swift (`Sync.swift`): `ns_pair_put/get/delete/sweep`, `ns_nonce_get/set` and `ns_device_name`. Calls wait for CloudKit up to 30 seconds off the main thread.
+- `live.rs` (feature `live`, never in a release build) drives the two-Mac check through the same functions the commands call. `scripts/mac-sync-dev.sh` takes `NURA_FEATURES=live`.
+
+Test evidence:
+
+- `cargo test`: 644 passed, 0 failed, 7 ignored. New: `pairing::tests` (7: identity after confirmation and seal deleted; wrong code ends both sides and never reads the identity; expiry on both sides deletes the records; second use fails during and after success; a forged hello or changed seal is refused; code text round trip; ended pairings cleaned at expiry; QR), `keyring::tests` (3), `device::tests` (1), and `pairing_tests` (4, two Macs with real vault folders, the fake cloud and the stand-in engine): a paired Mac gets every customer and opens the SSN, keeps the member's edit to a default type and stamps nothing; a passphrase change on A unlocks B with the new one after sync; a folder copied to another Mac, and a second folder on the same Mac, each get a new device id while the original keeps its own; a member with sync off offers nothing. In one full run `sync::tests::capture_keeps_writes_fast` (a CPU-time ratio test) failed under load. It passed alone 3 of 3 times and in the earlier full run.
+- `clippy --all-targets -D warnings` with and without `--features live`, `fmt --check`, `bun run check` (0 errors, 0 warnings) and `bun test scripts` (89 pass) are clean. `tauri ios build --target aarch64-sim --debug` and `scripts/mac-sync-dev.sh` succeeded. Homebrew's `node` broke during the session (missing `libllhttp.9.4.dylib`), so both builds ran with a `node` symlink to `bun` from a lease.
+
+Live, two (and three) copies of the dev build on this Mac's iCloud with separate `NURA_DATA_DIR`, driven by `live.rs`:
+
+- Pairing end to end through the CloudKit rendezvous: offer to `finish` took about 6 seconds. 20 seconds later the new copy had both customers, opened the SSN (`ssn_ok: true`), listed 2 devices, had nothing pending and its own device id. The member listed 2 devices after its next 60-second pull.
+- Wrong code: `pair_wrong_code` on the member, `pair_refused` on the new device. The hello and the refusal were gone 15 seconds after the code expired (worker cleanup).
+- Second use after success: `pair_used`.
+- Expiry: after 5 minutes, `pair_expired` on both and on a new join, and both records were gone.
+- Relaunch sweep deleted hellos left by earlier pairings.
+- Passphrase change on A: about 80 seconds later B refused the old passphrase and opened with the new one, with the SSN still readable.
+- Device ids and the Keychain nonce stayed the same across relaunches (`nonce_match: true`).
+
+Pending beta:
+
+- "A vault folder copied to another Mac by hand gets a new device id": a second Mac has its own Keychain. Tested with the fake Keychain per machine and, live, as a second folder on this Mac. The real other-Mac run needs a second Mac.
+- The camera scan of the QR code (ticket 18) and pairing an iPhone or iPad (the Simulator has no CloudKit with Advanced Data Protection).
+- Pairing two physical Macs (Universal Clipboard or a text file carries the code between them).
+
+Left open:
+
+- Medium: if `join_finish` fails after `Vault::join` made the vault (for example a full disk while starting sync), the device has an empty vault with sync off. Turning sync on from Settings would then seed its default types with fresh clocks. Delete the data folder and join again for now.
+- Medium: when a CloudKit call takes more than 30 seconds, Rust treats it as offline while the call may still finish. A late hello or seal then waits for expiry, and the user starts again.
+- Removing a device only takes it off the list, as the spec says. Revocation is re-keying (ticket 19).
+- The live runs left test zones from these vaults in the development iCloud environment and a few nonce items in this Mac's data protection Keychain (service `com.chasebank87.nura.device`).
+
+OCR delegate review (workspace): 28 reviewable files, all reviewed. `Cargo.lock`, `transport_tests.rs` and `pairing_tests.rs` were excluded by default. Fixed during the work (High): the Keychain nonce was named by vault id only, so two folders of one vault on one device took a new device id at every unlock. No other Critical or High findings. The two Medium items above are still open.
