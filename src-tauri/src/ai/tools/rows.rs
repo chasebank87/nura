@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{
     Code, Config, Ctx, Mcp, Tool, args,
     coarse::{self, Field, Line},
-    kinds::{Kind, Of, Recipe, Records},
+    kinds::{self, Kind, Of, Recipe, Records},
     refuse, schema as s,
 };
 use crate::{
@@ -94,7 +94,8 @@ fn rows(ctx: &Ctx, input: Value) -> Result<Sent> {
     }
     let config = Config::read(ctx.db())?;
     let own = own_scope(&set);
-    let agent_own = kind.agent_own(&set.lineage);
+    let book_wide = kinds::book_wide(&set);
+    let agent_own = kind.agent_own(&set.lineage, book_wide);
     // Withheld and person-scoped sets take the suppressed path below, after the same work as any call.
     let suppressed = set.withheld || (set.person_scoped && !own);
     if !suppressed && (kind.count_only() || (!agent_own && !own)) {
@@ -146,7 +147,7 @@ fn rows(ctx: &Ctx, input: Value) -> Result<Sent> {
         sort: set.sort.clone(),
         withheld: false,
         person_scoped: set.person_scoped,
-        scope: Some(json!({ "view": a.set, "call": ctx.call }).to_string()),
+        scope: Some(json!({ "view": a.set, "call": ctx.call, "book_wide": book_wide }).to_string()),
     };
     let handle = ctx.mint(Prefix::Set, Target::Set(view))?;
     for (i, line) in lines.iter_mut().enumerate() {

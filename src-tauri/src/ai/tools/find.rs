@@ -241,7 +241,7 @@ fn find(ctx: &Ctx, input: Value) -> Result<Sent> {
         return refuse(Code::TooManyFilters);
     }
 
-    let agent_own = kind.agent_own(&lineage);
+    let agent_own = kind.agent_own(&lineage, scope.is_none());
     let link = if agent_own { Link::Unlinked } else { Link::Person };
     let pin = agg::pin(ctx.batch, &ctx.conversation, ctx.today)?;
     let Some(copy) = agg::read(ctx.db(), &pin, link)? else { return stale(ctx) };
@@ -277,6 +277,8 @@ fn find(ctx: &Ctx, input: Value) -> Result<Sent> {
         Some(Scope::One { entry, .. }) if !direct => {
             linked.push(records.customers_of(entry.handle.prefix(), &entry.target).len())
         }
+        // A row of a book-wide view, such as one seminar: the customers behind that one record.
+        Some(Scope::Row { kind: of, id, .. }) if !direct => linked.push(records.people_of(*of, id).len()),
         Some(Scope::Set { set, .. }) => {
             let customers: BTreeSet<String> = set
                 .members

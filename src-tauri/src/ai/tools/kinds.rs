@@ -159,11 +159,14 @@ impl Kind {
     }
 
     /// Whether a set of this kind with this lineage is agent-own: its records can't link to a customer.
-    /// Decided from the lineage only, never from the members (`tools.md` §5.2).
-    pub fn agent_own(self, lineage: &[String]) -> bool {
+    /// Decided from the lineage and whether the set is book-wide, never from the members (`tools.md` §5.2).
+    /// An event, task, activity or document set made `of:` a record or another set reaches customers
+    /// through that scope, such as one client's seminars, so it is person-bearing whatever its filters.
+    pub fn agent_own(self, lineage: &[String], book_wide: bool) -> bool {
         let has = |p: &str| lineage.iter().any(|l| l == p);
         match self {
             Kind::Plan | Kind::PlanType | Kind::ActivityType | Kind::TaskGroup => true,
+            _ if !book_wide => false,
             Kind::Event => lineage.iter().any(|l| l.starts_with("kind=") && l != "kind=meeting"),
             Kind::Task => has("linked=none"),
             Kind::Activity => has("link_kind=none"),
@@ -1962,6 +1965,19 @@ pub fn live_members(db: &Connection, conversation: &str, set: &Set) -> Result<Op
         Ok(found) => Ok(found),
         Err(Code::ToolFailed) => Err(AppError::Storage),
         Err(_) => Ok(None),
+    }
+}
+
+/// Whether a set was made book-wide: by `find` with no `of:`, by a book tool, or as a row view of a
+/// book-wide set (`rows` notes it in the view's scope).
+pub fn book_wide(set: &Set) -> bool {
+    if let Some(recipe) = Recipe::of_set(set) {
+        return recipe.of.is_none();
+    }
+    let scope: Value = set.scope.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    match scope.get("view") {
+        Some(_) => scope["book_wide"] == true,
+        None => true,
     }
 }
 

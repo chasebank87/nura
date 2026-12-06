@@ -397,6 +397,24 @@ fn a_base_of_10_hides_every_cell_and_a_base_of_11_releases() {
 }
 
 #[test]
+fn a_breakdown_blocked_by_its_own_predicates_or_a_day_window_names_no_group() {
+    // Only an `in:` set's caller lists every group of the book. Any other blocked call lists none, since
+    // the groups seen in a narrow population would say where its few people are.
+    let base = Ask { by: vec![Axis::Status], ..ask("book_breakdown", "customers") };
+    let data = Data {
+        cells: vec![people(vec![status(Status::Client)], 1)],
+        unknown: Some(people(vec![], 0)),
+        total: people(vec![], 1),
+    };
+    let terms = vec!["a=1".to_owned(), "b=1".to_owned(), "c=1".to_owned()];
+    for a in [Ask { terms, ..base.clone() }, Ask { when: When::Window(Window::Last7Days), ..base.clone() }] {
+        let released = release(&mut Ledger::default(), &a, &data, far).unwrap();
+        assert_eq!(released.status, Outcome::Suppressed);
+        assert_eq!(to_json(&released.data), json!({"cells": [], "total": {"lt": 11}, "unknown": {"lt": 11}}));
+    }
+}
+
+#[test]
 fn person_scoped_and_withheld_inputs_give_the_same_suppressed_envelope() {
     let base = Ask { by: vec![Axis::Status], scope: "s_abcdef".into(), ..ask("book_breakdown", "customers") };
     let cells = vec![people(vec![status(Status::Lead)], 30), people(vec![status(Status::Client)], 3)];

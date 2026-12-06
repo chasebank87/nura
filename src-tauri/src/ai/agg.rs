@@ -857,8 +857,13 @@ fn run<T: Figure>(
         })
         .collect();
     let chart = Some(chart(data, unknown));
+    if blocked && !(ask.withheld || ask.person_scoped) {
+        // Too many predicates or a day window: the groups seen in that population would say who is in it.
+        return Ok((Release { chart, ..blank(ask, Outcome::Suppressed) }, false));
+    }
     if blocked {
-        // The same shape as a release, every cell hidden: the groups the call would have had, never which.
+        // Inside a withheld or person-scoped set: the same shape as a release, every cell hidden. The caller
+        // lists every group of the whole book (`book::all_values`), so which groups appear says nothing.
         let under = || Cell::released(None);
         let groups = data.cells.iter().map(|c| Group { at: c.at.clone(), value: under() }).collect();
         let data = Breakdown { cells: groups, total: under(), unknown: unknown_at.map(|_| under()) };

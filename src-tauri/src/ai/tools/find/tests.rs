@@ -711,6 +711,86 @@ fn bad_find_input_gets_a_fixed_code() {
     );
 }
 
+#[test]
+fn an_event_set_made_of_a_client_or_of_people_is_person_bearing_whatever_its_kind() {
+    let mut db = vault(ONE);
+    let talk = conversation(&mut db);
+    let p = chip(&mut db, &talk, Prefix::Person, "w00");
+    let theirs =
+        step(&mut db, &talk, "find", json!({ "kind": "event", "of": p, "where": [{ "kind": "seminar" }] }));
+    let off = json!({ "status": "error", "error": "off_in_restricted_config" });
+    let rows = |db: &mut Connection, s: &str| {
+        step(db, &talk, "rows", json!({ "set": s, "fields": ["kind", "month"], "limit": 5 }))
+    };
+    assert_eq!(rows(&mut db, &set(&theirs)), off, "one client's seminars are their own rows");
+    full(&db);
+    let theirs =
+        step(&mut db, &talk, "find", json!({ "kind": "event", "of": p, "where": [{ "kind": "seminar" }] }));
+    assert_eq!(count(&theirs), "1");
+    assert_eq!(rows(&mut db, &set(&theirs))["data"]["rows"].as_array().unwrap().len(), 1);
+
+    let fresh = conversation(&mut db);
+    let clients =
+        step(&mut db, &fresh, "find", json!({ "kind": "person", "where": [{ "status": "client" }] }));
+    let seminars = step(
+        &mut db,
+        &fresh,
+        "find",
+        json!({ "kind": "event", "of": set(&clients), "where": [{ "kind": "seminar" }] }),
+    );
+    let refused =
+        step(&mut db, &fresh, "rows", json!({ "set": set(&seminars), "fields": ["kind"], "limit": 5 }));
+    assert_eq!(refused, json!({ "status": "error", "error": "rows_need_person_scope" }));
+    // A book-wide set of seminars is still the agent's own.
+    let book = step(&mut db, &fresh, "find", json!({ "kind": "event", "where": [{ "kind": "seminar" }] }));
+    assert_eq!(count(&book), json!(2));
+    let all = step(&mut db, &fresh, "rows", json!({ "set": set(&book), "fields": ["kind"], "limit": 5 }));
+    assert_eq!(all["data"]["rows"].as_array().unwrap().len(), 2, "{all:#}");
+}
+
+#[test]
+fn people_of_one_row_of_a_book_wide_view_are_a_small_base() {
+    let mut db = vault(ONE);
+    full(&db);
+    let talk = conversation(&mut db);
+    let soon = step(
+        &mut db,
+        &talk,
+        "find",
+        json!({ "kind": "event", "where": [{ "when": "next_90_days" }, { "kind": "not_meeting" }], "sort": "date" }),
+    );
+    let view = step(&mut db, &talk, "rows", json!({ "set": set(&soon), "fields": ["kind"], "limit": 1 }));
+    let first = view["data"]["rows"][0]["ref"].as_str().unwrap().to_owned();
+    // The first row is the workshop six people registered for.
+    let people = step(&mut db, &talk, "find", json!({ "kind": "person", "of": first }));
+    assert_eq!(count(&people), "withheld");
+    let rows = step(
+        &mut db,
+        &talk,
+        "book_breakdown",
+        json!({ "measure": "customers", "in": set(&people), "by": ["county"] }),
+    );
+    assert_eq!(rows["status"], "suppressed");
+}
+
+#[test]
+fn the_restricted_prompts_example_tokens_render() {
+    let mut db = vault(ONE);
+    full(&db);
+    let talk = conversation(&mut db);
+    let p = chip(&mut db, &talk, Prefix::Person, "three");
+    let theirs = step(&mut db, &talk, "find", json!({ "kind": "policy", "of": p }));
+    let prompt = crate::ai::agent::SYSTEM_RESTRICTED;
+    for (example, token) in [
+        ("⟦p_abc234.policies.policy_number⟧", format!("{p}.policies.policy_number")),
+        ("⟦s_abc234.each.status⟧", format!("{}.each.status", set(&theirs))),
+    ] {
+        assert!(prompt.contains(example), "{example}");
+        let shown = render_token::render(&db, &talk, &token).unwrap();
+        assert!(matches!(shown, Rendered::List { ref items, .. } if items.len() == 3), "{token}: {shown:?}");
+    }
+}
+
 // ---- Turns with the fake model ----
 
 mod turns {

@@ -123,3 +123,12 @@ Deviations and simplest readings:
 - Egress: `plan_type.active`, `activity_type.active`, `plan.plan_year`, `plan.retired_on`, `task.source_kind`, `document_link.kind` and `document.category` gained Dimension uses; `document` and `folder` are reachable with names Local.
 - Pasteboard type: `application/x-nura-provenance`, through the webview's `DataTransfer`, no Swift hook. The manual check on a Mac and an iPhone wasn't run here and is still to do.
 
+
+### 2026-12-06: review fixes
+
+An OCR review of f14505d found these, now fixed with tests:
+
+- An event, task, activity or document set made `of:` a client or a set of people counted as agent-own when its filters said so, such as `find(event, of: p_, kind: seminar)`. Its rows then came back in the restricted config and in exact order. §5.2 says only a book-wide set can be agent-own, so `Kind::agent_own` now takes whether the set is book-wide, and a row view records it. Test: `an_event_set_made_of_a_client_or_of_people_is_person_bearing_whatever_its_kind`.
+- A `find` scoped `of:` one row of a book-wide view, such as one workshop with 6 people, skipped the small-base rule of item 12. The set now counts as withheld. Test: `people_of_one_row_of_a_book_wide_view_are_a_small_base`.
+- A blocked release listed the groups seen in its population. Only a call `in:` a withheld or person-scoped set does that now, since its caller lists every group of the book. Any other blocked call lists none, as before this ticket. No book tool reaches that path today, so the test is in `agg`: `a_breakdown_blocked_by_its_own_predicates_or_a_day_window_names_no_group`.
+- The restricted system prompt's example `⟦s_abc234.each.standing⟧` rendered "Nura can't show that", since `standing` is a Coarse word and not a renderable field. It now reads `each.status`. Test: `the_restricted_prompts_example_tokens_render`.

@@ -90,7 +90,7 @@ pub const SYSTEM: &str = system!();
 /// The prompt in the restricted release config, where some tools answer `off_in_restricted_config`.
 pub const SYSTEM_RESTRICTED: &str = system!(
     "- When a tool returns \"off_in_restricted_config\", don't call it again. Answer with tokens and show() so the app shows the details on the device.\n",
-    "- describe() on a person and a person's own rows() are off here. For one client, write tokens such as ⟦p_abc234.policies.policy_number⟧ or ⟦s_abc234.each.standing⟧, or call show(p_abc234).\n"
+    "- describe() on a person and a person's own rows() are off here. For one client, write tokens such as ⟦p_abc234.policies.policy_number⟧ or ⟦s_abc234.each.status⟧, or call show(p_abc234).\n"
 );
 
 /// What a turn ended with, beyond the answer text. Stored as a fixed code in the message, never replayed.
