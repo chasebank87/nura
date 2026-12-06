@@ -287,8 +287,8 @@ pub fn name_of(heading: &str) -> Option<&'static str> {
 }
 
 /// The field of a column name whose short lead is glued on and misread, as "MorFirstName" for "MbrFirstName". It
-/// counts only when another column of the same list starts with that lead read rightly, as "MbrLastName" does, so
-/// a word that is no lead, as in "RepFirstName", stays unknown.
+/// counts only when another column of the same list is that lead and a field read rightly, as "MbrLastName" is, so
+/// a word that is no lead, as in "RepFirstName", stays unknown. "ResidentZipCd" vouches for "resident", not "res".
 pub fn name_beside(heading: &str, others: &[String]) -> Option<&'static str> {
     let whole = plain(heading);
     LEADS
@@ -296,7 +296,7 @@ pub fn name_beside(heading: &str, others: &[String]) -> Option<&'static str> {
         .filter(|l| {
             others.iter().any(|o| {
                 let o = plain(o);
-                o != whole && o.starts_with(**l) && named(&o).is_some()
+                o != whole && o.strip_prefix(**l).is_some_and(|after| named(after).is_some())
             })
         })
         .find_map(|l| {
@@ -1283,6 +1283,10 @@ mod tests {
         assert_eq!(name_beside("MorFirstName", &list[1..]), None, "no column starts with Mbr");
         assert_eq!(name_beside("MbrFirstName", &list), None, "read rightly, name_of knows it");
         assert_eq!(name_beside("M0rFirstName", &list), None);
+        let resident: Vec<String> = ["Resident ZipCd", "RepFirstName"].map(String::from).to_vec();
+        assert_eq!(name_beside("RepFirstName", &resident), None, "Resident is not the lead Res");
+        let res: Vec<String> = ["ResZipCd", "RepFirstName"].map(String::from).to_vec();
+        assert_eq!(name_beside("RepFirstName", &res), Some("first_name"), "a Res column vouches for Res");
     }
 
     /// A town column alone is no address, so a list with City and no street never writes a town as an address.
