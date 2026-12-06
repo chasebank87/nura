@@ -5,9 +5,11 @@
 //! - `wire` has the only types a request body can hold.
 //! - `outbound` builds the four kinds of request body.
 //! - `handles` mints, stores and resolves the handles of each conversation.
+//! - `agg` is the release policy for aggregates and the only maker of a `Cell`.
 //!
 //! Nothing sends a request yet.
 
+pub mod agg;
 pub mod egress;
 pub mod handles;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.

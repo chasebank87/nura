@@ -165,6 +165,88 @@ pub fn release(batch: &Batch, ledger: Ledger, key: &str, value: &Value) -> Resul
     )
 }
 
+/// The live cells of a ledger as (key, value) text, oldest first.
+pub fn released(db: &Connection, ledger: Ledger) -> Result<Vec<(String, String)>> {
+    let (column, value) = match ledger {
+        Ledger::Conversation(id) => ("conversation_id", id),
+        Ledger::Digest(week) => ("digest_week", week),
+    };
+    let sql = format!(
+        "SELECT cell_key, value FROM ai_release WHERE {column} = ?1 AND deleted_at IS NULL ORDER BY created_at, id"
+    );
+    let found = rows(db, &sql, [value])?;
+    Ok(found
+        .into_iter()
+        .filter_map(|r| Some((r["cell_key"].as_str()?.to_owned(), r["value"].as_str()?.to_owned())))
+        .collect())
+}
+
+/// The snapshot a conversation reads: its id, its two cuts and the watermarks of the device that pinned it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pinned {
+    pub snapshot_id: String,
+    pub week_cut: String,
+    pub day_cut: String,
+    pub watermark: String,
+}
+
+/// The snapshot a live conversation is pinned to, or `None` before its first book tool.
+pub fn pinned(db: &Connection, conversation: &str) -> Result<Option<Pinned>> {
+    let row = super::live(db, CONVERSATION, conversation)?;
+    let text = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_owned);
+    Ok(match (text("snapshot_id"), text("week_cut"), text("day_cut")) {
+        (Some(snapshot_id), Some(week_cut), Some(day_cut)) => {
+            Some(Pinned { snapshot_id, week_cut, day_cut, watermark: text("watermark").unwrap_or_default() })
+        }
+        _ => None,
+    })
+}
+
+/// Pins a conversation to a snapshot. It syncs with the conversation, so every device reads the same one.
+pub fn pin(batch: &Batch, conversation: &str, pinned: &Pinned) -> Result<()> {
+    let patch = row! {
+        "snapshot_id" => pinned.snapshot_id,
+        "week_cut" => pinned.week_cut,
+        "day_cut" => pinned.day_cut,
+        "watermark" => pinned.watermark,
+    };
+    batch.update(CONVERSATION, conversation, &patch, None).map(drop)
+}
+
+/// This device's copy of the aggregate projections at a cut, as (watermark, projections). `kind` is `week`
+/// or `day`.
+pub fn snapshot(db: &Connection, cut: &str, kind: &str) -> Result<Option<(String, String)>> {
+    let found = rows(
+        db,
+        "SELECT watermark, projections FROM ai_snapshot WHERE cut = ?1 AND cut_kind = ?2",
+        [cut, kind],
+    )?;
+    Ok(found
+        .into_iter()
+        .next()
+        .and_then(|r| Some((r["watermark"].as_str()?.to_owned(), r["projections"].as_str()?.to_owned()))))
+}
+
+/// Keeps a copy for a cut. A cut has one copy on each device: a second write changes nothing.
+pub fn keep_snapshot(
+    db: &Connection,
+    cut: &str,
+    kind: &str,
+    watermark: &str,
+    projections: &str,
+) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO ai_snapshot (cut, cut_kind, watermark, projections) VALUES (?1, ?2, ?3, ?4)",
+        [cut, kind, watermark, projections],
+    )?;
+    Ok(())
+}
+
+/// Removes the copies of one kind whose cut is before `before`. Returns how many.
+pub fn drop_snapshots(db: &Connection, kind: &str, before: &str) -> Result<usize> {
+    Ok(db.execute("DELETE FROM ai_snapshot WHERE cut_kind = ?1 AND cut < ?2", [kind, before])?)
+}
+
 /// Whether a live record of a record table has this id.
 pub fn is_live(db: &Connection, table: &str, id: &str) -> Result<bool> {
     let sql = format!("SELECT count(*) FROM {} WHERE id = ?1 AND deleted_at IS NULL", super::known(table)?);

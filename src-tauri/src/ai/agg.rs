@@ -1,0 +1,951 @@
+//! The release policy for aggregates (spec §4.3, `tools.md` §5.3 and §7.4). It decides which book figures
+//! the model may see, and it is the only maker of a `Cell`. Tools, the digest and MCP all release through it.
+//!
+//! - k = 11 on distinct people. A figure with 1 to 10 people behind it goes as `{"lt": 11}`; zero stays zero.
+//! - The complement rule, secondary suppression, the rate rule, the small-base rule and the release ledger
+//!   stop a hidden group from coming back by subtraction.
+//! - A conversation reads one pinned snapshot, from a copy each device keeps at the cut.
+//! - Each release also keeps the exact figures for the local chart.
+
+use std::{collections::BTreeMap, sync::LazyLock};
+
+use chrono::{Datelike, Days, NaiveDate};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::{
+    project::{self, Projection},
+    wire::{
+        Band, Cat, Cell, Dim, Outcome, Period, Quarter, UNDER, Warning, Wire, YearMonth, Zip3, sealed,
+        wire_types,
+    },
+};
+use crate::{
+    error::{AppError, Result},
+    records::{
+        Batch,
+        assistant::{self, Pinned},
+    },
+    sync,
+};
+
+/// The smallest group a released figure may describe.
+pub const K: u64 = UNDER;
+
+/// The caption under every chart a release draws.
+pub const CAPTION: &str = "Nura saw these numbers with groups under 11 hidden.";
+
+/// A group of 1 to 10 people, the size k hides.
+fn small(people: u64) -> bool {
+    (1..K).contains(&people)
+}
+
+/// Why a call is refused. The tool gets the fixed code and the model can explain it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum Rejected {
+    /// More than two dimensions in one breakdown.
+    TooManyDims,
+    /// More than two filters in one call, or more than four predicates with the set's lineage.
+    TooManyFilters,
+    SnpWithAgeBand,
+    /// Long-term care interest with an age band or a county.
+    LtcWithAgeOrCounty,
+    /// The conversation is about one person, and this filter or dimension could point at them.
+    HasPersonBlocksFilter,
+    /// A period more than 36 months back or more than 12 months ahead.
+    PeriodOutOfRange,
+}
+
+/// The name of a dimension, without its value. A breakdown groups by these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    State,
+    County,
+    Zip3,
+    AgeBand,
+    PlanCategory,
+    SnpType,
+    CmsPlan,
+    Carrier,
+    PlanYear,
+    Month,
+    Status,
+    Standing,
+    Channel,
+    EventKind,
+    TaskPurpose,
+    Interest,
+    DocCategory,
+}
+
+impl Axis {
+    pub fn of(dim: &Dim) -> Axis {
+        match dim {
+            Dim::State(_) => Axis::State,
+            Dim::County(_) => Axis::County,
+            Dim::Zip3(_) => Axis::Zip3,
+            Dim::AgeBand(_) => Axis::AgeBand,
+            Dim::PlanCategory(_) => Axis::PlanCategory,
+            Dim::SnpType(_) => Axis::SnpType,
+            Dim::CmsPlan(_) => Axis::CmsPlan,
+            Dim::Carrier(_) => Axis::Carrier,
+            Dim::PlanYear(_) => Axis::PlanYear,
+            Dim::Month(_) => Axis::Month,
+            Dim::Status(_) => Axis::Status,
+            Dim::Standing(_) => Axis::Standing,
+            Dim::Channel(_) => Axis::Channel,
+            Dim::EventKind(_) => Axis::EventKind,
+            Dim::TaskPurpose(_) => Axis::TaskPurpose,
+            Dim::Interest(_) => Axis::Interest,
+            Dim::DocCategory(_) => Axis::DocCategory,
+        }
+    }
+
+    fn name(self) -> String {
+        serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    }
+}
+
+wire_types!(Rejected, Axis, Bucket);
+
+/// A dimension's value as a canonical predicate, such as `county=39049`.
+pub fn predicate(dim: &Dim) -> String {
+    let Ok(Value::Object(map)) = serde_json::to_value(dim) else { return String::new() };
+    map.into_iter()
+        .next()
+        .map(|(name, value)| match value {
+            Value::String(text) => format!("{name}={text}"),
+            other => format!("{name}={other}"),
+        })
+        .unwrap_or_default()
+}
+
+/// Sorts and dedups a predicate list, so the same query always has the same list.
+fn canonical(mut predicates: Vec<String>) -> Vec<String> {
+    predicates.sort();
+    predicates.dedup();
+    predicates
+}
+
+/// Checks the dimensions and filters of one call against the combination rules (`tools.md` §7.4).
+/// `has_person` is the conversation's flag.
+pub fn check_shape(by: &[Axis], filters: &[Dim], has_person: bool) -> std::result::Result<(), Rejected> {
+    if by.len() > 2 {
+        return Err(Rejected::TooManyDims);
+    }
+    if filters.len() > 2 {
+        return Err(Rejected::TooManyFilters);
+    }
+    let axes: Vec<Axis> = by.iter().copied().chain(filters.iter().map(Axis::of)).collect();
+    let has = |axis: Axis| axes.contains(&axis);
+    // A breakdown by interest has an LTC group, and one by document category has the sensitive ones.
+    let ltc = by.contains(&Axis::Interest) || filters.contains(&Dim::Interest(Cat::Ltc));
+    let sensitive = by.contains(&Axis::DocCategory)
+        || filters.iter().any(|d| matches!(d, Dim::DocCategory(c) if c.sensitive()));
+    let points_at_one =
+        has(Axis::County) || has(Axis::Zip3) || has(Axis::AgeBand) || has(Axis::SnpType) || ltc || sensitive;
+    if has_person && points_at_one {
+        return Err(Rejected::HasPersonBlocksFilter);
+    }
+    if has(Axis::SnpType) && has(Axis::AgeBand) {
+        return Err(Rejected::SnpWithAgeBand);
+    }
+    if ltc && (has(Axis::AgeBand) || has(Axis::County)) {
+        return Err(Rejected::LtcWithAgeOrCounty);
+    }
+    Ok(())
+}
+
+/// What a full predicate list allows: up to 2 release, 3 or 4 are withheld, more is refused.
+fn predicates_release(count: usize) -> std::result::Result<bool, Rejected> {
+    match count {
+        0..=2 => Ok(true),
+        3..=4 => Ok(false),
+        _ => Err(Rejected::TooManyFilters),
+    }
+}
+
+/// A day window. On a person-linked kind its count is withheld.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Window {
+    #[serde(rename = "today")]
+    Today,
+    #[serde(rename = "yesterday")]
+    Yesterday,
+    #[serde(rename = "last_7_days")]
+    Last7Days,
+    #[serde(rename = "last_30_days")]
+    Last30Days,
+}
+
+/// The time a release covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Period(Period),
+    Window(Window),
+}
+
+/// How many months back a period may reach, and how many ahead.
+const MONTHS_BACK: i32 = 36;
+const MONTHS_AHEAD: i32 = 12;
+
+fn month_index(year: u16, month: u8) -> i32 {
+    i32::from(year) * 12 + i32::from(month) - 1
+}
+
+/// Checks that a period lies within the last 36 months or at most 12 months ahead of `today`.
+pub fn check_period(period: Period, today: NaiveDate) -> std::result::Result<(), Rejected> {
+    let now = today.year() * 12 + today.month0() as i32;
+    let (first, last) = match period {
+        Period::Month(m) => (month_index(m.year(), m.month()), month_index(m.year(), m.month())),
+        Period::Quarter(q) => {
+            let first = month_index(q.year(), (q.q() - 1) * 3 + 1);
+            (first, first + 2)
+        }
+        Period::PlanYear(y) => (month_index(y.get(), 1), month_index(y.get(), 12)),
+        Period::Ytd => return Ok(()),
+    };
+    if last < now - MONTHS_BACK || first > now + MONTHS_AHEAD {
+        return Err(Rejected::PeriodOutOfRange);
+    }
+    Ok(())
+}
+
+/// The age band of a person born on `birth`, on the day `on`. Someone aged exactly 90 is in `90+`.
+pub fn age_band(birth: NaiveDate, on: NaiveDate) -> Band {
+    match on.years_since(birth).unwrap_or(0) {
+        0..=64 => Band::Under65,
+        65..=69 => Band::From65To69,
+        70..=74 => Band::From70To74,
+        75..=79 => Band::From75To79,
+        80..=84 => Band::From80To84,
+        85..=89 => Band::From85To89,
+        _ => Band::From90,
+    }
+}
+
+pub fn month_of(day: NaiveDate) -> Option<YearMonth> {
+    YearMonth::new(u16::try_from(day.year()).ok()?, u8::try_from(day.month()).ok()?)
+}
+
+pub fn quarter_of(day: NaiveDate) -> Option<Quarter> {
+    Quarter::new(u16::try_from(day.year()).ok()?, u8::try_from(day.month0() / 3 + 1).ok()?)
+}
+
+/// The largest ZIP3 area that goes as `000`.
+const ZIP3_SMALL: u64 = 20_000;
+
+/// People in each ZIP3 area, from the bundled 2020 Census table. `zip3.txt` names its source.
+static ZIP3_PEOPLE: LazyLock<BTreeMap<&'static str, u64>> = LazyLock::new(|| {
+    include_str!("zip3.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let (zip3, people) = l.split_once(' ')?;
+            Some((zip3, people.parse().ok()?))
+        })
+        .collect()
+});
+
+/// The ZIP3 of a ZIP, or `000` when its area has 20,000 people or fewer or isn't in the table.
+pub fn zip3(zip: &str) -> Option<Zip3> {
+    zip3_in(&ZIP3_PEOPLE, zip)
+}
+
+fn zip3_in(people: &BTreeMap<&str, u64>, zip: &str) -> Option<Zip3> {
+    let head = zip.get(..5).filter(|h| h.bytes().all(|b| b.is_ascii_digit()))?;
+    let area = &head[..3];
+    let kept = people.get(area).is_some_and(|n| *n > ZIP3_SMALL);
+    Zip3::parse(if kept { area } else { "000" })
+}
+
+/// What a figure counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    People,
+    Policies,
+    Tasks,
+    Activities,
+    Events,
+    Documents,
+    Dollars,
+    Rate,
+    Days,
+    Bytes,
+}
+
+impl Unit {
+    /// Whether the figure is a count of things, so a difference of 1 to 10 is a small group.
+    fn counts(self) -> bool {
+        matches!(
+            self,
+            Unit::People | Unit::Policies | Unit::Tasks | Unit::Activities | Unit::Events | Unit::Documents
+        )
+    }
+}
+
+/// The numbers a release can hold.
+pub trait Figure: sealed::Number + Serialize + DeserializeOwned + Copy {
+    const ZERO: Self;
+    fn amount(self) -> f64;
+}
+
+impl Figure for u64 {
+    const ZERO: Self = 0;
+    fn amount(self) -> f64 {
+        self as f64
+    }
+}
+
+impl Figure for i64 {
+    const ZERO: Self = 0;
+    fn amount(self) -> f64 {
+        self as f64
+    }
+}
+
+impl Figure for f64 {
+    const ZERO: Self = 0.0;
+    fn amount(self) -> f64 {
+        self
+    }
+}
+
+/// One exact figure and the distinct people behind it. For a policy, task or activity measure `people`
+/// counts the customers, not the rows. A rate's `people` is its numerator and `of` its denominator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exact<T> {
+    /// The group's value on each dimension of the breakdown.
+    pub at: Vec<Dim>,
+    pub value: T,
+    pub people: u64,
+    pub of: Option<u64>,
+}
+
+impl<T> Exact<T> {
+    pub fn new(at: Vec<Dim>, value: T, people: u64) -> Self {
+        Exact { at, value, people, of: None }
+    }
+
+    pub fn rate(at: Vec<Dim>, value: T, numerator: u64, denominator: u64) -> Self {
+        Exact { at, value, people: numerator, of: Some(denominator) }
+    }
+}
+
+/// The exact figures of one release, as the projection computed them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Data<T> {
+    pub cells: Vec<Exact<T>>,
+    /// People whose value on a dimension is missing or ambiguous, such as no county or no birth date.
+    pub unknown: Option<Exact<T>>,
+    pub total: Exact<T>,
+}
+
+/// Which snapshot a kind reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Kinds linked to a customer read the Monday copy.
+    Person,
+    /// Kinds with no customer link, and app state, read the start-of-day copy.
+    Unlinked,
+}
+
+/// One release call: its ledger key parts, its shape and what is known about its base.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub tool: String,
+    pub measure: String,
+    /// The `of:` relation path, empty for none.
+    pub path: String,
+    /// `book`, or the set the call is `in:`.
+    pub scope: String,
+    /// The figure part, such as `value`, `counted` or `base`.
+    pub part: String,
+    pub unit: Unit,
+    /// The conversation's `snapshot_id`.
+    pub snapshot: String,
+    pub by: Vec<Axis>,
+    /// The call's own filters.
+    pub filters: Vec<Dim>,
+    /// Other predicates: the `in:` set's lineage and filters outside `Dim`, such as `linked=none`.
+    pub terms: Vec<String>,
+    pub when: When,
+    pub link: Link,
+    /// Distinct people in the base population: the `in:` set plus its filters.
+    pub base: u64,
+    /// The `in:` set's count was withheld.
+    pub withheld: bool,
+    /// The `in:` set has a scope about one person in its ancestry.
+    pub person_scoped: bool,
+    /// The conversation is about one person.
+    pub has_person: bool,
+}
+
+impl Ask {
+    fn key(&self, predicates: Vec<String>) -> Key {
+        Key {
+            tool: self.tool.clone(),
+            measure: self.measure.clone(),
+            path: self.path.clone(),
+            scope: self.scope.clone(),
+            part: self.part.clone(),
+            unit: self.unit,
+            snapshot: self.snapshot.clone(),
+            predicates,
+        }
+    }
+}
+
+/// One released group: its value on each dimension and its cell.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Group<T> {
+    pub at: Vec<Dim>,
+    pub value: Cell<T>,
+}
+
+/// What the model gets from a breakdown. A hidden group still appears, as `{"lt": 11}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Breakdown<T> {
+    pub cells: Vec<Group<T>>,
+    pub total: Cell<T>,
+    /// Present when the breakdown has a dimension.
+    pub unknown: Option<Cell<T>>,
+}
+
+impl<T: sealed::Number> sealed::Sealed for Group<T> {}
+impl<T: sealed::Number + Serialize> Wire for Group<T> {}
+impl<T: sealed::Number> sealed::Sealed for Breakdown<T> {}
+impl<T: sealed::Number + Serialize> Wire for Breakdown<T> {}
+
+/// The exact figures behind a release, for the local chart only. They never go out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chart {
+    pub caption: &'static str,
+    pub figures: Value,
+}
+
+/// A release: how it went, what the model sees, and the exact chart for the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release<T> {
+    pub status: Outcome,
+    pub data: Breakdown<T>,
+    /// `None` when there was nothing to read.
+    pub chart: Option<Chart>,
+}
+
+/// A set's count as the model sees it. The shape is the same for an empty, a small and a large set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Count {
+    Released(Cell<u64>),
+    Withheld,
+}
+
+impl Serialize for Count {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Count::Released(cell) => cell.serialize(s),
+            Count::Withheld => s.serialize_str("withheld"),
+        }
+    }
+}
+
+impl sealed::Sealed for Count {}
+impl Wire for Count {}
+
+/// A count about one record the user introduced, as a bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Bucket {
+    #[serde(rename = "none")]
+    Zero,
+    #[serde(rename = "1")]
+    One,
+    #[serde(rename = "2_5")]
+    From2To5,
+    #[serde(rename = "over_5")]
+    Over5,
+}
+
+pub fn bucket(count: u64) -> Bucket {
+    match count {
+        0 => Bucket::Zero,
+        1 => Bucket::One,
+        2..=5 => Bucket::From2To5,
+        _ => Bucket::Over5,
+    }
+}
+
+/// A warning's count, under k and the small-base rule like any cell.
+pub fn warn(make: fn(Cell<u64>) -> Warning, people: u64, base: u64) -> Warning {
+    let hidden = small(people) || base < K;
+    make(Cell::released((!hidden).then_some(people)))
+}
+
+/// A ledger key (`tools.md` §5.3 item 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    pub tool: String,
+    pub measure: String,
+    pub path: String,
+    pub scope: String,
+    pub part: String,
+    pub unit: Unit,
+    pub snapshot: String,
+    /// Canonical: sorted, each once.
+    pub predicates: Vec<String>,
+}
+
+/// Whether `a` is `b` with one more predicate, or the other way round. Both are canonical.
+fn one_more(a: &[String], b: &[String]) -> bool {
+    let (long, short) = if a.len() > b.len() { (a, b) } else { (b, a) };
+    long.len() == short.len() + 1 && short.iter().all(|p| long.binary_search(p).is_ok())
+}
+
+impl Key {
+    /// Whether a released figure under `other` and one under this key could be subtracted to give a group.
+    /// They must read the same snapshot and share every other part but one. The tool doesn't count as a
+    /// part here: counts from `find`, breakdowns and presets difference against each other. Predicate lists
+    /// differ by one when one list is the other with one more predicate.
+    pub fn neighbours(&self, other: &Key) -> bool {
+        if self.snapshot != other.snapshot {
+            return false;
+        }
+        let differ = [
+            self.measure != other.measure,
+            self.path != other.path,
+            self.scope != other.scope,
+            self.part != other.part,
+            self.unit != other.unit,
+        ]
+        .into_iter()
+        .filter(|d| *d)
+        .count();
+        let same = self.predicates == other.predicates;
+        match differ {
+            0 => one_more(&self.predicates, &other.predicates) || (same && self.tool != other.tool),
+            1 => same,
+            _ => false,
+        }
+    }
+}
+
+/// A ledger row's value: the cell as the model got it, whether the ledger hid it, and for a released cell
+/// its exact figure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    cell: Value,
+    #[serde(default)]
+    by_ledger: bool,
+    value: Option<f64>,
+    people: Option<u64>,
+}
+
+/// The release ledger of one conversation, or of one week's digest. Load it before a release and save it
+/// in the same batch as the result.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Ledger {
+    entries: Vec<(Key, Entry)>,
+    /// Entries from here on aren't stored yet.
+    saved: usize,
+}
+
+impl Ledger {
+    pub fn load(db: &Connection, which: assistant::Ledger) -> Result<Self> {
+        let entries: Vec<(Key, Entry)> = assistant::released(db, which)?
+            .into_iter()
+            .filter_map(|(key, value)| {
+                Some((serde_json::from_str(&key).ok()?, serde_json::from_str(&value).ok()?))
+            })
+            .collect();
+        let saved = entries.len();
+        Ok(Ledger { entries, saved })
+    }
+
+    /// Stores the cells released since the last load or save.
+    pub fn save(&mut self, batch: &Batch, which: assistant::Ledger) -> Result<()> {
+        for (key, entry) in &self.entries[self.saved..] {
+            let key = serde_json::to_string(key).map_err(|_| AppError::Storage)?;
+            let value = serde_json::to_value(entry).map_err(|_| AppError::Storage)?;
+            assistant::release(batch, which, &key, &value)?;
+        }
+        self.saved = self.entries.len();
+        Ok(())
+    }
+
+    /// The cell already released under this exact key, and whether the ledger hid it.
+    fn answer<T: Figure>(&self, key: &Key) -> Option<(Cell<T>, bool)> {
+        let (_, entry) = self.entries.iter().find(|(k, _)| k == key)?;
+        if entry.cell.get("lt").is_some() {
+            return Some((Cell::released(None), entry.by_ledger));
+        }
+        serde_json::from_value(entry.cell.clone()).ok().map(|v| (Cell::released(Some(v)), false))
+    }
+
+    /// Whether a released neighbour differs from this figure by a group of 1 to 10.
+    fn clashes(&self, key: &Key, value: f64, people: u64) -> bool {
+        let gap = |d: f64| (1.0..K as f64).contains(&d);
+        self.entries.iter().filter(|(k, _)| k.neighbours(key)).any(|(_, e)| {
+            let by_value = key.unit.counts() && e.value.is_some_and(|v| gap((v - value).abs()));
+            let by_people = key.unit != Unit::Rate && e.people.is_some_and(|p| small(p.abs_diff(people)));
+            by_value || by_people
+        })
+    }
+
+    fn record<T: Figure>(&mut self, key: Key, cell: Cell<T>, by_ledger: bool, exact: &Exact<T>) {
+        let released = cell.value().is_some();
+        let entry = Entry {
+            cell: serde_json::to_value(cell).unwrap_or(Value::Null),
+            by_ledger,
+            value: released.then(|| exact.value.amount()),
+            people: (released && key.unit != Unit::Rate).then_some(exact.people),
+        };
+        self.entries.push((key, entry));
+    }
+}
+
+/// Whether a figure passes on its own: k on its people, the rate rule, and the complement rule against
+/// each parent (the same query with one predicate dropped). Zero stays zero.
+fn passes<T: Figure>(exact: &Exact<T>, predicates: &[String], parent: &impl Fn(&[String]) -> u64) -> bool {
+    if small(exact.people) || exact.of.is_some_and(small) {
+        return false;
+    }
+    if exact.people == 0 && exact.value.amount() == 0.0 {
+        return true;
+    }
+    (0..predicates.len()).all(|i| {
+        let mut rest = predicates.to_vec();
+        rest.remove(i);
+        parent(&rest).checked_sub(exact.people).is_none_or(|gap| !small(gap))
+    })
+}
+
+/// The rows and columns of a breakdown, as item indices. With one dimension the cells and the unknown cell
+/// form one row. With two, every row and column counts as having a total: a breakdown by one of the two
+/// dimensions could release it.
+fn lines<T>(data: &Data<T>, by: usize, unknown: Option<usize>) -> Vec<Vec<usize>> {
+    match by {
+        1 => vec![(0..data.cells.len()).chain(unknown).collect()],
+        2 => {
+            let mut out: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
+            for (i, cell) in data.cells.iter().enumerate() {
+                for (side, dim) in cell.at.iter().enumerate().take(2) {
+                    out.entry((side, predicate(dim))).or_default().push(i);
+                }
+            }
+            out.into_values().collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// Releases a breakdown, a total-only figure or a count. `parent` gives the distinct people behind a
+/// predicate list on the same snapshot, for the complement rule. The ledger gets every cell this call
+/// decides; save it in the batch that stores the result.
+pub fn release<T: Figure>(
+    ledger: &mut Ledger,
+    ask: &Ask,
+    data: &Data<T>,
+    parent: impl Fn(&[String]) -> u64,
+) -> std::result::Result<Release<T>, Rejected> {
+    run(ledger, ask, data, parent).map(|(release, _)| release)
+}
+
+/// A release, and whether the ledger hid its total.
+fn run<T: Figure>(
+    ledger: &mut Ledger,
+    ask: &Ask,
+    data: &Data<T>,
+    parent: impl Fn(&[String]) -> u64,
+) -> std::result::Result<(Release<T>, bool), Rejected> {
+    check_shape(&ask.by, &ask.filters, ask.has_person)?;
+    let base: Vec<String> = ask.filters.iter().map(predicate).chain(ask.terms.iter().cloned()).collect();
+    let base = canonical(base);
+    let open = predicates_release(base.len())?;
+    let day_window = ask.link == Link::Person && matches!(ask.when, When::Window(_));
+    let blocked = !open || ask.withheld || ask.person_scoped || day_window;
+
+    // Every item: the cells, then the unknown cell, then the total.
+    let zero = Exact::new(vec![], T::ZERO, 0);
+    let unknown = (!ask.by.is_empty()).then(|| data.unknown.as_ref().unwrap_or(&zero));
+    let unknown_term = format!("unknown={}", ask.by.iter().map(|a| a.name()).collect::<Vec<_>>().join("+"));
+    let mut items: Vec<(&Exact<T>, Vec<String>)> = data
+        .cells
+        .iter()
+        .map(|c| (c, canonical(base.iter().cloned().chain(c.at.iter().map(predicate)).collect())))
+        .collect();
+    let unknown_at = unknown.map(|u| {
+        items.push((u, canonical(base.iter().cloned().chain([unknown_term.clone()]).collect())));
+        items.len() - 1
+    });
+    items.push((&data.total, base.clone()));
+    let total_at = items.len() - 1;
+
+    let keys: Vec<Key> = items.iter().map(|(_, p)| ask.key(p.clone())).collect();
+    let answers: Vec<Option<(Cell<T>, bool)>> = keys.iter().map(|k| ledger.answer(k)).collect();
+    let fixed: Vec<Option<Cell<T>>> = answers.iter().map(|a| a.map(|(cell, _)| cell)).collect();
+    let mut hidden: Vec<bool> = items.iter().map(|(e, p)| !passes(e, p, &parent)).collect();
+    let mut by_ledger: Vec<bool> = answers.iter().map(|a| a.is_some_and(|(_, by)| by)).collect();
+    for (i, (exact, _)) in items.iter().enumerate() {
+        if fixed[i].is_none() && !hidden[i] && ledger.clashes(&keys[i], exact.value.amount(), exact.people) {
+            hidden[i] = true;
+            by_ledger[i] = true;
+        }
+    }
+
+    // Secondary suppression: a row or column with a total and one hidden cell loses its next-smallest.
+    let hidden_at = |i: usize, hidden: &[bool]| fixed[i].map_or(hidden[i], |c| c.value().is_none());
+    let total_known = |hidden: &[bool]| !hidden_at(total_at, hidden);
+    loop {
+        let mut changed = false;
+        for line in lines(data, ask.by.len(), unknown_at) {
+            if ask.by.len() == 1 && !total_known(&hidden) {
+                continue;
+            }
+            if line.iter().filter(|i| hidden_at(**i, &hidden)).count() != 1 {
+                continue;
+            }
+            let next = line
+                .iter()
+                .copied()
+                .filter(|i| fixed[*i].is_none() && !hidden[*i])
+                .filter(|i| items[*i].0.people > 0 || items[*i].0.value.amount() != 0.0)
+                .min_by(|a, b| {
+                    let (a, b) = (items[*a].0, items[*b].0);
+                    (a.people, a.value.amount())
+                        .partial_cmp(&(b.people, b.value.amount()))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            if let Some(i) = next {
+                hidden[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let small_base = ask.base < K;
+    let cells: Vec<Cell<T>> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (exact, _))| {
+            fixed[i].unwrap_or_else(|| Cell::released((!small_base && !hidden[i]).then_some(exact.value)))
+        })
+        .collect();
+    let chart = Some(chart(data, unknown));
+    if blocked {
+        return Ok((Release { chart, ..blank(ask, Outcome::Suppressed) }, false));
+    }
+    for (i, key) in keys.into_iter().enumerate() {
+        if fixed[i].is_none() {
+            ledger.record(key, cells[i], by_ledger[i], items[i].0);
+        }
+    }
+    let groups = data.cells.iter().zip(&cells).map(|(c, cell)| Group { at: c.at.clone(), value: *cell });
+    let release = Release {
+        status: Outcome::Ok,
+        data: Breakdown {
+            cells: groups.collect(),
+            total: cells[total_at],
+            unknown: unknown_at.map(|i| cells[i]),
+        },
+        chart,
+    };
+    Ok((release, by_ledger[total_at]))
+}
+
+/// Releases one count, such as a `find` set's. It is a release with no dimensions. A count too small to
+/// release comes back as `{"lt": 11}`. A withheld call, or a count the ledger pairs with a released one
+/// (`tools.md` §5.3 item 13), comes back as `Withheld`; the user still sees it through `⟦s_x.count⟧`.
+pub fn count(
+    ledger: &mut Ledger,
+    ask: &Ask,
+    exact: Exact<u64>,
+    parent: impl Fn(&[String]) -> u64,
+) -> std::result::Result<(Count, Option<Chart>), Rejected> {
+    let ask = Ask { by: vec![], ..ask.clone() };
+    let data = Data { cells: vec![], unknown: None, total: exact };
+    let (release, by_ledger) = run(ledger, &ask, &data, parent)?;
+    let count = match release.status {
+        Outcome::Ok if !by_ledger => Count::Released(release.data.total),
+        _ => Count::Withheld,
+    };
+    Ok((count, release.chart))
+}
+
+/// A result with nothing released, in the same shape as one that was. A withheld input, a person-scoped
+/// input and a stale snapshot all look like this, apart from the status.
+pub fn blank<T>(ask: &Ask, status: Outcome) -> Release<T> {
+    let under = || Cell::released(None);
+    Release {
+        status,
+        data: Breakdown { cells: vec![], total: under(), unknown: (!ask.by.is_empty()).then(under) },
+        chart: None,
+    }
+}
+
+fn chart<T: Figure>(data: &Data<T>, unknown: Option<&Exact<T>>) -> Chart {
+    let cells: Vec<Value> = data.cells.iter().map(|c| json!({ "at": c.at, "value": c.value })).collect();
+    Chart {
+        caption: CAPTION,
+        figures: json!({
+            "cells": cells,
+            "unknown": unknown.map(|u| json!(u.value)),
+            "total": data.total.value,
+        }),
+    }
+}
+
+/// The Monday on or before `day`: the person-linked cut of that week.
+pub fn week_cut(day: NaiveDate) -> NaiveDate {
+    day - Days::new(u64::from(day.weekday().num_days_from_monday()))
+}
+
+/// How long copies are kept.
+const WEEKS_KEPT: u64 = 8;
+const DAYS_KEPT: u64 = 7;
+
+impl Link {
+    fn kind(self) -> &'static str {
+        match self {
+            Link::Person => "week",
+            Link::Unlinked => "day",
+        }
+    }
+
+    /// The projections a copy of this kind holds. Tools that read unlinked kinds add theirs to the day copy.
+    fn reads(self) -> &'static [Projection] {
+        match self {
+            Link::Person => &[project::CUSTOMERS],
+            Link::Unlinked => &[],
+        }
+    }
+
+    fn cut(self, today: NaiveDate) -> NaiveDate {
+        match self {
+            Link::Person => week_cut(today),
+            Link::Unlinked => today,
+        }
+    }
+}
+
+fn plain(value: rusqlite::types::Value) -> Value {
+    use rusqlite::types::Value as Sql;
+    match value {
+        Sql::Null | Sql::Blob(_) => Value::Null,
+        Sql::Integer(n) => n.into(),
+        Sql::Real(x) => x.into(),
+        Sql::Text(text) => text.into(),
+    }
+}
+
+/// Writes this device's copies for the cuts that `today` falls in, when they are missing, and removes
+/// Monday copies older than 8 weeks and day copies older than 7 days. A cut keeps its first copy.
+pub fn keep_copies(db: &Connection, today: NaiveDate) -> Result<()> {
+    let mark = sync::last_clock(db)?;
+    for link in [Link::Person, Link::Unlinked] {
+        let cut = link.cut(today).to_string();
+        if assistant::snapshot(db, &cut, link.kind())?.is_some() {
+            continue;
+        }
+        let mut tables = BTreeMap::new();
+        for read in link.reads() {
+            let rows: Vec<Vec<Value>> =
+                read.read(db)?.into_iter().map(|row| row.into_iter().map(plain).collect()).collect();
+            tables.insert(read.table, rows);
+        }
+        let projections = serde_json::to_string(&tables).map_err(|_| AppError::Storage)?;
+        assistant::keep_snapshot(db, &cut, link.kind(), &mark, &projections)?;
+    }
+    let weeks = week_cut(today) - Days::new(7 * WEEKS_KEPT);
+    assistant::drop_snapshots(db, Link::Person.kind(), &weeks.to_string())?;
+    assistant::drop_snapshots(db, Link::Unlinked.kind(), &(today - Days::new(DAYS_KEPT)).to_string())?;
+    Ok(())
+}
+
+/// The watermarks of the device that pinned a snapshot, one per cut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Marks {
+    week: String,
+    day: String,
+}
+
+/// The snapshot a conversation reads (spec §4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    /// Names the pair of cuts. It goes in every ledger key.
+    pub id: String,
+    pub week: NaiveDate,
+    pub day: NaiveDate,
+    marks: Marks,
+}
+
+fn parse_pin(pinned: Pinned) -> Result<Pin> {
+    let date = |text: &str| crate::records::parse_date(text).ok_or(AppError::Storage);
+    Ok(Pin {
+        week: date(&pinned.week_cut)?,
+        day: date(&pinned.day_cut)?,
+        marks: serde_json::from_str(&pinned.watermark).map_err(|_| AppError::Storage)?,
+        id: pinned.snapshot_id,
+    })
+}
+
+/// The conversation's snapshot. The first book tool pins it to this week's Monday and today, with the
+/// watermarks of this device's copies, so every later call on any device reads the same one.
+pub fn pin(batch: &Batch, conversation: &str, today: NaiveDate) -> Result<Pin> {
+    if let Some(pinned) = assistant::pinned(&batch.tx, conversation)? {
+        return parse_pin(pinned);
+    }
+    keep_copies(&batch.tx, today)?;
+    let mark = |link: Link| -> Result<String> {
+        let copy = assistant::snapshot(&batch.tx, &link.cut(today).to_string(), link.kind())?;
+        Ok(copy.map(|(mark, _)| mark).unwrap_or_default())
+    };
+    let marks = Marks { week: mark(Link::Person)?, day: mark(Link::Unlinked)? };
+    let (week, day) = (week_cut(today), today);
+    let pinned = Pinned {
+        snapshot_id: format!("w{week}.d{day}"),
+        week_cut: week.to_string(),
+        day_cut: day.to_string(),
+        watermark: serde_json::to_string(&marks).map_err(|_| AppError::Storage)?,
+    };
+    assistant::pin(batch, conversation, &pinned)?;
+    parse_pin(pinned)
+}
+
+/// This device's copy of the projections at a cut.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    tables: BTreeMap<String, Vec<Vec<Value>>>,
+}
+
+impl Snapshot {
+    /// The rows of one projection, one value per column in order.
+    pub fn rows(&self, read: &Projection) -> &[Vec<Value>] {
+        self.tables.get(read.table).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The copy a pinned conversation reads for a kind. `None` means stale: this device has no copy for the
+/// cut, or its copy is behind the watermark of the device that pinned it. Give the tool `stale` then.
+pub fn read(db: &Connection, pin: &Pin, link: Link) -> Result<Option<Snapshot>> {
+    let (cut, mark) = match link {
+        Link::Person => (pin.week, &pin.marks.week),
+        Link::Unlinked => (pin.day, &pin.marks.day),
+    };
+    let Some((watermark, projections)) = assistant::snapshot(db, &cut.to_string(), link.kind())? else {
+        return Ok(None);
+    };
+    if watermark < *mark {
+        return Ok(None);
+    }
+    let tables = serde_json::from_str(&projections).map_err(|_| AppError::Storage)?;
+    Ok(Some(Snapshot { tables }))
+}
+
+#[cfg(test)]
+mod tests;

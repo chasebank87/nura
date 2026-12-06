@@ -704,6 +704,10 @@ impl crate::vault::Vault {
         // Replaced records may still use a document that is in Trash here, so Trash waits for them.
         // Old assistant conversations go to Trash first, so their rows leave with the rest of it later.
         let _ = super::assistant::expire(db, now() as i64);
+        // The assistant's snapshot copies for this week and this day, on a device that turned it on.
+        if crate::ai::enabled(db).unwrap_or(false) {
+            let _ = crate::ai::agg::keep_copies(db, super::today());
+        }
         if !vault_db::snapshots(&dir).iter().any(|s| s.replaced) {
             // Purges that fail now stay recorded, so the next unlock finishes them.
             let _ = purge_expired(db, now() as i64);

@@ -429,6 +429,18 @@ fn only_the_outbound_file_makes_an_outbound_body() {
     }
 }
 
+/// The release policy, and the file that defines `Cell` and tests its form.
+const CELL_MAKERS: &[&str] = &["src/ai/agg.rs", "src/ai/wire.rs"];
+
+#[test]
+fn only_the_release_policy_makes_a_cell() {
+    let files = ai_files();
+    assert!(files.iter().any(|(path, text)| path == "src/ai/agg.rs" && text.contains("Cell::released(")));
+    for (path, text) in files.iter().filter(|(path, _)| !CELL_MAKERS.contains(&path.as_str())) {
+        assert!(!text.contains("Cell::released("), "{path} makes a Cell");
+    }
+}
+
 #[test]
 fn the_ai_checks_catch_each_word() {
     let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());

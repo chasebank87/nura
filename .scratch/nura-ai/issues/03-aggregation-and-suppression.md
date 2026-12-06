@@ -1,6 +1,6 @@
 # The release policy for aggregates
 
-Status: needs-triage
+Status: resolved
 Blocked by: 02, 04
 Phase: 0
 Spec: `spec.md` §4.3, §7.1, §12.2; `tools.md` §5.3, §7.4
@@ -72,3 +72,32 @@ Sequence tests: red-team case 15, county X and then county X without 65-69, must
 - References: https://www.hhs.gov/hipaa/for-professionals/special-topics/de-identification/index.html, https://resdac.org/articles/cms-cell-size-suppression-policy, https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-E/section-164.514
 
 ## Comments
+
+### 2026-12-05: built
+
+What was built:
+- `src-tauri/src/ai/agg.rs`, the release policy. `release()` takes an `Ask` (ledger key parts, `by`, `filters`, other `terms` such as a set's lineage or `linked=none`, the base, the `withheld`, `person_scoped` and `has_person` flags), the exact `Data` (cells, unknown, total, each with the distinct people behind it) and a `parent` function that counts the people behind a predicate list on the same snapshot. It applies the shape and combination rules, k = 11 on people, the rate rule, the complement rule against each parent, the ledger (exact-key answers and neighbour checks), secondary suppression on rows and columns, and the small-base rule. It returns the model's `Breakdown` and a local `Chart` with the exact figures and the caption. `count()` is a release with no dimensions and returns `Count` (a cell or `"withheld"`). `blank()` gives the same shape for `suppressed` and `stale`. Also `check_shape`, `check_period`, `bucket`, `warn`, `age_band`, `month_of`, `quarter_of` and `zip3`.
+- The ledger. `Ledger::load` and `save` read and write `ai_release` per conversation or per digest week. A key is the tool, measure, path, scope, part, unit, snapshot id and canonical predicate list, stored as JSON. Each entry holds the cell the model got and, for a released cell, its exact value and people.
+- Snapshots. `keep_copies` writes this device's week and day copies of the declared projections into `ai_snapshot` with `sync::last_clock` as the watermark. It keeps the first copy of a cut and prunes Monday copies older than 8 weeks and day copies older than 7 days. It runs at unlock on a device with the assistant on (`Vault::clean_up`) and inside `pin()`. `pin()` records `snapshot_id` (`w<monday>.d<day>`), `week_cut`, `day_cut` and the watermarks of the pinning device's copies on `ai_conversation`. `read()` returns the pinned copy, or `None` (stale) when it is missing or behind the pinned watermark.
+- `src-tauri/src/ai/zip3.txt`: people per ZIP3, summed from 2020 Census DHC table P1 for every ZCTA5 (data.census.gov, DECENNIALDHC2020.P1). 18 areas have 20,000 people or fewer, and the header lists them.
+- `src-tauri/src/ai/wire.rs`: `Cell::released` is `pub(super)`, and a new privacy test keeps it to `agg.rs`. `Dim` gains `Interest(Cat)` and `DocCategory(DocCat)`, with `DocCat::sensitive()`. `YearMonth`, `Year` and `Quarter` have read accessors.
+- `src-tauri/src/records/assistant.rs`: the SQL for the ledger read, the pin and the snapshot copies.
+
+Tests (`ai::agg::tests`):
+- `k_keeps_0_and_11_and_hides_1_and_10`, `eleven_policies_held_by_three_people_are_hidden`, `a_county_total_of_12_hides_a_filtered_count_of_11`, `one_hidden_cell_in_a_row_hides_the_next_smallest`, `one_hidden_cell_in_a_row_or_a_column_of_a_grid_hides_another`, `money_and_rates_with_hidden_parts_are_hidden`, `unknown_and_total_come_back_as_cells`, `a_day_level_period_is_rejected_and_a_day_window_on_people_is_withheld`, `a_third_dimension_or_filter_gets_the_fixed_code`, `a_zip3_of_20000_people_goes_as_000_and_one_of_20001_keeps_its_digits`, `ages_fall_in_fixed_bands_and_90_is_90_plus`, `snp_with_age_band_is_rejected`, `a_person_conversation_rejects_filters_that_could_point_at_them`, `a_base_of_10_hides_every_cell_and_a_base_of_11_releases`, `person_scoped_and_withheld_inputs_give_the_same_suppressed_envelope`, `keys_that_differ_only_in_snapshot_are_not_neighbours_but_one_predicate_is`, `an_overdue_total_and_an_exact_unlinked_count_are_never_both_released`, `red_team_15_county_x_then_county_x_without_65_to_69_is_caught_by_the_ledger`, `a_released_subgroup_then_its_whole_group_is_caught_by_the_ledger`, `a_set_count_has_one_shape_for_any_size_and_one_record_counts_are_buckets`, `every_release_keeps_the_exact_figures_for_the_chart`.
+- On synthetic vaults: `a_forward_count_on_wednesday_and_sunday_reads_the_monday_copy`, `a_conversation_from_sunday_reads_its_snapshot_on_tuesday_on_a_second_device`, `a_second_device_whose_copy_is_behind_the_pin_is_stale`, `a_cell_in_the_ledger_comes_back_the_same_on_both_devices`, `a_conversation_whose_monday_copy_is_gone_is_stale`.
+- `privacy::only_the_release_policy_makes_a_cell`.
+
+Deviations and readings:
+- Neighbours. The tool doesn't count as a key part, because `tools.md` §5.3 item 4 has counts from every tool difference against each other. Predicate lists differ by one when one list is the other plus one predicate. Swapping one value for another (county X for county Y) is not a subtraction, so it isn't a neighbour. A neighbour is suppressed when the people differ by 1 to 10, or, for count units, when the values do.
+- Agent-own pairs use the general neighbour rule. An unlinked count has 0 people, so k passes it, and its key is the total's key plus `linked=none`. A count the ledger hides comes back as `"withheld"`, as item 13 says. A breakdown cell the ledger hides comes back as `{"lt": 11}`.
+- The complement rule counts people, so it skips true zeros (no value, no people).
+- Secondary suppression treats every row and column of a two-dimension breakdown as having a total, since a one-dimension breakdown could release it. The next-smallest cell is the released, non-zero cell with the fewest people.
+- `Interest` as a `by` dimension contains the LTC group, so it is rejected with `AgeBand` or `County` and in person mode. The same goes for `DocCategory` as a `by` dimension in person mode.
+- `withheld` and `person_scoped` results, day windows on person-linked kinds and 3 or 4 predicates all give `suppressed`. They do the same work, write nothing to the ledger and keep the exact chart. Their shape is `{"cells": [], "total": {"lt": 11}, "unknown": ...}`, so they don't list which groups exist.
+- One watermark column holds both cuts' watermarks as JSON (`{"week", "day"}`), taken from the pinning device's copies rather than its current clock, so the pinning device is never stale against itself. A cut keeps its first copy on each device, so a device whose copy predates the pin stays stale for that conversation. The user then starts a new conversation (UI in ticket 13).
+- The day copy holds no projections yet, because no unlinked read is declared. Ticket 05 adds them to `Link::reads`.
+- `check_period` accepts the current month and up to 12 months ahead as forward periods, and plan years from 3 back to 1 ahead. Tools call it; `release()` does not.
+- The ZIP3 table comes from 2020 data. The 17 areas in the HHS guidance came from the 2000 census. In 2020, 063, 790, 830, 831 and 890 are over 20,000, and 202, 204, 205, 369, 753 and 772 are new to the list.
+- Residual: two devices that pin one conversation before syncing could merge `snapshot_id` from one and the watermark from the other, since fields merge one by one.
+- Copies stay on a device after the assistant is turned off. They are pruned only while it is on.

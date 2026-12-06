@@ -43,7 +43,7 @@ impl<T: Wire> sealed::Sealed for Option<T> {}
 impl<T: Wire> Wire for Option<T> {}
 
 /// The smallest group a released figure may describe. A smaller one goes as `{"lt": 11}`.
-const UNDER: u64 = 11;
+pub(super) const UNDER: u64 = 11;
 
 /// A figure about the book. It is either released as it is, or hidden because too few people are behind it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,8 +56,8 @@ enum Kept<T> {
 }
 
 impl<T> Cell<T> {
-    /// Only the release policy may call this. `None` means the group was too small.
-    fn released(value: Option<T>) -> Self {
+    /// Only the release policy in `agg` may call this. `None` means the group was too small.
+    pub(super) fn released(value: Option<T>) -> Self {
         Cell(value.map_or(Kept::Under, Kept::Value))
     }
 
@@ -443,6 +443,14 @@ impl YearMonth {
         }
         YearMonth::new(year.parse().ok()?, month.parse().ok()?)
     }
+
+    pub fn year(&self) -> u16 {
+        self.year
+    }
+
+    pub fn month(&self) -> u8 {
+        self.month
+    }
 }
 
 impl fmt::Display for YearMonth {
@@ -466,6 +474,10 @@ impl Year {
     pub fn new(year: u16) -> Option<Self> {
         YEARS.contains(&year).then_some(Year(year))
     }
+
+    pub fn get(&self) -> u16 {
+        self.0
+    }
 }
 
 /// A calendar quarter, sent as `{"year": 2026, "q": 4}`.
@@ -479,6 +491,15 @@ impl Quarter {
     pub fn new(year: u16, q: u8) -> Option<Self> {
         let year = Year::new(year)?;
         (1..=4).contains(&q).then_some(Quarter { year, q })
+    }
+
+    pub fn year(&self) -> u16 {
+        self.year.get()
+    }
+
+    /// The quarter's number, 1 to 4.
+    pub fn q(&self) -> u8 {
+        self.q
     }
 }
 
@@ -578,6 +599,25 @@ pub enum Cat {
     Other,
 }
 
+/// A document's category as a closed set. The vault's free-text categories map onto it; anything else is
+/// `other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocCat {
+    Medical,
+    Identification,
+    Financial,
+    Claim,
+    Other,
+}
+
+impl DocCat {
+    /// A category that can say something about one person's health, identity or money.
+    pub fn sensitive(self) -> bool {
+        self != DocCat::Other
+    }
+}
+
 /// A CMS special needs plan type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Snp {
@@ -671,6 +711,9 @@ pub enum Dim {
     Channel(Channel),
     EventKind(EventKind),
     TaskPurpose(Purpose),
+    /// A customer's interest in a plan category.
+    Interest(Cat),
+    DocCategory(DocCat),
 }
 
 /// How a tool call went. `unavailable`, `stale` and `suppressed` are not a measured zero.
@@ -749,6 +792,7 @@ wire_types!(
     Band,
     Cat,
     Snp,
+    DocCat,
     Quarter,
     CarrierId,
     Status,
