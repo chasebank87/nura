@@ -452,7 +452,7 @@
         </div>
 
         {#if !finished}
-          <div class="actions">
+          <div class="actions" data-sticky-bar>
             <Button disabled={busy || detail.state === "approved"} onclick={approve}>{detail.state === "approved" ? "Approved" : ready ? "Approve" : "Next to check"} <kbd>return</kbd></Button>
             <Button variant="secondary" disabled={busy} onclick={skip}>{detail.state === "skipped" ? "Bring back" : "Skip"} <kbd>S</kbd></Button>
           </div>

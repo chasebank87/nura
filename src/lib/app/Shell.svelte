@@ -284,8 +284,9 @@
 </div>
 <Palette bind:open={palette} />
 {#if quick}<QuickLog to={quick} onclose={() => (quick = null)} />{/if}
-<!-- Clear of the home indicator, and on a phone of the tab bar too. The Mac's insets are 0, so it keeps 24px. -->
-<Toaster position="bottom-center" offset={{ bottom: "max(24px, calc(env(safe-area-inset-bottom) + 12px))" }} mobileOffset={{ bottom: "calc(env(safe-area-inset-bottom) + 86px)" }} />
+<!-- Clear of the home indicator, and on a phone of the tab bar too. The Mac's insets are 0, so it keeps 24px.
+     --toast-lift raises messages over a page's sticky action bar (set in app.css). -->
+<Toaster position="bottom-center" offset={{ bottom: "calc(max(24px, calc(env(safe-area-inset-bottom) + 12px)) + var(--toast-lift, 0px))" }} mobileOffset={{ bottom: "calc(env(safe-area-inset-bottom) + 86px + var(--toast-lift, 0px))" }} />
 
 <style>
   .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100dvh; background: radial-gradient(520px 380px at 92% 0, color-mix(in srgb, var(--section) 11%, transparent), transparent 70%), var(--background); }

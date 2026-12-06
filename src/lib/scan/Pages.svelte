@@ -244,7 +244,7 @@
   {#if status.totals.waiting}
     <p class="text-muted-foreground text-sm">Put the pages in order first. A table can go on from one page to the next.</p>
     <!-- Stays in reach above the tab bar, so a tap never lands on it. -->
-    <div class="read"><Button size="lg" disabled={busy} onclick={onread}>Read {plural(status.totals.waiting, "page")}</Button></div>
+    <div class="read" data-sticky-bar><Button size="lg" disabled={busy} onclick={onread}>Read {plural(status.totals.waiting, "page")}</Button></div>
   {/if}
 </section>
 

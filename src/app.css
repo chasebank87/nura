@@ -384,6 +384,45 @@
 	}
 }
 
+/* A page with a sticky action bar (scan pages, Fill in missing info) lifts messages above it,
+   so a toast's Undo never covers the button the user is about to press. */
+:root:has([data-sticky-bar]) {
+	--toast-lift: 72px;
+}
+
+/* Radio buttons draw the same in light and dark: WebKit paints an unchecked one as a solid disc in dark mode. */
+input[type="radio"] {
+	appearance: none;
+	-webkit-appearance: none;
+	display: inline-grid;
+	place-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	border: 2px solid color-mix(in srgb, var(--foreground) 45%, transparent);
+	background: var(--background);
+	cursor: pointer;
+}
+input[type="radio"]::before {
+	content: "";
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--section, var(--primary));
+	scale: 0;
+	transition: scale 0.18s var(--ease-blubber, ease-out);
+}
+input[type="radio"]:checked {
+	border-color: var(--section, var(--primary));
+}
+input[type="radio"]:checked::before {
+	scale: 1;
+}
+input[type="radio"]:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+
 /* Dialogs match the app's panels and settle in with a light spring. These come from a library, so the rules sit outside layers. */
 [data-slot="dialog-content"] {
 	border-radius: 2rem;

@@ -505,7 +505,7 @@
       </div>
     </div>
 
-    <div class="bar" role="group" aria-label="Fill">
+    <div class="bar" role="group" aria-label="Fill" data-sticky-bar>
       {#if s.customers === 0 && left === 0}
         <!-- Everything is answered, so the scan can go. -->
         <Button size="lg" disabled={busy} onclick={ondiscard}>Finish and remove the pages</Button>
