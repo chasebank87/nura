@@ -286,6 +286,26 @@ pub fn name_of(heading: &str) -> Option<&'static str> {
     })
 }
 
+/// The field of a column name whose short lead is glued on and misread, as "MorFirstName" for "MbrFirstName". It
+/// counts only when another column of the same list starts with that lead read rightly, as "MbrLastName" does, so
+/// a word that is no lead, as in "RepFirstName", stays unknown.
+pub fn name_beside(heading: &str, others: &[String]) -> Option<&'static str> {
+    let whole = plain(heading);
+    LEADS
+        .iter()
+        .filter(|l| {
+            others.iter().any(|o| {
+                let o = plain(o);
+                o != whole && o.starts_with(**l) && named(&o).is_some()
+            })
+        })
+        .find_map(|l| {
+            let (lead, rest) = (whole.get(..l.len())?, whole.get(l.len()..)?);
+            let near = lead != *l && super::grid::distance(lead, l) <= 1;
+            (near && !lead.chars().any(|c| c.is_ascii_digit())).then(|| named(rest)).flatten()
+        })
+}
+
 /// Gives the columns that are still open a field from `name_of`, once each. Separate parts of a name don't join a
 /// whole one.
 fn guess_more(group: &Group, out: &mut [Option<String>]) {
@@ -294,7 +314,9 @@ fn guess_more(group: &Group, out: &mut [Option<String>]) {
         if field.is_some() || group.secret[at] {
             continue;
         }
-        let Some(found) = name_of(&group.headings[at]).filter(|f| allowed(f)) else { continue };
+        let heading = &group.headings[at];
+        let found = name_of(heading).or_else(|| name_beside(heading, &group.headings));
+        let Some(found) = found.filter(|f| allowed(f)) else { continue };
         if NAME_PARTS.contains(&found) && used.contains("name") {
             continue;
         }
@@ -1247,6 +1269,20 @@ mod tests {
         ] {
             assert_eq!(name_of(text), want, "{text}");
         }
+    }
+
+    /// Vision on macOS 15 read "MbrFirstName" as "MorFirstName" in a photo of a screen at 70% zoom.
+    #[test]
+    fn a_glued_lead_misread_is_known_by_the_columns_beside_it() {
+        let list: Vec<String> = ["MbrLastName", "MorFirstName", "Humana ID", "RepFirstName", "Mail ZipCd"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(name_of("MorFirstName"), None);
+        assert_eq!(name_beside("MorFirstName", &list), Some("first_name"));
+        assert_eq!(name_beside("RepFirstName", &list), None, "no column starts with a lead near Rep");
+        assert_eq!(name_beside("MorFirstName", &list[1..]), None, "no column starts with Mbr");
+        assert_eq!(name_beside("MbrFirstName", &list), None, "read rightly, name_of knows it");
+        assert_eq!(name_beside("M0rFirstName", &list), None);
     }
 
     /// A town column alone is no address, so a list with City and no street never writes a town as an address.

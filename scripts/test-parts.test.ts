@@ -35,7 +35,7 @@ test("the vision parts together hold every group, and rest skips what they run",
   const run = [1, 2, 3].flatMap((i) => processes("vision", i, names, plan));
   const named = run.flatMap((args) => args.slice(args.indexOf("--exact") + 1));
   expect(named.sort()).toEqual(names.filter(isVision).sort());
-  for (const args of run) expect(args.slice(0, 4)).toEqual(["--locked", "--lib", "--", "--exact"]);
+  for (const args of run) expect(args.slice(0, 5)).toEqual(["--locked", "--lib", "--", "--test-threads=1", "--exact"]);
   const rest = processes("rest", 1, names, plan)[0];
   expect(rest.filter((a) => a !== "--skip").slice(2)).toEqual(["scan::tests::", "scan::print::", "scan::print_random::", "scan::print_screen::"]);
   expect(() => processes("vision", 4, names, plan)).toThrow();

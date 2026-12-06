@@ -25,10 +25,10 @@ jobs:
           - { name: vision 1, id: vision-1, args: vision 1 }
           - { name: vision 2, id: vision-2, args: vision 2 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 40
     env:
       # How the vision tests are split: into parts (jobs), and processes at once in each part.
-      TEST_PARTS: --parts 2 --procs 2
+      TEST_PARTS: --parts 2 --procs 3
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

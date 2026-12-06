@@ -950,7 +950,25 @@ fn every_command_stamps_every_synced_column_it_changes() {
         let mapping: Vec<Option<String>> = de(group["mapping"].clone());
         run.ok("scan_match", scan::commands::scan_match(st(), text(group, &["signature"]), mapping, None));
     }
-    let plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));
+    let mut plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));
+    let is_ready = |plan: &Value| plan["entries"].as_array().unwrap().iter().any(|e| e["kind"] == "ready");
+    // As above: where Vision reads on the CPU, a second look can read a printed ZIP another way, which leaves the
+    // fill open. Settling the open values that were read makes someone ready on every Mac.
+    if !is_ready(&plan) {
+        let summaries = js(&run.ok("scan_records", scan::commands::scan_records(st())));
+        for id in summaries.as_array().unwrap().iter().map(|r| text(r, &["id"])) {
+            let detail = js(&run.ok("scan_record", scan::commands::scan_record(st(), id.clone())));
+            for read in detail["reads"].as_array().unwrap() {
+                if read["settled"] != true && !read["value"].is_null() {
+                    run.any(
+                        "scan_settle",
+                        scan::commands::scan_settle(st(), id.clone(), text(read, &["field"]), true),
+                    );
+                }
+            }
+        }
+        plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));
+    }
     let ready = plan["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "ready").cloned();
     let ready = ready.unwrap_or_else(|| panic!("nobody to fill: {plan}"));
     run.any(
