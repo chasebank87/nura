@@ -310,6 +310,21 @@ impl HandleMap {
         })
     }
 
+    /// Whether a handle used as a scope makes a set `person_scoped` (`tools.md` §5.3 item 7a): a user's
+    /// `p_`, `pol_`, `t_` or `a_`, a user's `e_` of a meeting with a customer, or a `d_` linked to one.
+    pub fn person_scope(&self, db: &rusqlite::Connection, entry: &Entry) -> Result<bool> {
+        let Target::Record(id) = &entry.target else { return Ok(false) };
+        if entry.origin != Origin::User {
+            return Ok(false);
+        }
+        Ok(match entry.handle.prefix() {
+            p if ONE_PERSON.contains(&p) => true,
+            Prefix::Event => assistant::meeting_with_customer(db, id)?,
+            Prefix::Document => assistant::document_with_customer(db, id)?,
+            _ => false,
+        })
+    }
+
     /// Finds a handle of this conversation as the model wrote it. A handle of another conversation, or of
     /// another kind than `kind`, is a tool error.
     pub fn resolve(&self, db: &rusqlite::Connection, text: &str, kind: Prefix) -> Result<Entry> {

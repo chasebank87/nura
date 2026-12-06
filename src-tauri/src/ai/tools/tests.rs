@@ -7,50 +7,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{records::Batch, vault::db::memory};
 
-/// Checks a value against the parts of JSON Schema the tool schemas use.
+/// The registry's own checker, which the agent loop uses on every call.
 pub(in crate::ai::tools) fn valid(schema: &Value, value: &Value) -> bool {
-    if schema == &json!(false) {
-        return false;
-    }
-    let Some(rules) = schema.as_object() else { panic!("not a schema: {schema}") };
-    rules.iter().all(|(rule, arg)| match rule.as_str() {
-        "oneOf" => arg.as_array().unwrap().iter().filter(|s| valid(s, value)).count() == 1,
-        "anyOf" => arg.as_array().unwrap().iter().any(|s| valid(s, value)),
-        "const" => value == arg,
-        "enum" => arg.as_array().unwrap().contains(value),
-        "type" => match arg.as_str().unwrap() {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "boolean" => value.is_boolean(),
-            "null" => value.is_null(),
-            "number" => value.is_number(),
-            "integer" => value.is_i64() || value.is_u64(),
-            other => panic!("{other}"),
-        },
-        "pattern" => {
-            value.as_str().is_none_or(|text| regex::Regex::new(arg.as_str().unwrap()).unwrap().is_match(text))
-        }
-        "minLength" => value.as_str().is_none_or(|t| t.chars().count() as u64 >= arg.as_u64().unwrap()),
-        "maxLength" => value.as_str().is_none_or(|t| t.chars().count() as u64 <= arg.as_u64().unwrap()),
-        "minimum" => value.as_f64().is_none_or(|n| n >= arg.as_f64().unwrap()),
-        "maximum" => value.as_f64().is_none_or(|n| n <= arg.as_f64().unwrap()),
-        "items" => value.as_array().is_none_or(|items| items.iter().all(|v| valid(arg, v))),
-        "minItems" => value.as_array().is_none_or(|a| a.len() as u64 >= arg.as_u64().unwrap()),
-        "maxItems" => value.as_array().is_none_or(|a| a.len() as u64 <= arg.as_u64().unwrap()),
-        "uniqueItems" => value.as_array().is_none_or(|a| (1..a.len()).all(|i| !a[..i].contains(&a[i]))),
-        "required" => value.as_object().is_none_or(|object| {
-            arg.as_array().unwrap().iter().all(|key| object.contains_key(key.as_str().unwrap()))
-        }),
-        "properties" => value.as_object().is_none_or(|object| {
-            object.iter().all(|(key, v)| arg.get(key).is_none_or(|schema| valid(schema, v)))
-        }),
-        "additionalProperties" => {
-            let known = rules["properties"].as_object().unwrap();
-            value.as_object().is_none_or(|object| object.keys().all(|k| known.contains_key(k)))
-        }
-        other => panic!("the checker doesn't know {other}"),
-    })
+    super::schema::valid(schema, value)
 }
 
 /// Each object schema that is not closed, by path.
@@ -197,4 +156,43 @@ fn money_goes_only_while_the_commission_setting_is_unset_or_on() {
         settings::set(&db, crate::ai::egress::COMMISSION, value).unwrap();
         assert_eq!(Config::read(&db).unwrap().commission, on, "{value:?}");
     }
+}
+
+#[test]
+fn every_tool_has_a_description_and_the_public_set_has_no_book_tool() {
+    for tool in TOOLS {
+        let text = description(tool.name);
+        assert!(!text.is_empty() && text.ends_with('.') && !text.contains('!'), "{}", tool.name);
+    }
+    for name in PUBLIC {
+        assert!(super::tool(name).is_some(), "{name}");
+    }
+    for name in [
+        "book_overview",
+        "book_breakdown",
+        "book_trend",
+        "funnel",
+        "retention",
+        "turning_65",
+        "renewal_exposure",
+        "attention_summary",
+        "event_performance",
+        "book_areas",
+    ] {
+        assert!(super::tool(name).is_some() && !PUBLIC.contains(&name), "{name}");
+    }
+    assert!(AREA_TOOLS.iter().all(|t| PUBLIC.contains(t) || *t == "rank_plans"));
+}
+
+#[test]
+fn the_checker_refuses_what_it_doesnt_know() {
+    assert!(valid(&json!({ "type": "string", "maxLength": 3 }), &json!("abc")));
+    assert!(!valid(&json!({ "type": "string", "maxLength": 3 }), &json!("abcd")));
+    assert!(!valid(&json!({ "type": "string", "format": "email" }), &json!("a@b")), "unknown keyword");
+    assert!(!valid(&json!({ "pattern": "([" }), &json!("x")), "a bad pattern");
+    assert!(!valid(&json!("not a schema"), &json!(1)));
+    let closed = schema::object(&[("a", schema::boolean())], &["a"]);
+    assert!(valid(&closed, &json!({ "a": true })));
+    assert!(!valid(&closed, &json!({ "a": true, "b": 1 })));
+    assert!(!valid(&closed, &json!({})));
 }

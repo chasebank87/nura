@@ -573,6 +573,48 @@ fn only_the_outbound_file_makes_an_outbound_body() {
     }
 }
 
+/// Names that reach the token renderer, which reads record values for the screen (`tools.md` §3.4).
+const RENDERER_WORDS: &[&str] = &["render_token", "ai_render_token"];
+
+/// Each file under `src/ai/` that names the renderer in its code. Comments may point to it.
+fn calls_the_renderer(files: &[(String, String)]) -> Vec<String> {
+    let code: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, text)| {
+            let lines = text.lines().filter(|line| !line.trim_start().starts_with("//"));
+            (path.clone(), lines.collect::<Vec<_>>().join("\n"))
+        })
+        .collect();
+    ai_words(&code, RENDERER_WORDS, "")
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn ai_never_imports_the_renderer() {
+    let files = ai_files();
+    assert_eq!(calls_the_renderer(&files), Vec::<String>::new());
+    let all = all();
+    assert!(
+        all.iter().any(|(path, text)| path == "src/records/render_token.rs" && text.contains("fn ai_render_token(")),
+        "the check looks for the right names"
+    );
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let fixture = [
+        file("src/ai/agent.rs", "fn quiet() {}"),
+        file(
+            "src/ai/leak.rs",
+            "let shown = crate::records::render_token::render(db, &talk, \"p_abcdef.phone\")?;",
+        ),
+        file("src/ai/other.rs", "use crate::records::render_token as r;"),
+        file("src/records/commands.rs", "render_token::render(db, talk, token)"),
+    ];
+    assert_eq!(calls_the_renderer(&fixture), ["src/ai/leak.rs", "src/ai/other.rs"]);
+}
+
 /// The release policy, and the file that defines `Cell` and tests its form.
 const CELL_MAKERS: &[&str] = &["src/ai/agg.rs", "src/ai/wire.rs"];
 

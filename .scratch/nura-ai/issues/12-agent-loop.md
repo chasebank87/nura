@@ -1,6 +1,6 @@
 # The agent turn loop, canonical replay and token rendering
 
-Status: needs-triage
+Status: resolved
 Blocked by: 05, 06, 08, 10, 11
 Phase: 1
 Spec: `spec.md` §4.3, §4.4, §4.5, §4.7, §4.10, §5.3, §6.1, §6.6, §10.7; `tools.md` §3.4
@@ -66,3 +66,26 @@ One Rust loop runs a chat turn end to end: rebuild the request from canonical pa
 ### 2026-12-06: from ticket 10's review
 
 - `Outbound::build` scans against `vault_index::current()`, which is built at unlock and doesn't rebuild by itself. Call `vault_index::refresh(db)` before `redact::run` and before each `Outbound::build`. Otherwise a client added after unlock isn't in the indexes, and neither the redactor nor the tripwire looks for them. A test should add a customer after unlock and check that their name in a tool result blocks the next request.
+
+### 2026-12-06: built
+
+What it does: `ai/agent.rs` runs a chat turn on its own thread. It rebuilds the request from stored parts each call, writes the `ai_egress` row, streams the answer, checks the first tool call against its closed schema, runs it, and repeats. A turn ends when the model answers, an action waits for the user, a notice stops it, or the lock epoch changes. The body follows §6.1. It has one `cache_control` on the system prompt, and `provider.only` comes from the ZDR list. When no endpoint qualifies or the list is stale, the turn fails closed with the spec's copy. Replay leaves out rejected arguments, dangling calls and, once a person arrives, area tools and results with county, ZIP3, age band, SNP or plan cells, and adds the fixed note in their place. `ai/figures.rs` renders `⟦f_⟧` and `src_` from stored results, labels bare numbers, and parses the Markdown subset into blocks. `records/render_token.rs` renders `⟦p_x⟧` and its five fields. `ai_render_token` hands `f_` and `src_` tokens to `figures`.
+
+Files: `src-tauri/src/ai/{agent.rs,figures.rs,outbound.rs,transport.rs,sent.rs,handles.rs,mod.rs,tools/mod.rs,tools/schema.rs}`, `src-tauri/src/records/{render_token.rs,assistant.rs,mod.rs}`, `src-tauri/src/{privacy.rs,lib.rs,sync/coverage.rs}`, `src-tauri/Cargo.toml` (`regex` moved from dev-dependencies to dependencies for the schema check), and the fixture `src-tauri/tests/ai-fixtures/agent-turns.json`.
+
+Commands: `ai_send`, `ai_confirm`, `ai_render_token`, and `ai_messages` (the conversation as the page shows it, with figures and number labels). `ai_send` and `ai_confirm` are in `NOT_RUN`, and the coverage test runs `agent::submit` and `agent::decide` in their place. The other two run.
+
+Tests: `ai::agent::tests` has 23, one or more for each acceptance criterion: two egress rows with figures from tokens, body settings and one breakpoint, an empty or Safety-Retention-only list, two calls, a canary in arguments, 429 with Retry-After and 502 after stream bytes, lock mid-stream, county breakdown then a chip, `plans_in_area` and `rank_plans` then a chip, `public_only` tools, 8-step limit, 400, offline, action and confirm, and the ticket 10 follow-up where a client added after unlock blocks the next request. `ai::figures::tests` has 8. `records::render_token::tests` has 4, including "Her number is ⟦p_x.phone⟧". There is also `privacy::ai_never_imports_the_renderer` with an in-memory fixture under `src/ai/`, plus new registry and handle tests.
+
+Deviations and readings:
+- The tripwire scans the chat body without its `tools` key. Those definitions are the compiled registry, and their regex patterns (`[0-9]{3}-[0-9]{2}...`) read as an SSN spelled one digit at a time, so every chat was blocked. Messages, system prompt, routing and session are all scanned.
+- Streaming support isn't a field in the ZDR list, so `only` keeps endpoints with tools and structured outputs and treats every chat endpoint as streaming.
+- `session_id` is random per conversation and held in memory, so it changes after a restart. `ai_conversation` has no column for it.
+- Rejected arguments are dropped whenever the result is any `error`, not only `invalid_input`. Call ids are minted on the device (`call_xxxxxx`), and the model's own ids and unknown tool names never go back. Unknown tools replay as `unknown_tool`.
+- Tool sets keep tools of phase 1 or earlier, so `market_stats` (phase 3) is left out. `public_only` uses the `tools::PUBLIC` list.
+- `ai_confirm` only records `{"status": "confirmed" | "declined"}` and carries the turn on. Running the action is ticket 15. No action tool exists yet, so the tests use a test registry, which also stands in for `rank_plans` (ticket 25).
+- `HandleMap::person_scope` marks a user's meeting `e_` and customer-linked `d_` as person scopes for ticket 22's `find`. `has_person` was already set at mint.
+- Copy the spec doesn't give, kept plain: 403 key budget, guardrail, 429 after retries, a broken stream, waiting and cancelled. A 403 budget block holds later turns in memory until `resets_at`.
+- Bare-number check: four-digit years from 1900 to 2099 and numbers inside codes (H0001-002) aren't labelled.
+- The untrusted-context rule (§3.4 item 9, "Tap to show") is left for ticket 18. The UI is ticket 13.
+- Lock cancels turns from `lib.rs` lock steps (`transport::cancel_all`), not from `ai::locked()`, so tests that lock don't cancel other tests' turns.

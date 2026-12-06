@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::*;
 use crate::ai::{
-    outbound::{Blocked, Conversation, Outbound, Part, Request, Sent, ToolSet},
+    outbound::{Blocked, CallId, Conversation, Outbound, Part, Request, Sent, ToolSet},
     vault_index::{self, Indexes},
     wire::{Public, sanitize},
 };
@@ -153,13 +153,13 @@ fn a_note_shingle_in_a_tool_results_reftext_blocks_the_request() {
     let (vault, free) = indexes();
     vault_index::install(vault, free);
     let summary = sanitize(Public::NewsSummary, &format!("Local news: {NOTE}"));
-    let chat = chat_with(Part::Result { tool: "market_news", result: Sent::of(&summary) });
+    let chat = chat_with(Part::Result { id: CallId::new(), tool: "market_news", result: Sent::of(&summary) });
     let blocked = Outbound::build(Request::Chat(&chat), &ToolSet::default()).unwrap_err();
     assert_eq!(blocked, Blocked::Tripwire(Match::FreeText));
     assert_eq!(blocked.code(), "tripwire_free_text");
     // Seven words of it don't.
     let short = sanitize(Public::NewsSummary, "Prefers morning calls because she watches her");
-    let chat = chat_with(Part::Result { tool: "market_news", result: Sent::of(&short) });
+    let chat = chat_with(Part::Result { id: CallId::new(), tool: "market_news", result: Sent::of(&short) });
     assert!(Outbound::build(Request::Chat(&chat), &ToolSet::default()).is_ok());
     crate::ai::locked();
 }
@@ -169,7 +169,7 @@ fn a_name_from_a_public_source_blocks_and_keeps_only_the_kind() {
     let (vault, free) = indexes();
     vault_index::install(vault, free);
     let name = sanitize(Public::Name, "Mary\u{200B} Lopez");
-    let chat = chat_with(Part::Result { tool: "plans_in_area", result: Sent::of(&name) });
+    let chat = chat_with(Part::Result { id: CallId::new(), tool: "plans_in_area", result: Sent::of(&name) });
     let blocked = Outbound::build(Request::Chat(&chat), &ToolSet::default()).unwrap_err();
     assert_eq!(blocked, Blocked::Tripwire(Match::Name));
     // What is stored is the fixed code, never the value.

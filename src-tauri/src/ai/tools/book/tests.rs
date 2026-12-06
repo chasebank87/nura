@@ -385,7 +385,7 @@ fn book_with(words: &Words) -> Connection {
     db
 }
 
-fn book() -> Connection {
+pub(in crate::ai) fn book() -> Connection {
     book_with(&PLAIN)
 }
 

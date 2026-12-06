@@ -107,6 +107,12 @@ impl Db for Shared {
     }
 }
 
+impl Db for Mutex<&mut Connection> {
+    fn write<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        work(&mut self.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 impl Db for Mutex<Connection> {
     fn write<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         work(&mut self.lock().unwrap_or_else(|e| e.into_inner()))

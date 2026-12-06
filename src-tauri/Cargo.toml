@@ -50,6 +50,9 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 qrcode = { version = "0.14", default-features = false }
 # NFKC for the assistant's redactor and tripwire, so a name in another Unicode form still matches.
 unicode-normalization = "0.1"
+# Checks the patterns in the assistant's closed tool schemas before a call runs. No Unicode tables needed
+# beyond the defaults.
+regex = "1"
 
 # On macOS a desktop dependency turns on flate2's default backend. Nothing does on iOS.
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -70,8 +73,6 @@ tempfile = "3"
 tauri = { version = "2", features = ["test"] }
 # The convergence suite (ticket 08) generates command lists and shrinks a failure to a short one.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
-# Checks the JSON Schema patterns of AI tool inputs in tests.
-regex = "1"
 
 # Argon2 and SQLCipher are too slow unoptimized.
 [profile.dev.package."*"]

@@ -3,6 +3,69 @@
 
 use serde_json::{Map, Value, json};
 
+/// Whether a value fits a schema built here. It knows the keywords these builders use, and a schema with
+/// any other keyword fits nothing, so an unknown rule never lets a value through.
+pub fn valid(schema: &Value, value: &Value) -> bool {
+    if schema == &json!(true) {
+        return true;
+    }
+    let Some(rules) = schema.as_object() else { return false };
+    let count = |arg: &Value| arg.as_u64();
+    rules.iter().all(|(rule, arg)| match rule.as_str() {
+        "oneOf" => arg.as_array().is_some_and(|all| all.iter().filter(|s| valid(s, value)).count() == 1),
+        "anyOf" => arg.as_array().is_some_and(|all| all.iter().any(|s| valid(s, value))),
+        "const" => value == arg,
+        "enum" => arg.as_array().is_some_and(|all| all.contains(value)),
+        "type" => match arg.as_str() {
+            Some("object") => value.is_object(),
+            Some("array") => value.is_array(),
+            Some("string") => value.is_string(),
+            Some("boolean") => value.is_boolean(),
+            Some("null") => value.is_null(),
+            Some("number") => value.is_number(),
+            Some("integer") => value.is_i64() || value.is_u64(),
+            _ => false,
+        },
+        "pattern" => match (arg.as_str().map(regex::Regex::new), value.as_str()) {
+            (Some(Ok(pattern)), Some(text)) => pattern.is_match(text),
+            (Some(Ok(_)), None) => true,
+            _ => false,
+        },
+        "minLength" => {
+            count(arg).is_some_and(|n| value.as_str().is_none_or(|t| t.chars().count() as u64 >= n))
+        }
+        "maxLength" => {
+            count(arg).is_some_and(|n| value.as_str().is_none_or(|t| t.chars().count() as u64 <= n))
+        }
+        "minimum" => arg.as_f64().is_some_and(|n| value.as_f64().is_none_or(|v| v >= n)),
+        "maximum" => arg.as_f64().is_some_and(|n| value.as_f64().is_none_or(|v| v <= n)),
+        "items" => value.as_array().is_none_or(|items| items.iter().all(|v| valid(arg, v))),
+        "minItems" => count(arg).is_some_and(|n| value.as_array().is_none_or(|a| a.len() as u64 >= n)),
+        "maxItems" => count(arg).is_some_and(|n| value.as_array().is_none_or(|a| a.len() as u64 <= n)),
+        "uniqueItems" => value.as_array().is_none_or(|a| (1..a.len()).all(|i| !a[..i].contains(&a[i]))),
+        "required" => value.as_object().is_none_or(|object| {
+            arg.as_array()
+                .is_some_and(|keys| keys.iter().all(|k| k.as_str().is_some_and(|k| object.contains_key(k))))
+        }),
+        "properties" => value.as_object().is_none_or(|object| {
+            object.iter().all(|(key, v)| arg.get(key).is_none_or(|schema| valid(schema, v)))
+        }),
+        "additionalProperties" => {
+            let known = rules.get("properties").and_then(Value::as_object);
+            match arg {
+                Value::Bool(false) => value
+                    .as_object()
+                    .is_none_or(|object| object.keys().all(|k| known.is_some_and(|p| p.contains_key(k)))),
+                Value::Bool(true) => true,
+                _ => false,
+            }
+        }
+        // Annotations.
+        "description" | "title" | "$schema" => true,
+        _ => false,
+    })
+}
+
 /// A closed object. `required` names the properties that must be there.
 pub fn object(properties: &[(&str, Value)], required: &[&str]) -> Value {
     let props: Map<String, Value> = properties.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();

@@ -109,6 +109,16 @@ const NOT_RUN: &[(&str, &str)] = &[
     ),
     ("ai_key_status", "asks openrouter.ai; reads the Keychain only; no vault access"),
     ("ai_key_remove", "deletes a Keychain item; no vault access"),
+    (
+        "ai_send",
+        "starts a turn that asks openrouter.ai on its own thread; the test runs `agent::submit`, which stores \
+         the message, and ai::agent::tests run the turn on a fake transport",
+    ),
+    (
+        "ai_confirm",
+        "carries a turn on to openrouter.ai on its own thread; the test runs `agent::decide`, which stores \
+         the answer",
+    ),
 ];
 
 const PHRASE: &str = "orchard teacup sunday";
@@ -711,6 +721,13 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.any("ai_sent_body", sent::ai_sent_body(st(), 1));
     run.ok("ai_sent_months_set", sent::ai_sent_months_set(st(), 13));
     run.ok("ai_sent_delete_all", sent::ai_sent_delete_all(st()));
+    let message =
+        ai::agent::Message { text: "How many clients turn 65 next month?".into(), ..Default::default() };
+    let started = run.instead("ai_send", Expect::Write, |db| ai::agent::submit(db, &message).map(|(s, _)| s));
+    let ai::agent::Submitted::Started { conversation: talk, .. } = started else { panic!("{started:?}") };
+    run.instead("ai_confirm", Expect::Ok, |db| ai::agent::decide(db, ai::tools::TOOLS, &talk, true));
+    run.ok("ai_messages", ai::agent::ai_messages(st(), talk.clone()));
+    run.ok("ai_render_token", records::render_token::ai_render_token(st(), talk, "p_abcdef.phone".into()));
     let week = week.current.map(|w| w.week).unwrap_or_default();
     run.any("insights_members", insights::insights_members(st(), week, "turning_sixty_five".into()));
     run.ok("search", commands::search(st(), "Ann".into()));

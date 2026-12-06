@@ -3066,4 +3066,4 @@ pub const BOOK_AREAS: Tool = Tool {
 };
 
 #[cfg(test)]
-mod tests;
+pub(in crate::ai) mod tests;

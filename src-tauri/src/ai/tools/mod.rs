@@ -89,6 +89,56 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
+/// The tools a `public_only` conversation gets: CMS plan data, news and the enrollment calendar, and no
+/// book tool (spec §4.5). News tools join with ticket 17.
+pub const PUBLIC: &[&str] = &[
+    "plans_in_area",
+    "plan_details",
+    "star_ratings",
+    "market_summary",
+    "landscape_changes",
+    "market_stats",
+    "plan_search",
+    "plan_service_area",
+    "geo_lookup",
+    "data_freshness",
+    "enrollment_calendar",
+];
+
+/// CMS tools that take or return a county or ZIP. Once a conversation is about a client, replay leaves out
+/// their calls, arguments and results (spec §4.3, "A person arrives").
+pub const AREA_TOOLS: &[&str] = &["plans_in_area", "rank_plans", "market_summary", "geo_lookup"];
+
+/// What the model reads about each tool. Plain, and about the tool only: no book data.
+pub fn description(name: &str) -> &'static str {
+    match name {
+        "plans_in_area" => "Public CMS Medicare plans offered in one county for a plan year.",
+        "plan_details" => "Public CMS details of up to a few plans by contract and plan ID.",
+        "star_ratings" => "Public CMS Star Ratings for plans or contracts.",
+        "market_summary" => "Public CMS counts of plans and carriers in a state or county.",
+        "landscape_changes" => "Public CMS plan changes between two plan years in a state or county.",
+        "market_stats" => "Public CMS enrollment statistics for a state or county.",
+        "plan_search" => "Searches public CMS plans by name words for a plan year.",
+        "plan_service_area" => "The states and counties a public CMS plan serves.",
+        "geo_lookup" => "Finds a county's FIPS code from its name, or a ZIP handle's counties.",
+        "data_freshness" => "When the local copies of CMS data and the book snapshot were taken.",
+        "enrollment_calendar" => "Medicare enrollment periods and marketing dates, with citations.",
+        "book_overview" => "Released totals for the agent's book: people by status, policies, money.",
+        "book_breakdown" => "Released counts or sums of the book by up to two dimensions.",
+        "book_trend" => "Released counts of the book over a range of months, quarters or plan years.",
+        "funnel" => "Released counts of people moving between statuses in a period.",
+        "retention" => "Released counts of policies kept and ended in a period.",
+        "turning_65" => "Released counts of people turning 65 in the coming months.",
+        "renewal_exposure" => {
+            "Released counts of policies whose CMS plan continues, changes or ends next year."
+        }
+        "attention_summary" => "Released counts of overdue tasks, follow-ups and items that need review.",
+        "event_performance" => "Released results of the agent's events by event, venue or weekday.",
+        "book_areas" => "The states and counties where the book has enough people to report.",
+        _ => "",
+    }
+}
+
 /// Why a call was refused. The model gets the code and nothing it sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +159,10 @@ pub enum Code {
     SnpWithAgeBand,
     LtcWithAgeOrCounty,
     PeriodOutOfRange,
+    /// The response held more than one tool call. Only the first runs (spec §6.1).
+    OneAtATime,
+    /// The tool couldn't read the vault. Nothing it made was kept.
+    ToolFailed,
 }
 
 /// Every refusal code, as the output schemas list them.
@@ -124,6 +178,8 @@ pub const CODES: &[&str] = &[
     "snp_with_age_band",
     "ltc_with_age_or_county",
     "period_out_of_range",
+    "one_at_a_time",
+    "tool_failed",
 ];
 
 impl From<agg::Rejected> for Code {

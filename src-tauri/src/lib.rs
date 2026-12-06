@@ -50,6 +50,8 @@ static AWAY: Mutex<lifecycle::Away> = Mutex::new(lifecycle::Away::new());
 fn lock(app: &AppHandle) {
     let shared = Arc::clone(&app.state::<Arc<Shared>>());
     shared.epoch.fetch_add(1, Ordering::SeqCst);
+    // Running assistant turns stop at once: the Swift task is cancelled and nothing more is stored.
+    ai::transport::cancel_all();
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);
@@ -100,6 +102,7 @@ fn lock(app: &AppHandle) {
 fn begin_lock(app: &AppHandle) {
     let shared = app.state::<Arc<Shared>>();
     shared.epoch.fetch_add(1, Ordering::SeqCst);
+    ai::transport::cancel_all();
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);

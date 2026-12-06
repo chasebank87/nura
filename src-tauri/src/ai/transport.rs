@@ -609,6 +609,26 @@ pub fn start(
     })
 }
 
+/// Registers a turn that the agent loop runs on its own thread, over several calls. A new turn in the same
+/// conversation cancels the one before. `transport` gets `cancel` with `id` when the turn is cancelled, for
+/// a lock or a new turn.
+pub fn begin(conversation: &str, id: u64, transport: Arc<dyn Transport>) {
+    let before = turns().insert(conversation.to_owned(), Turn { id, transport, view: TurnView::default() });
+    if let Some(before) = before.filter(|b| !b.view.done) {
+        before.transport.cancel(before.id);
+    }
+}
+
+/// Adds answer text to a turn the agent runs, and returns the delta for the page.
+pub fn say(conversation: &str, id: u64, text: &str) -> Option<Delta> {
+    advance(conversation, id, text, None)
+}
+
+/// Ends a turn the agent runs.
+pub fn finish(conversation: &str, id: u64, failure: Option<Failure>) -> Option<Delta> {
+    advance(conversation, id, "", Some(failure))
+}
+
 /// Cancels a conversation's running turn.
 pub fn cancel(conversation: &str) {
     let found = turns().get(conversation).filter(|t| !t.view.done).map(|t| (Arc::clone(&t.transport), t.id));

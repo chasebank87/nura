@@ -83,6 +83,54 @@ pub fn add_message(
     )
 }
 
+/// One stored message: who wrote it, its canonical parts as JSON, and what it cost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub role: String,
+    pub parts: Value,
+    pub cost: Option<f64>,
+    pub created_at: i64,
+}
+
+/// The live messages of a conversation, in the order this device stored them.
+pub fn messages(db: &Connection, conversation: &str) -> Result<Vec<Message>> {
+    let found = rows(
+        db,
+        "SELECT id, role, parts, cost, created_at FROM ai_message WHERE conversation_id = ?1 AND deleted_at IS NULL
+         ORDER BY created_at, rowid",
+        [conversation],
+    )?;
+    found
+        .into_iter()
+        .map(|r| {
+            Ok(Message {
+                id: r["id"].as_str().unwrap_or_default().to_owned(),
+                role: r["role"].as_str().unwrap_or_default().to_owned(),
+                parts: serde_json::from_str(r["parts"].as_str().unwrap_or("null"))
+                    .map_err(|_| AppError::Storage)?,
+                cost: r["cost"].as_f64(),
+                created_at: r["created_at"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// A live conversation's local title, if it has one yet.
+pub fn title(db: &Connection, conversation: &str) -> Result<Option<String>> {
+    let row = super::live(db, CONVERSATION, conversation)?;
+    Ok(row.get("title").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// Gives a conversation its title, made on the device from its first redacted message. A title already
+/// there stays.
+pub fn set_title(batch: &Batch, conversation: &str, title: &str) -> Result<()> {
+    if self::title(&batch.tx, conversation)?.is_some() {
+        return Ok(());
+    }
+    batch.update(CONVERSATION, conversation, &row! { "title" => title }, None).map(drop)
+}
+
 /// Whether any row of the conversation, in Trash or not, other than `except`, has this handle.
 fn taken(db: &Connection, conversation: &str, handle: &str, except: Option<&str>) -> Result<bool> {
     let sql = "SELECT 1 FROM ai_handle WHERE conversation_id = ?1 AND handle = ?2 AND id IS NOT ?3";

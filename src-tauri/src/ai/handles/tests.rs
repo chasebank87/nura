@@ -236,10 +236,21 @@ fn a_users_policy_or_meeting_with_a_customer_sets_has_person_and_a_set_of_one_ne
         row! { "event_id" => meeting, "customer_id" => b.customer, "name" => "Synthetic Person" },
     );
     let with = conversation(&mut db);
-    mint(&mut db, &with, Minter::Tool, Prefix::Event, Target::Record(meeting.clone())).unwrap();
+    let tools = mint(&mut db, &with, Minter::Tool, Prefix::Event, Target::Record(meeting.clone())).unwrap();
     assert!(!has_person(&db, &with), "a tool's handle of the meeting");
-    mint(&mut db, &with, Minter::Chip, Prefix::Event, Target::Record(meeting)).unwrap();
+    let users = mint(&mut db, &with, Minter::Chip, Prefix::Event, Target::Record(meeting)).unwrap();
     assert!(has_person(&db, &with), "a user-introduced meeting linked to a customer");
+    // The user's meeting is a person scope (`tools.md` §5.3 item 7a); the tool's handle of it isn't, and
+    // neither is the agent's own seminar.
+    let seminar_handle =
+        mint(&mut db, &seminar, Minter::Chip, Prefix::Event, Target::Record(b.event.clone())).unwrap();
+    let scope = |map: &HandleMap, h: Handle| {
+        let entry = map.resolve(&db, &h.to_string(), Prefix::Event).unwrap();
+        map.person_scope(&db, &entry).unwrap()
+    };
+    assert!(scope(&with, users));
+    assert!(!scope(&with, tools));
+    assert!(!scope(&seminar, seminar_handle));
 
     let sale =
         add(&mut db, "event", row! { "name" => "Signing", "kind" => "meeting", "date" => "2026-12-03" });

@@ -8,8 +8,9 @@
 //! - `agg` is the release policy for aggregates and the only maker of a `Cell`. `age` works out birthdays.
 //! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
 //! - `insights` builds the weekly digest on the device, with the assistant on or off.
-//! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back. Nothing calls
-//!   it yet; the agent loop will.
+//! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back.
+//! - `agent` runs a chat turn: replay, send, stream, one tool call at a time. `figures` fills in the `⟦f_⟧`
+//!   figures and `src_` chips the model wrote, and labels the numbers it wrote bare.
 //! - `key` connects this device's OpenRouter key, which lives only in its Keychain.
 //! - `sent` writes the `ai_egress` row of each attempt before its bytes go to Swift, and `budget` holds the
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
@@ -17,10 +18,12 @@
 //!   `redact` applies the rules to what the user types, and `tripwire` scans every finished body.
 
 pub mod age;
+pub mod agent;
 pub mod agg;
 pub mod budget;
 pub mod compliance;
 pub mod egress;
+pub mod figures;
 pub mod handles;
 pub mod insights;
 pub mod key;
@@ -31,7 +34,7 @@ pub mod project;
 pub mod redact;
 pub mod sent;
 pub mod tools;
-// The agent loop calls the real transport and emits the event; tests here use the fake.
+// Tests here use the fake transport.
 #[cfg_attr(test, allow(dead_code))]
 pub mod transport;
 pub mod tripwire;
