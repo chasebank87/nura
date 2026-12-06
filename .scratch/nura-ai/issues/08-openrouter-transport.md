@@ -1,6 +1,6 @@
 # OpenRouter transport through Swift with streaming
 
-Status: needs-triage
+Status: resolved
 Blocked by: 02
 Phase: 1
 Spec: `spec.md` §5.2, §6.1
@@ -50,3 +50,24 @@ Rust can send an `Outbound` body to OpenRouter and stream the answer back, throu
 - Models: https://openrouter.ai/docs/api_reference/models
 
 ## Comments
+
+### 2026-12-06: built
+
+What was built:
+
+- `src-tauri/swift/shared/AiRequest.swift`: ephemeral `URLSession` with no cookies, cache or credential store, TLS 1.2 minimum, HTTPS to `openrouter.ai` on the default port only. Allowed routes are `POST /api/v1/chat/completions`, `GET /api/v1/key`, `POST /api/v1/auth/keys`, `GET /api/v1/endpoints/zdr` and `GET /api/v1/models`, with no query string or fragment. Every redirect is refused. Bodies are capped at 2 MB out and 4 MB in. The idle timeout is 45 s (which covers the first byte) and the total is 180 s. Headers are `X-OpenRouter-Title: Nura`, `User-Agent: Nura` and the bearer header, with no `HTTP-Referer`. A delegate data task hands each 200 chunk to Rust through the `ns_ai_chunk(ctx, ptr, len)` callback. `ns_ai_cancel(id)` holds the transfer's lock, so once it returns no further chunk arrives. A non-200 reply keeps at most 64 KB of its body; Rust reads a code from it and drops it. Fixed codes run from -1 to -8.
+- `src-tauri/src/ai/transport.rs`: `Route` (only `Chat(&Outbound)` carries a body), `trait Transport`, `OpenRouter` (the only caller of `ns_ai_request`), `Failure` codes with `before_send()` and `retryable()`, and an `Sse` parser. `stream()` keeps partial text when a failure comes partway; `call()` handles one-shot JSON replies. Turns run on their own thread (`start`, `cancel`, `cancel_all`), send deltas as the `nura-ai` event through `emitter(app)`, and the `ai_turn` command reads a turn again. `Catalog` caches the ZDR list (full `provider[/variant][/region]` slug, the Safety Retention flag, and tools and structured-output support) and the model and price list, each for at most 24 hours.
+- `src-tauri/src/ai/transport/fake.rs`: the scripted fake transport, `pub` under `cfg(test)` so ticket 12 can use it.
+- `src-tauri/src/privacy.rs`: the `NETWORK` table replaces `NETWORK_FILE` and `CMS_HOST`, and the tests iterate it. New tests: `only_the_ai_transport_reaches_the_ai_request` and `a_host_outside_the_table_fails_the_check`, whose `example.com` fixture in `AiRequest.swift` fails. `no_http_or_tls_crate_is_in_the_tree` and `a_macos_build_has_no_http_or_tls_client` pass unchanged.
+- `src-tauri/src/sync/coverage.rs` runs `ai_turn`. `capabilities/default.json` gains `allow-ai-turn` (written by build.rs).
+
+Tests: 19 in `ai::transport` and 2 new in `privacy`. The SSE tests cover a split at every byte (including inside a UTF-8 character), `:` keep-alives, multi-line data, an error event after content, `event: error`, a 200 body with `error` and no `choices`, `[DONE]`, and a missing `[DONE]`. The other tests cover status codes; the Swift refusals of `GET /api/v1/chat/completions`, an unlisted path and a body over 2 MB (-5 and -6); a redirect (-2); the route and host allowlist; the ZDR cache refreshing after 24 hours and reporting stale when the refresh fails; the model cache; turns and their events; and a cancel mid-stream with the fake. Full lib suite: 920 passed, 8 ignored. Clippy and fmt are clean.
+
+Choices and deviations:
+
+- Ticket 09 owns the key. For now `AiRequest.swift` reads a Keychain generic password with service `com.chasebank87.nura.openrouter` and account `key`. AiKey.swift should write that item, or move the reader into its own file. The code exchange route sends no bearer header.
+- `GET /api/v1/models` takes no query string, because the allowlist refuses queries. Ticket 13 filters the full list on the device, using the model's `supported_parameters` and the cached ZDR list.
+- The ZDR list has no streaming flag per endpoint, so only tools (`tools`) and structured outputs (`structured_outputs`) are recorded. An endpoint with no `safety_retention` flag counts as Safety Retention.
+- Swift passes `Retry-After` to Rust as a number of seconds (0 to 3600) so the retries in §6.6 can honor it. No other header goes through. A 503 under strict routing can't be told apart from a plain 503 without reading the message, so both map to `unavailable`.
+- The turn state is in memory. `cancel_all()` is for the lock and the off switch, which ticket 12 wires up along with the lock epoch.
+- Not run, because the workflow forbids real requests and real keys: the manual run against OpenRouter with a throwaway key, and the manual Mac test that a cancel stops chunk callbacks within one second. The cancel guarantee holds by construction (the transfer lock), and a test checks it with the fake. The owner should run both once ticket 09 can store a key.

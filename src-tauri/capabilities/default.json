@@ -12,6 +12,7 @@
     "allow-activity-type-delete",
     "allow-activity-type-list",
     "allow-activity-type-save",
+    "allow-ai-turn",
     "allow-attendee-check-in",
     "allow-attendee-delete",
     "allow-attendee-make-customer",

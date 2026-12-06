@@ -8,8 +8,8 @@
 //! - `agg` is the release policy for aggregates and the only maker of a `Cell`. `age` works out birthdays.
 //! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
 //! - `insights` builds the weekly digest on the device, with the assistant on or off.
-//!
-//! Nothing sends a request yet.
+//! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back. Nothing calls
+//!   it yet; the agent loop will.
 
 pub mod age;
 pub mod agg;
@@ -22,6 +22,9 @@ pub mod insights;
 pub mod outbound;
 pub mod project;
 pub mod tools;
+// The agent loop calls the real transport and emits the event; tests here use the fake.
+#[cfg_attr(test, allow(dead_code))]
+pub mod transport;
 #[cfg_attr(test, allow(dead_code))]
 pub mod wire;
 

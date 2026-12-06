@@ -40,12 +40,19 @@ fn nothing_is_logged() {
     }
 }
 
-/// The one file that may make network requests: the opt-in download of public CMS plan files.
-const NETWORK_FILE: &str = "swift/shared/CmsDownload.swift";
+/// The files that may make network requests, each with the hosts it may name: the opt-in download of public
+/// CMS plan files, and the assistant's requests to OpenRouter. Adding a host is a reviewed edit to this table
+/// and to spec §8.2. `PublicFetch.swift` joins it with the news feeds.
+const NETWORK: &[(&str, &[&str])] = &[
+    ("swift/shared/CmsDownload.swift", &["www.cms.gov"]),
+    ("swift/shared/AiRequest.swift", &["openrouter.ai"]),
+];
 /// The one file that may talk to iCloud: the opt-in sync, which only moves sealed bytes.
 const CLOUD_FILE: &str = "swift/shared/Sync.swift";
-/// The one host it may name.
-const CMS_HOST: &str = "www.cms.gov";
+
+fn is_network_file(path: &str) -> bool {
+    NETWORK.iter().any(|(file, _)| *file == path)
+}
 
 const NETWORK_WORDS: &[&str] = &[
     "std::net",
@@ -97,11 +104,11 @@ const CLOUD_WORDS: &[&str] = &[
     "registerForRemoteNotifications",
 ];
 
-/// Each network word in a file other than the allowed one, and each iCloud word outside the sync file.
-/// The sync file may use no other network word.
+/// Each network word in a file outside `NETWORK`, and each iCloud word outside the sync file. The sync file
+/// may use no other network word.
 fn connections(files: &[(String, String)]) -> Vec<(String, &'static str)> {
     let mut out = vec![];
-    for (path, text) in files.iter().filter(|(path, _)| path != NETWORK_FILE) {
+    for (path, text) in files.iter().filter(|(path, _)| !is_network_file(path)) {
         out.extend(NETWORK_WORDS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), *w)));
     }
     for (path, text) in files.iter().filter(|(path, _)| path != CLOUD_FILE) {
@@ -120,14 +127,27 @@ fn hosts(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Each network file whose host names differ from its row in `NETWORK`, or that is missing.
+fn wrong_hosts(files: &[(String, String)]) -> Vec<(&'static str, BTreeSet<String>)> {
+    let mut out = vec![];
+    for (file, allowed) in NETWORK {
+        let Some((_, text)) = files.iter().find(|(path, _)| path == file) else {
+            out.push((*file, BTreeSet::new()));
+            continue;
+        };
+        let named = hosts(text);
+        if !text.contains("URLSession") || named != allowed.iter().map(|h| (*h).to_owned()).collect() {
+            out.push((*file, named));
+        }
+    }
+    out
+}
+
 #[test]
-fn nothing_connects_but_the_cms_download_and_sync() {
+fn nothing_connects_but_the_network_files_and_sync() {
     let all = all();
     assert_eq!(connections(&all), []);
-    let (_, download) =
-        all.iter().find(|(path, _)| path == NETWORK_FILE).expect("the download file is checked");
-    assert!(download.contains("URLSession"), "the check reads the right file");
-    assert_eq!(hosts(download), BTreeSet::from([CMS_HOST.to_owned()]));
+    assert_eq!(wrong_hosts(&all), []);
     let (_, sync) = all.iter().find(|(path, _)| path == CLOUD_FILE).expect("the sync file is checked");
     assert!(sync.contains("CKSyncEngine"), "the check reads the right file");
     assert_eq!(hosts(sync), BTreeSet::new(), "sync names no host; CloudKit picks its own");
@@ -139,13 +159,43 @@ const DOWNLOAD_RUST: &str = "src/records/cms/download.rs";
 #[test]
 fn only_the_download_reaches_the_swift_request() {
     for (path, text) in all() {
-        if path == NETWORK_FILE || path == DOWNLOAD_RUST {
+        if path == "swift/shared/CmsDownload.swift" || path == DOWNLOAD_RUST {
             continue;
         }
         for word in ["ns_cms_request", "download::Cms", "&Cms", "Cms)", "Cms,", "impl Web"] {
             assert!(!text.contains(word), "{path} uses {word}");
         }
     }
+}
+
+/// The Rust file that sends the assistant's requests. Only it may reach the Swift request.
+const AI_TRANSPORT: &str = "src/ai/transport.rs";
+const AI_REQUEST: &str = "swift/shared/AiRequest.swift";
+
+/// Each file other than the AI transport and its Swift file that names the Swift request or cancel.
+fn reaches_the_ai_request(files: &[(String, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, _)| path != AI_TRANSPORT && path != AI_REQUEST)
+        .filter(|(_, text)| ["ns_ai_request", "ns_ai_cancel"].iter().any(|w| text.contains(w)))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn only_the_ai_transport_reaches_the_ai_request() {
+    let all = all();
+    assert!(all.iter().any(|(path, text)| path == AI_TRANSPORT && text.contains("fn ns_ai_request(")));
+    assert!(all.iter().any(|(path, text)| path == AI_REQUEST && text.contains("@_cdecl(\"ns_ai_request\")")));
+    assert_eq!(reaches_the_ai_request(&all), Vec::<String>::new());
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file(AI_TRANSPORT, "fn ns_ai_request(id: u64);"),
+        file("src/ai/agent.rs", "unsafe { ns_ai_request(id, m, p) }"),
+        file("src/ai/transport/tests.rs", "unsafe { ns_ai_cancel(id) }"),
+        file("src/ai/tools.rs", "transport::stream(&OpenRouter, id, &body, &mut f)"),
+    ];
+    assert_eq!(reaches_the_ai_request(&files), ["src/ai/agent.rs", "src/ai/transport/tests.rs"]);
 }
 
 #[test]
@@ -156,12 +206,14 @@ fn a_network_word_anywhere_else_fails_the_check() {
         file("../src/lib/plans/api.ts", "await fetch(address)"),
         file("swift/Scan.swift", "import Network"),
         file("../src/swift/CmsDownload.swift", "WebSocket"),
-        file(NETWORK_FILE, "URLSession.shared"),
+        file("swift/shared/CmsDownload.swift", "URLSession.shared"),
+        file("swift/shared/AiRequest.swift", "URLSession(configuration: config)"),
+        file("swift/shared/PublicFetch.swift", "URLSession.shared"),
         file("src/records/plans.rs", "fn quiet() {}"),
         file(CLOUD_FILE, "let container = CKContainer(identifier: id)"),
         file("swift/shared/Backup.swift", "let container = CKContainer.default()"),
         file(CLOUD_FILE, "URLSession.shared"),
-        file(NETWORK_FILE, "import CloudKit"),
+        file("swift/shared/CmsDownload.swift", "import CloudKit"),
     ];
     assert_eq!(
         connections(&files),
@@ -170,13 +222,32 @@ fn a_network_word_anywhere_else_fails_the_check() {
             ("../src/lib/plans/api.ts".to_owned(), "fetch("),
             ("swift/Scan.swift".to_owned(), "import Network"),
             ("../src/swift/CmsDownload.swift".to_owned(), "WebSocket"),
+            ("swift/shared/PublicFetch.swift".to_owned(), "URLSession"),
             (CLOUD_FILE.to_owned(), "URLSession"),
             ("swift/shared/Backup.swift".to_owned(), "CKContainer"),
-            (NETWORK_FILE.to_owned(), "import CloudKit"),
+            ("swift/shared/CmsDownload.swift".to_owned(), "import CloudKit"),
         ]
     );
     let named = hosts("parts.host = \"www.cms.gov\" // or https://api.example.com/x, config.urlCache = nil");
     assert_eq!(named, BTreeSet::from(["www.cms.gov".to_owned(), "api.example.com".to_owned()]));
+}
+
+#[test]
+fn a_host_outside_the_table_fails_the_check() {
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let cms = file("swift/shared/CmsDownload.swift", "URLSession; host = \"www.cms.gov\"");
+    let ai = |text: &str| file("swift/shared/AiRequest.swift", &format!("URLSession; {text}"));
+    let set = |hosts: &[&str]| hosts.iter().map(|h| (*h).to_owned()).collect::<BTreeSet<_>>();
+    assert_eq!(wrong_hosts(&[cms.clone(), ai("host = \"openrouter.ai\"")]), []);
+    assert_eq!(
+        wrong_hosts(&[cms.clone(), ai("host = \"openrouter.ai\" // or example.com")]),
+        [("swift/shared/AiRequest.swift", set(&["example.com", "openrouter.ai"]))]
+    );
+    assert_eq!(
+        wrong_hosts(&[cms.clone(), ai("host = \"www.cms.gov\"")]),
+        [("swift/shared/AiRequest.swift", set(&["www.cms.gov"]))]
+    );
+    assert_eq!(wrong_hosts(&[cms]), [("swift/shared/AiRequest.swift", set(&[]))], "a missing file fails");
 }
 
 /// Network crates in the tree, with why each one can't be left out. Everything else is refused.
