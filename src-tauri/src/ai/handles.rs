@@ -241,7 +241,7 @@ impl HandleMap {
         self.mint_as(batch, by, prefix, target, random_code)
     }
 
-    fn mint_as(
+    pub(in crate::ai) fn mint_as(
         &self,
         batch: &Batch,
         by: Minter,

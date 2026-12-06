@@ -6,6 +6,8 @@ pub mod compare;
 pub mod download;
 pub mod figures;
 pub mod files;
+#[cfg(test)]
+pub mod fixture;
 pub mod landscape;
 pub mod text;
 

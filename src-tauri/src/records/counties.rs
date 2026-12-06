@@ -45,6 +45,26 @@ pub fn state_abbr_known(abbr: &str) -> bool {
     DATA.iter().any(|s| s.1 == abbr)
 }
 
+/// A state's counties, by its two letters, as (FIPS, name) pairs.
+pub fn of_state(abbr: &str) -> Option<&'static [(String, String)]> {
+    DATA.iter().find(|s| s.1 == abbr).map(|s| s.3.as_slice())
+}
+
+/// The counties with this name, in one state or in all of them. The name is matched as `normalize` writes
+/// it, so "St. Clair" finds "Saint Clair County".
+pub fn named(county: &str, state: Option<&str>) -> Vec<&'static str> {
+    let key = normalize(county);
+    let mut out: Vec<&'static str> = DATA
+        .iter()
+        .filter(|s| state.is_none_or(|abbr| s.1 == abbr))
+        .flat_map(|s| s.3.iter())
+        .filter(|(_, name)| normalize(name) == key)
+        .map(|(fips, _)| fips.as_str())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 /// Where a state and county name from a CMS file points.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Place {

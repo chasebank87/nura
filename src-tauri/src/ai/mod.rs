@@ -6,16 +6,19 @@
 //! - `outbound` builds the four kinds of request body.
 //! - `handles` mints, stores and resolves the handles of each conversation.
 //! - `agg` is the release policy for aggregates and the only maker of a `Cell`.
+//! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
 //!
 //! Nothing sends a request yet.
 
 pub mod agg;
+pub mod compliance;
 pub mod egress;
 pub mod handles;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;
 pub mod project;
+pub mod tools;
 #[cfg_attr(test, allow(dead_code))]
 pub mod wire;
 

@@ -375,7 +375,7 @@ fn save_reviews(db: &Connection, all: &[Review]) -> Result<()> {
 }
 
 /// Keeps a review in place of any earlier one for the same year.
-fn keep(db: &Connection, review: &Review) -> Result<()> {
+pub(crate) fn keep(db: &Connection, review: &Review) -> Result<()> {
     let mut all = reviews(db)?;
     all.retain(|r| r.year != review.year);
     all.push(review.clone());
@@ -509,6 +509,31 @@ pub fn status(db: &Connection) -> Result<Status> {
         reviews: if on { reviews(db)?.into_iter().filter(|r| !r.dismissed).collect() } else { vec![] },
         states: wanted(db)?.map(|s| s.into_iter().collect()),
         more: more(db)?.into_iter().collect(),
+    })
+}
+
+/// The download's own state for the assistant: when it last ran, how it ended and every kept review,
+/// dismissed ones included. It reads no customer data, so it leaves out the states a device keeps.
+#[derive(Debug, Clone)]
+pub struct Checks {
+    pub on: bool,
+    pub checked_at: Option<u64>,
+    pub succeeded_at: Option<u64>,
+    /// None when the last check didn't fail, or the stored text is not a known failure.
+    pub failure: Option<Failure>,
+    pub reviews: Vec<Review>,
+}
+
+pub fn checks(db: &Connection) -> Result<Checks> {
+    let number = |name| Ok::<_, AppError>(settings::get(db, name)?.and_then(|v| v.parse().ok()));
+    let on = settings::get(db, ON)?.as_deref() == Some("1");
+    let failure = settings::get(db, FAILURE)?.and_then(|f| serde_json::from_value(f.into()).ok());
+    Ok(Checks {
+        on,
+        checked_at: number(CHECKED)?,
+        succeeded_at: number(SUCCEEDED)?,
+        failure,
+        reviews: if on { reviews(db)? } else { vec![] },
     })
 }
 

@@ -50,8 +50,51 @@ pub const CMS_PLANS: Projection = Projection {
     use_: Purpose::Reference,
 };
 
+/// Where each public CMS plan is sold.
+pub const CMS_AREAS: Projection = Projection {
+    table: "cms_area",
+    columns: &["plan_year", "contract", "plan", "segment", "county_fips"],
+    use_: Purpose::Reference,
+};
+
+/// The plan type, special needs type and drug coverage of each public CMS plan.
+pub const CMS_DETAILS: Projection = Projection {
+    table: "cms_plan_detail",
+    columns: &["plan_year", "contract", "plan", "segment", "plan_type", "snp_type", "drugs", "pbp"],
+    use_: Purpose::Reference,
+};
+
+/// The stored figures of each public CMS plan. The file and columns they came from stay out.
+pub const CMS_FIGURES: Projection = Projection {
+    table: "cms_figure",
+    columns: &[
+        "plan_year",
+        "contract",
+        "plan",
+        "segment",
+        "figure",
+        "kind",
+        "low",
+        "high",
+        "per",
+        "days",
+        "note",
+    ],
+    use_: Purpose::Reference,
+};
+
+/// The loaded plan years. The file names and the import time stay out.
+pub const CMS_DATASETS: Projection = Projection {
+    table: "cms_dataset",
+    columns: &["plan_year", "release", "origin", "pbp"],
+    use_: Purpose::Reference,
+};
+
 /// Every declared projection. A test checks each one against the egress map.
-pub const ALL: &[Projection] = &[CUSTOMERS, CMS_PLANS];
+pub const ALL: &[Projection] = &[CUSTOMERS, CMS_PLANS, CMS_AREAS, CMS_DETAILS, CMS_FIGURES, CMS_DATASETS];
+
+/// One equality test on a projected column, such as the plan year.
+pub type Where = (&'static str, Value);
 
 impl Projection {
     /// Why the egress map refuses this read. Empty when every column allows the use.
@@ -80,19 +123,54 @@ impl Projection {
 
     /// The query for this read. Only live rows are read.
     pub fn sql(&self) -> String {
-        let columns: Vec<String> = self.columns.iter().map(|c| format!("\"{c}\"")).collect();
-        let live = if self.trashable() { " WHERE deleted_at IS NULL" } else { "" };
-        format!("SELECT {} FROM \"{}\"{live}", columns.join(", "), self.table)
+        self.sql_where(&[]).unwrap_or_default()
     }
 
     /// The rows of this read, one value per column in order. A read the egress map refuses runs nothing.
     pub fn read(&self, db: &Connection) -> Result<Vec<Vec<Value>>> {
-        if !self.problems().is_empty() {
-            return invalid("projection", Reason::NotAllowed);
+        self.read_where(db, &[])
+    }
+
+    /// The query for this read with an equality test on each named column. Every named column must be one
+    /// the projection reads, so a test can't reach a column the egress map didn't allow.
+    pub fn sql_where(&self, tests: &[&str]) -> Option<String> {
+        if tests.iter().any(|c| !self.columns.contains(c)) {
+            return None;
         }
-        let mut query = db.prepare_cached(&self.sql())?;
+        let mut terms: Vec<String> =
+            tests.iter().enumerate().map(|(i, c)| format!("\"{c}\" = ?{}", i + 1)).collect();
+        if self.trashable() {
+            terms.push("deleted_at IS NULL".to_owned());
+        }
+        let columns: Vec<String> = self.columns.iter().map(|c| format!("\"{c}\"")).collect();
+        let filter = if terms.is_empty() { String::new() } else { format!(" WHERE {}", terms.join(" AND ")) };
+        Some(format!("SELECT {} FROM \"{}\"{filter}", columns.join(", "), self.table))
+    }
+
+    /// The distinct values of one projected column among the rows that pass the tests.
+    pub fn distinct(&self, db: &Connection, column: &str, tests: &[Where]) -> Result<Vec<Value>> {
+        let names: Vec<&str> = tests.iter().map(|(c, _)| *c).collect();
+        let ok = self.problems().is_empty() && self.columns.contains(&column);
+        let (true, Some(sql)) = (ok, self.sql_where(&names)) else {
+            return invalid("projection", Reason::NotAllowed);
+        };
+        let sql = format!("SELECT DISTINCT \"{column}\" FROM ({sql})");
+        let mut query = db.prepare_cached(&sql)?;
+        let values = rusqlite::params_from_iter(tests.iter().map(|(_, v)| v));
+        let rows = query.query_map(values, |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The rows whose columns equal the given values, one value per column in order.
+    pub fn read_where(&self, db: &Connection, tests: &[Where]) -> Result<Vec<Vec<Value>>> {
+        let names: Vec<&str> = tests.iter().map(|(c, _)| *c).collect();
+        let (true, Some(sql)) = (self.problems().is_empty(), self.sql_where(&names)) else {
+            return invalid("projection", Reason::NotAllowed);
+        };
+        let mut query = db.prepare_cached(&sql)?;
         let width = self.columns.len();
-        let rows = query.query_map([], |row| (0..width).map(|i| row.get(i)).collect())?;
+        let values = rusqlite::params_from_iter(tests.iter().map(|(_, v)| v));
+        let rows = query.query_map(values, |row| (0..width).map(|i| row.get(i)).collect())?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -194,6 +272,29 @@ mod tests {
         let rows = CUSTOMERS.read(&db).unwrap();
         let text = |v: &str| Value::Text(v.to_owned());
         assert_eq!(rows, [vec![text("39049"), text("1958-03-01"), text("client")]]);
+    }
+
+    #[test]
+    fn a_filtered_read_tests_only_projected_columns() {
+        assert_eq!(
+            CMS_AREAS.sql_where(&["plan_year", "county_fips"]).unwrap(),
+            "SELECT \"plan_year\", \"contract\", \"plan\", \"segment\", \"county_fips\" FROM \"cms_area\" \
+             WHERE \"plan_year\" = ?1 AND \"county_fips\" = ?2"
+        );
+        assert_eq!(
+            CUSTOMERS.sql_where(&["status"]).unwrap(),
+            "SELECT \"county_fips\", \"birth_date\", \"status\" FROM \"customer\" \
+             WHERE \"status\" = ?1 AND deleted_at IS NULL"
+        );
+        assert_eq!(CMS_DATASETS.sql_where(&["source"]), None);
+        assert!(CMS_DATASETS.distinct(&memory(), "files", &[]).is_err());
+        let db = memory();
+        let tests = [("source", Value::Text("x".into()))];
+        assert!(matches!(CMS_DATASETS.read_where(&db, &tests), Err(AppError::Invalid { .. })));
+        assert_eq!(
+            CMS_AREAS.read_where(&db, &[("plan_year", Value::Integer(2027))]).unwrap(),
+            Vec::<Vec<Value>>::new()
+        );
     }
 
     #[test]

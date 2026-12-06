@@ -1052,18 +1052,23 @@ mod tests {
         assert_eq!(to_json(&periods[3]), json!("ytd"));
     }
 
-    /// The files of `src/ai/`, as text, without their test modules.
+    /// The files of `src/ai/` and its folders, as text, without their test modules.
     fn ai_sources() -> Vec<(String, String)> {
-        let mut out = vec![];
-        for entry in fs::read_dir(Path::new("src/ai")).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                let text = fs::read_to_string(&path).unwrap();
-                let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap().to_owned();
-                out.push((path.display().to_string(), code));
+        fn walk(dir: &Path, out: &mut Vec<(String, String)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tests.rs") {
+                    let text = fs::read_to_string(&path).unwrap();
+                    let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap().to_owned();
+                    out.push((path.display().to_string(), code));
+                }
             }
         }
-        assert!(out.len() >= 4, "the sources were read");
+        let mut out = vec![];
+        walk(Path::new("src/ai"), &mut out);
+        assert!(out.iter().any(|(path, _)| path.ends_with("tools/cms.rs")), "the folders were read");
         out
     }
 
@@ -1108,7 +1113,7 @@ mod tests {
         out
     }
 
-    /// The fields of a type's definition, without attributes, comments or `Cell<…>` types.
+    /// The fields of a type's definition, without attributes, comments or `Cell<…>` and `Num<…>` types.
     fn body(files: &[(String, String)], name: &str) -> Option<String> {
         for (_, text) in files {
             for keyword in ["struct ", "enum "] {
@@ -1129,9 +1134,13 @@ mod tests {
                         .filter(|l| !l.starts_with("//") && !l.starts_with("#["))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    while let Some(at) = kept.find("Cell<") {
-                        let inner = balanced(&kept[at + 4..], '<', '>').len();
-                        kept.replace_range(at..at + 4 + inner + 2, "Cell");
+                    // A `Num` is a `Cell` with its figure handle.
+                    for holder in ["Cell", "Num"] {
+                        while let Some(at) = kept.find(&format!("{holder}<")) {
+                            let open = at + holder.len();
+                            let inner = balanced(&kept[open..], '<', '>').len();
+                            kept.replace_range(at..open + inner + 2, holder);
+                        }
                     }
                     return Some(kept);
                 }
@@ -1175,7 +1184,7 @@ mod tests {
         impl<T: Wire> Wire for Pair<T> {}
         pub struct Total { count: u64 }
         /// A note with a String in its comment, which is fine.
-        pub struct Fine { count: Cell<u64>, many: Vec<Cell<f64>> }
+        pub struct Fine { count: Cell<u64>, many: Vec<Cell<f64>>, figure: Option<Num<u64>> }
         pub enum Note { Said(String) }
         pub struct Leak(serde_json::Value);
         pub struct Pair<T> { a: T, b: f64 }

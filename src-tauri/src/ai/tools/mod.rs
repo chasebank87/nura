@@ -1,0 +1,210 @@
+//! The tools the model may call, in one registry (spec §7, `tools.md`). Each entry has a closed JSON Schema
+//! (2020-12) for its input and its output, the MCP hints, its phase, the tools it builds on and whether the
+//! phase 5 server offers it.
+//!
+//! A tool reads the vault through declared projections and returns the §7 envelope built from wire types.
+//! Arguments that don't fit the schema get a fixed code, never the bad input back. Figures and sources get
+//! handles, so a tool runs inside the batch that stores its result.
+
+pub mod cms;
+pub mod schema;
+
+use std::cell::{Cell as Counter, RefCell};
+
+use chrono::NaiveDate;
+use rusqlite::Connection;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use super::{
+    agg::{self, Figure as Number, Unit},
+    handles::{Figure, HandleError, HandleMap, Minter, Target},
+    outbound::Sent,
+    wire::{
+        Cell, Envelope, Handle, Outcome, Period, Prefix, RefText, Source, SourceKind, Tier, sealed,
+        wire_types,
+    },
+};
+use crate::{
+    error::{AppError, Result},
+    records::{
+        Batch,
+        assistant::{self, Flags},
+    },
+};
+
+/// Whether the phase 5 MCP server offers a tool. Every tool so far is offered; book and action tools in
+/// later tickets use the other two.
+#[cfg_attr(test, allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mcp {
+    Yes,
+    /// Only its counts, without set handles.
+    CountsOnly,
+    No,
+}
+
+/// One tool in the registry.
+pub struct Tool {
+    pub name: &'static str,
+    /// When it ships.
+    pub phase: u8,
+    pub read_only: bool,
+    /// Whether it reaches past the device. No tool here does: CMS data is the local copy.
+    pub open_world: bool,
+    pub mcp: Mcp,
+    /// Tools whose results it builds on or whose logic it shares.
+    pub needs: &'static [&'static str],
+    pub input: fn() -> Value,
+    pub output: fn() -> Value,
+    pub run: fn(&Ctx, Value) -> Result<Sent>,
+}
+
+/// Every tool, by name.
+pub const TOOLS: &[Tool] = &[
+    cms::PLANS_IN_AREA,
+    cms::PLAN_DETAILS,
+    cms::STAR_RATINGS,
+    cms::MARKET_SUMMARY,
+    cms::LANDSCAPE_CHANGES,
+    cms::MARKET_STATS,
+    cms::PLAN_SEARCH,
+    cms::PLAN_SERVICE_AREA,
+    cms::GEO_LOOKUP,
+    cms::DATA_FRESHNESS,
+    super::compliance::ENROLLMENT_CALENDAR,
+];
+
+pub fn tool(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| t.name == name)
+}
+
+/// Why a call was refused. The model gets the code and nothing it sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    /// The arguments don't fit the tool's schema.
+    InvalidInput,
+    UnknownTool,
+    /// A handle that isn't of this conversation, or of another kind.
+    UnknownHandle,
+    /// The conversation is about one person, and this argument could point at them.
+    HasPersonBlocksFilter,
+}
+
+/// A refused call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Refused {
+    pub status: Outcome,
+    pub error: Code,
+}
+
+/// A public number with its figure handle, so the model can write `⟦f_x⟧` for it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Num<T> {
+    pub id: Handle,
+    pub value: Cell<T>,
+}
+
+impl<T: sealed::Number> sealed::Sealed for Num<T> {}
+impl<T: sealed::Number + Serialize> super::wire::Wire for Num<T> {}
+
+wire_types!(Code, Refused);
+
+/// Runs a tool by name. An unknown name is refused like bad input.
+pub fn call(ctx: &Ctx, name: &str, args: Value) -> Result<Sent> {
+    match tool(name) {
+        Some(tool) => (tool.run)(ctx, args),
+        None => refuse(Code::UnknownTool),
+    }
+}
+
+pub fn refuse(error: Code) -> Result<Sent> {
+    Ok(Sent::of(&Refused { status: Outcome::Error, error }))
+}
+
+/// The arguments as the tool's input type. `None` when they don't fit; the caller refuses.
+pub fn args<T: DeserializeOwned>(value: Value) -> Option<T> {
+    serde_json::from_value(value).ok()
+}
+
+/// Where a tool runs: the batch that stores its handles, the conversation and the call.
+pub struct Ctx<'a, 'b> {
+    pub batch: &'a Batch<'b>,
+    pub map: HandleMap,
+    /// The tool call whose result is being built. Its figures point back at it.
+    pub call: String,
+    pub today: NaiveDate,
+    pub flags: Flags,
+    sources: RefCell<Vec<(String, Source)>>,
+    /// Draws handle codes in order instead of at random, so two runs can be compared byte for byte.
+    counted: Option<Counter<u32>>,
+}
+
+impl<'a, 'b> Ctx<'a, 'b> {
+    pub fn new(batch: &'a Batch<'b>, conversation: &str, call: &str, today: NaiveDate) -> Result<Self> {
+        Ok(Ctx {
+            flags: assistant::flags(&batch.tx, conversation)?,
+            batch,
+            map: HandleMap::new(conversation),
+            call: call.to_owned(),
+            today,
+            sources: RefCell::new(vec![]),
+            counted: None,
+        })
+    }
+
+    /// A context whose handle codes count up from the start, for tests that compare two runs.
+    #[cfg(test)]
+    pub fn counted(batch: &'a Batch<'b>, conversation: &str, call: &str, today: NaiveDate) -> Result<Self> {
+        Ok(Ctx { counted: Some(Counter::new(0)), ..Ctx::new(batch, conversation, call, today)? })
+    }
+
+    pub fn db(&self) -> &Connection {
+        &self.batch.tx
+    }
+
+    /// Makes a tool handle.
+    pub fn mint(&self, prefix: Prefix, target: Target) -> Result<Handle> {
+        let minted = match &self.counted {
+            None => self.map.mint(self.batch, Minter::Tool, prefix, target),
+            Some(next) => self.map.mint_as(self.batch, Minter::Tool, prefix, target, || {
+                let n = next.get();
+                next.set(n + 1);
+                Ok(assistant::code_of(std::array::from_fn(|i| (n >> (5 * (5 - i))) as u8)))
+            }),
+        };
+        minted.map_err(|e| match e {
+            HandleError::Vault(error) => error,
+            _ => AppError::Storage,
+        })
+    }
+
+    /// A public number with a new figure handle. `entity` says what it is, such as a plan, county and
+    /// figure, and `period` when it holds.
+    pub fn num<T: Number>(&self, value: T, entity: String, period: String, unit: Unit) -> Result<Num<T>> {
+        let unit =
+            serde_json::to_value(unit).ok().and_then(|u| u.as_str().map(str::to_owned)).unwrap_or_default();
+        let target = Target::Figure(Figure { result: self.call.clone(), entity, period, unit });
+        Ok(Num { id: self.mint(Prefix::Figure, target)?, value: agg::public(value) })
+    }
+
+    /// The source handle for a key in the local registry, made once per result.
+    pub fn source(&self, key: &str, kind: SourceKind, tier: Tier, label: RefText) -> Result<Handle> {
+        if let Some((_, found)) = self.sources.borrow().iter().find(|(k, _)| k == key) {
+            return Ok(found.id);
+        }
+        let id = self.mint(Prefix::Source, Target::Source(key.to_owned()))?;
+        self.sources.borrow_mut().push((key.to_owned(), Source { id, kind, tier, label }));
+        Ok(id)
+    }
+
+    /// The envelope of this result, with every source the tool named.
+    pub fn envelope<T: super::wire::Wire>(&self, status: Outcome, as_of: Period, data: T) -> Sent {
+        let sources = self.sources.take().into_iter().map(|(_, s)| s).collect();
+        Sent::of(&Envelope { status, as_of, data, sources, warnings: vec![] })
+    }
+}
+
+#[cfg(test)]
+mod tests;

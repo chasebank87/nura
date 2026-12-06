@@ -299,6 +299,12 @@ pub enum Unit {
     Rate,
     Days,
     Bytes,
+    /// Public CMS plans.
+    Plans,
+    Counties,
+    Stars,
+    Percent,
+    Months,
 }
 
 impl Unit {
@@ -505,6 +511,12 @@ pub fn bucket(count: u64) -> Bucket {
 pub fn warn(make: fn(Cell<u64>) -> Warning, people: u64, base: u64) -> Warning {
     let hidden = small(people) || base < K;
     make(Cell::released((!hidden).then_some(people)))
+}
+
+/// A figure from public data, such as a CMS premium or a count of public plans. No customer is behind it,
+/// so k and the ledger don't apply.
+pub fn public<T: Figure>(value: T) -> Cell<T> {
+    Cell::released(Some(value))
 }
 
 /// A ledger key (`tools.md` §5.3 item 4).
