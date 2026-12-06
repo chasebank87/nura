@@ -332,7 +332,7 @@ Coarse sources: LIST (customers.rs:581), `consent::decide` (consent.rs:93), `tim
 | Dates | `age_band`; `t65_in: Period \| within_months 1..12`; `birthday_within: 0 \| 1 \| 7 \| 14 \| 30`; `joined_in: Period`; `joined_before: year`; `created_in: Period \| Window` |
 | Contact and work | `last_contact: within_30 \| 30_180 \| over_180 \| never`; `contacted_in{type?: at_, in: Period \| Window}`; `not_contacted_in: Period \| Window` (no activity from the period's start to today); `follow_up: overdue \| within_7 \| within_30 \| later \| none`; `open_task: none \| any \| overdue` |
 | Consent | `contact_verdict{channel, verdict: allowed \| warn \| blocked}` (replaces `channel_allowed`); `do_not_contact`; `ptc: granted \| denied \| unknown \| unverified \| refused_unverified`; `ptc_changed_in: Period` |
-| Records | `needs_review: any \| ReviewField`; `possible_duplicate: email \| phone \| name_and_birth \| member_id \| id`; `missing: phone \| email \| address \| zip \| county \| birth_date \| join_date`; `has_id` (off until Q8) |
+| Records | `needs_review: any \| ReviewField`; `possible_duplicate: email \| phone \| name_and_birth \| member_id \| id`; `missing: phone \| email \| address \| zip \| county \| birth_date \| join_date`; `has_id` (off, spec D5 on Q8) |
 | Events | `attended_event: e_`; `attended_any_in: Period \| Window` |
 
 `find(person, pinned)` is dropped; `find(kind: recent, which: pins)` covers pins.
