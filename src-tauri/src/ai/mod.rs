@@ -4,10 +4,12 @@
 //! - `project` declares every read as data and checks it against `egress`. It alone holds SQL.
 //! - `wire` has the only types a request body can hold.
 //! - `outbound` builds the four kinds of request body.
+//! - `handles` mints, stores and resolves the handles of each conversation.
 //!
 //! Nothing sends a request yet.
 
 pub mod egress;
+pub mod handles;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;

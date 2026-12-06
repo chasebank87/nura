@@ -3,6 +3,9 @@
 pub mod activities;
 pub mod activity_types;
 pub mod allowance;
+// The assistant uses it, and it is off in builds without the assistant's tools.
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod assistant;
 pub mod cms;
 pub mod commands;
 pub mod consent;
@@ -63,6 +66,14 @@ pub const TABLES: &[&str] = &[
     "folder",
     "document",
     "document_link",
+    "ai_conversation",
+    "ai_message",
+    "ai_handle",
+    "ai_chart",
+    "ai_release",
+    "ai_insight",
+    "ai_digest",
+    "ai_tpmo_count",
 ];
 
 /// What a change returns, so the interface can offer undo.
@@ -205,21 +216,21 @@ fn log(
         .map(|(k, _)| k)
         .collect();
     let json = |row: &Row| serde_json::to_string(row).map_err(|_| AppError::Storage);
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO change (batch, at, label, tbl, row_id, action, fields, before, after)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        rusqlite::params![
-            batch,
-            at,
-            label,
-            table,
-            id,
-            action,
-            serde_json::to_string(&fields).map_err(|_| AppError::Storage)?,
-            before.as_ref().map(json).transpose()?,
-            json(&after)?,
-        ],
-    )?;
+    )?
+    .execute(rusqlite::params![
+        batch,
+        at,
+        label,
+        table,
+        id,
+        action,
+        serde_json::to_string(&fields).map_err(|_| AppError::Storage)?,
+        before.as_ref().map(json).transpose()?,
+        json(&after)?,
+    ])?;
     Ok(())
 }
 

@@ -54,6 +54,8 @@ pub enum Loss {
     Trash,
     /// It stops being the primary event of its policy.
     Unflag,
+    /// A handle gets a new name in its conversation.
+    Rename,
 }
 
 impl Loss {
@@ -62,6 +64,7 @@ impl Loss {
         match self {
             Loss::Trash => "trash",
             Loss::Unflag => "is_primary",
+            Loss::Rename => "handle",
         }
     }
 }
@@ -115,6 +118,14 @@ pub fn make_room(
                     )?;
                     Ok(())
                 }
+                Loss::Rename => {
+                    let name = records::assistant::free_handle(tx, &row, &rival)?;
+                    tx.execute(
+                        "UPDATE ai_handle SET handle = ?2, version = version + 1 WHERE id = ?1",
+                        [&rival, &name],
+                    )?;
+                    Ok(())
+                }
             })?;
             lost(tx, rule, &rival, &row, id)?;
         } else {
@@ -126,7 +137,11 @@ pub fn make_room(
 }
 
 fn loss_of(rule: &Rule) -> Loss {
-    if rule.kind == Unique::Primary { Loss::Unflag } else { Loss::Trash }
+    match rule.kind {
+        Unique::Primary => Loss::Unflag,
+        Unique::Handle => Loss::Rename,
+        _ => Loss::Trash,
+    }
 }
 
 /// The notice for a row that lost, and for a type name, the redirect of its records.
@@ -141,7 +156,8 @@ fn lost(tx: &Connection, rule: &Rule, loser: &str, row: &Row, winner: &str) -> R
             notice(tx, kinds::RESIDUAL, rule.table, loser, Some(&format!("policy/{policy}")))
         }
         Unique::Pair | Unique::OpenTask => notice(tx, kinds::DUPLICATE, rule.table, loser, Some(winner)),
-        Unique::Primary => Ok(()),
+        // A renamed handle points at the same thing as before, so there is nothing to tell the user.
+        Unique::Primary | Unique::Handle => Ok(()),
     }
 }
 
@@ -277,9 +293,9 @@ pub fn received_loss(tx: &Connection, table: &str, id: &str) -> Result<()> {
     // The rules as they would hold if the row were live, which it was on the device that repaired it.
     let mut live = row.clone();
     live.insert("deleted_at".into(), Value::Null);
-    for rule in
-        trash::UNIQUE.iter().filter(|r| r.table == table && r.kind != Unique::Primary && r.covers(&live))
-    {
+    for rule in trash::UNIQUE.iter().filter(|r| {
+        r.table == table && !matches!(r.kind, Unique::Primary | Unique::Handle) && r.covers(&live)
+    }) {
         if let Some(winner) = trash::rival(tx, rule, &row, Some(id))? {
             lost(tx, rule, id, &row, &winner)?;
         }

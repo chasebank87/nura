@@ -72,6 +72,10 @@ const PARENTS: &[(&str, &str, &str, bool)] = &[
     ("folder", "parent_id", "folder", false),
     ("document", "folder_id", "folder", false),
     ("document_link", "document_id", "document", true),
+    ("ai_message", "conversation_id", "ai_conversation", true),
+    ("ai_handle", "conversation_id", "ai_conversation", true),
+    ("ai_chart", "handle_id", "ai_handle", true),
+    ("ai_release", "conversation_id", "ai_conversation", true),
 ];
 
 fn parent_of(table: &str, column: &str) -> Option<&'static str> {
@@ -112,6 +116,8 @@ pub enum Unique {
     Residual,
     /// One open task per customer, source and purpose. The later task goes to Trash.
     OpenTask,
+    /// One live handle per conversation and name. The row made first keeps the name; the other gets a new one.
+    Handle,
 }
 
 /// One partial unique index of the schema: live rows of `table` with equal `columns`, among the rows
@@ -175,6 +181,13 @@ pub const UNIQUE: &[Rule] = &[
         table: "event_attendee",
         kind: Unique::Pair,
         columns: &["event_id", "customer_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "ai_handle",
+        kind: Unique::Handle,
+        columns: &["conversation_id", "handle"],
         when: "",
         applies: |_| true,
     },
@@ -689,6 +702,8 @@ impl crate::vault::Vault {
         let Ok((db, store, _)) = self.workspace() else { return };
         vault_db::drop_old_snapshots(&dir, now());
         // Replaced records may still use a document that is in Trash here, so Trash waits for them.
+        // Old assistant conversations go to Trash first, so their rows leave with the rest of it later.
+        let _ = super::assistant::expire(db, now() as i64);
         if !vault_db::snapshots(&dir).iter().any(|s| s.replaced) {
             // Purges that fail now stay recorded, so the next unlock finishes them.
             let _ = purge_expired(db, now() as i64);

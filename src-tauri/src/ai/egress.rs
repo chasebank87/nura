@@ -441,6 +441,19 @@ pub const TABLES: &[Table] = &[
     unreachable("sync_restore"),
     unreachable("sync_restore_seen"),
     unreachable("sync_unknown"),
+    // The assistant's own state. What it holds already went out once, or never goes.
+    unreachable("ai_conversation"),
+    unreachable("ai_message"),
+    unreachable("ai_handle"),
+    unreachable("ai_chart"),
+    unreachable("ai_release"),
+    unreachable("ai_insight"),
+    unreachable("ai_digest"),
+    unreachable("ai_tpmo_count"),
+    unreachable("ai_egress"),
+    unreachable("ai_usage"),
+    unreachable("ai_snapshot"),
+    unreachable("ai_mcp_client"),
 ];
 
 pub fn table(name: &str) -> Option<&'static Table> {
@@ -610,7 +623,8 @@ mod tests {
     fn unreachable_groups_and_the_allowance_stay_out_of_projections() {
         let db = memory();
         let tables = tables(&db);
-        let groups = ["protected", "document", "folder", "scan", "draft", "change", "sync_", "setting"];
+        let groups =
+            ["protected", "document", "folder", "scan", "draft", "change", "sync_", "setting", "ai_"];
         let mut seen = 0;
         for name in tables.iter().filter(|n| groups.iter().any(|g| n.starts_with(g)) && *n != "document_link")
         {

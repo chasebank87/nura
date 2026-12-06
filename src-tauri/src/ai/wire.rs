@@ -213,6 +213,45 @@ pub enum Prefix {
 }
 
 impl Prefix {
+    /// Every prefix, in the order of the table.
+    pub const ALL: [Prefix; 27] = {
+        use Prefix::*;
+        [
+            Person,
+            Policy,
+            Task,
+            Activity,
+            Plan,
+            PlanType,
+            ActivityType,
+            CarrierLabel,
+            Event,
+            Venue,
+            Folder,
+            Document,
+            TaskGroup,
+            Zip,
+            Set,
+            Chart,
+            Figure,
+            Source,
+            Proposal,
+            Comparison,
+            TrashBatch,
+            Backup,
+            Snapshot,
+            ReplacedVault,
+            Device,
+            Egress,
+            ReleaseReview,
+        ]
+    };
+
+    /// The prefix with this text, such as `pol`.
+    pub fn from_text(text: &str) -> Option<Prefix> {
+        Prefix::ALL.into_iter().find(|p| p.text() == text)
+    }
+
     pub fn text(self) -> &'static str {
         use Prefix::*;
         match self {
@@ -258,8 +297,21 @@ pub struct Handle {
 
 impl Handle {
     /// Only the handle map may call this.
-    fn minted(prefix: Prefix, code: [u8; 6]) -> Option<Self> {
+    pub(super) fn minted(prefix: Prefix, code: [u8; 6]) -> Option<Self> {
         code.iter().all(|c| matches!(c, b'a'..=b'z' | b'2'..=b'7')).then_some(Handle { prefix, code })
+    }
+
+    /// Reads a handle as the model wrote it, such as `p_k3f7ab`. Only the handle map may call this; it then
+    /// looks the handle up in its conversation.
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let (prefix, code) = text.split_once('_')?;
+        let code: [u8; 6] = code.as_bytes().try_into().ok()?;
+        Handle::minted(Prefix::from_text(prefix)?, code)
+    }
+
+    /// The six characters after the prefix.
+    pub fn code(&self) -> &str {
+        text_of(&self.code)
     }
 
     pub fn prefix(&self) -> Prefix {

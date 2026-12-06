@@ -1,0 +1,378 @@
+//! The assistant's rows: conversations, messages, handles, charts, the release ledger and saved insights.
+//! `src/ai/` holds no SQL, so the handle map and the tools keep their rows through these functions. They
+//! read and write ids, kinds and the assistant's own values. They never return a record's fields.
+
+use rusqlite::Connection;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{Batch, Receipt, Row, count, rows, settings};
+use crate::{
+    error::{AppError, Reason, Result, invalid},
+    row,
+};
+
+pub const CONVERSATION: &str = "ai_conversation";
+pub const MESSAGE: &str = "ai_message";
+pub const HANDLE: &str = "ai_handle";
+pub const CHART: &str = "ai_chart";
+pub const RELEASE: &str = "ai_release";
+pub const INSIGHT: &str = "ai_insight";
+
+/// The characters after a handle's prefix: lower-case base32.
+const CODE: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// Six base32 characters from six bytes. 256 is a multiple of 32, so every character is equally likely.
+pub fn code_of(bytes: [u8; 6]) -> [u8; 6] {
+    bytes.map(|b| CODE[usize::from(b % 32)])
+}
+
+/// Starts a conversation. `public_only` marks one opened from a comparison card.
+pub fn start(batch: &Batch, public_only: bool) -> Result<String> {
+    batch.create(CONVERSATION, row! { "public_only" => public_only })
+}
+
+/// What a conversation allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flags {
+    pub has_person: bool,
+    pub public_only: bool,
+}
+
+/// The flags of a live conversation. One in Trash or gone is `NotFound`.
+pub fn flags(db: &Connection, conversation: &str) -> Result<Flags> {
+    let row = super::live(db, CONVERSATION, conversation)?;
+    Ok(Flags { has_person: row["has_person"] == 1, public_only: row["public_only"] == 1 })
+}
+
+/// Marks a conversation as being about one person. It is never cleared.
+pub fn mark_has_person(batch: &Batch, conversation: &str) -> Result<()> {
+    batch.update(CONVERSATION, conversation, &row! { "has_person" => true }, None).map(drop)
+}
+
+/// Who wrote a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+}
+
+impl Role {
+    fn text(self) -> &'static str {
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+        }
+    }
+}
+
+/// Adds a message in its canonical parts to a live conversation. It is never changed after this.
+pub fn add_message(
+    batch: &Batch,
+    conversation: &str,
+    role: Role,
+    parts: &Value,
+    cost: Option<f64>,
+) -> Result<String> {
+    super::live(&batch.tx, CONVERSATION, conversation)?;
+    batch.create(
+        MESSAGE,
+        row! { "conversation_id" => conversation, "role" => role.text(), "parts" => parts.to_string(), "cost" => cost },
+    )
+}
+
+/// Whether any row of the conversation, in Trash or not, other than `except`, has this handle.
+fn taken(db: &Connection, conversation: &str, handle: &str, except: Option<&str>) -> Result<bool> {
+    let sql = "SELECT 1 FROM ai_handle WHERE conversation_id = ?1 AND handle = ?2 AND id IS NOT ?3";
+    Ok(db.prepare_cached(sql)?.exists(rusqlite::params![conversation, handle, except])?)
+}
+
+/// Whether the conversation already has this handle.
+pub fn handle_taken(db: &Connection, conversation: &str, handle: &str) -> Result<bool> {
+    taken(db, conversation, handle, None)
+}
+
+/// Stores a handle. `row` holds every column but the bookkeeping ones.
+pub fn add_handle(batch: &Batch, row: Row) -> Result<String> {
+    batch.create(HANDLE, row)
+}
+
+/// The live row of a handle in one conversation. A handle of another conversation is `None`.
+pub fn handle(db: &Connection, conversation: &str, handle: &str) -> Result<Option<Row>> {
+    let found = rows(
+        db,
+        "SELECT * FROM ai_handle WHERE conversation_id = ?1 AND handle = ?2 AND deleted_at IS NULL",
+        [conversation, handle],
+    )?;
+    Ok(found.into_iter().next())
+}
+
+/// A new name for a handle that lost its name to another in a sync repair. `row` holds the handle's
+/// conversation and kind. The name comes from the row's id, so every device that makes the same repair
+/// picks the same one.
+pub fn free_handle(db: &Connection, row: &Row, id: &str) -> Result<String> {
+    let text = |name: &str| row.get(name).and_then(Value::as_str).ok_or(AppError::Storage);
+    let (conversation, kind) = (text("conversation_id")?, text("kind")?);
+    for round in 0u32..1000 {
+        let digest = Sha256::new().chain_update(id.as_bytes()).chain_update(round.to_be_bytes()).finalize();
+        let bytes: [u8; 6] = digest[..6].try_into().map_err(|_| AppError::Storage)?;
+        let code = code_of(bytes);
+        let name = format!("{kind}_{}", std::str::from_utf8(&code).map_err(|_| AppError::Storage)?);
+        if !taken(db, conversation, &name, Some(id))? {
+            return Ok(name);
+        }
+    }
+    Err(AppError::Storage)
+}
+
+/// Stores the exact figures of a chart handle.
+pub fn add_chart(batch: &Batch, handle: &str, figures: &Value, as_of: &str) -> Result<String> {
+    batch.create(CHART, row! { "handle_id" => handle, "figures" => figures.to_string(), "as_of" => as_of })
+}
+
+/// The live figures of a chart handle and the date they are as of.
+pub fn chart(db: &Connection, handle: &str) -> Result<Option<(Value, String)>> {
+    let found = rows(
+        db,
+        "SELECT figures, as_of FROM ai_chart WHERE handle_id = ?1 AND deleted_at IS NULL ORDER BY created_at, id",
+        [handle],
+    )?;
+    let Some(row) = found.into_iter().next() else { return Ok(None) };
+    let figures =
+        serde_json::from_str(row["figures"].as_str().unwrap_or_default()).map_err(|_| AppError::Storage)?;
+    Ok(Some((figures, row["as_of"].as_str().unwrap_or_default().to_owned())))
+}
+
+/// Which release ledger a cell goes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ledger<'a> {
+    Conversation(&'a str),
+    /// The weekly digest's own ledger, by ISO week.
+    Digest(&'a str),
+}
+
+/// Records a released cell under its key.
+pub fn release(batch: &Batch, ledger: Ledger, key: &str, value: &Value) -> Result<String> {
+    let (conversation, week) = match ledger {
+        Ledger::Conversation(id) => (Some(id), None),
+        Ledger::Digest(week) => (None, Some(week)),
+    };
+    batch.create(
+        RELEASE,
+        row! { "conversation_id" => conversation, "digest_week" => week, "cell_key" => key, "value" => value.to_string() },
+    )
+}
+
+/// Whether a live record of a record table has this id.
+pub fn is_live(db: &Connection, table: &str, id: &str) -> Result<bool> {
+    let sql = format!("SELECT count(*) FROM {} WHERE id = ?1 AND deleted_at IS NULL", super::known(table)?);
+    Ok(count(db, &sql, [id])? > 0)
+}
+
+/// Whether an event is a meeting with a customer: one is an attendee, or an activity or task links both.
+pub fn meeting_with_customer(db: &Connection, event: &str) -> Result<bool> {
+    let sql = "SELECT count(*) FROM event e WHERE e.id = ?1 AND e.kind = 'meeting' AND (
+        EXISTS (SELECT 1 FROM event_attendee x WHERE x.event_id = e.id AND x.customer_id IS NOT NULL AND x.deleted_at IS NULL)
+        OR EXISTS (SELECT 1 FROM activity x WHERE x.event_id = e.id AND x.customer_id IS NOT NULL AND x.deleted_at IS NULL)
+        OR EXISTS (SELECT 1 FROM task x WHERE x.event_id = e.id AND x.customer_id IS NOT NULL AND x.deleted_at IS NULL))";
+    Ok(count(db, sql, [event])? > 0)
+}
+
+/// Whether a document is linked to a customer, directly or through one of their policies.
+pub fn document_with_customer(db: &Connection, document: &str) -> Result<bool> {
+    let sql = "SELECT count(*) FROM document_link WHERE document_id = ?1 AND kind IN ('customer', 'policy')
+        AND deleted_at IS NULL";
+    Ok(count(db, sql, [document])? > 0)
+}
+
+/// Puts a conversation in Trash with its messages, handles, charts and ledger rows, in one batch.
+pub fn delete_conversation(db: &mut Connection, conversation: &str) -> Result<Receipt> {
+    delete_as(db, conversation, "Delete conversation")
+}
+
+fn delete_as(db: &mut Connection, conversation: &str, label: &str) -> Result<Receipt> {
+    let batch = Batch::begin(db, label)?;
+    super::live(&batch.tx, CONVERSATION, conversation)?;
+    for handle in super::ids(&batch.tx, HANDLE, "conversation_id", conversation)? {
+        batch.trash_where(CHART, "handle_id", &handle)?;
+    }
+    for table in [HANDLE, MESSAGE, RELEASE] {
+        batch.trash_where(table, "conversation_id", conversation)?;
+    }
+    batch.trash(CONVERSATION, conversation)?;
+    batch.commit(None)
+}
+
+/// The synced setting for how long conversations are kept.
+pub const RETENTION: &str = "ai.retention";
+
+/// How many days a conversation is kept after its last message, or `None` to keep it until deleted. 90
+/// days unless the setting says 30, 365 or never.
+pub fn retention_days(db: &Connection) -> Result<Option<i64>> {
+    Ok(match settings::get(db, RETENTION)?.as_deref() {
+        Some("30") => Some(30),
+        Some("365") => Some(365),
+        Some("never") => None,
+        _ => Some(90),
+    })
+}
+
+/// Deletes conversations whose last message, or whose start when they have none, is older than the
+/// retention setting. Each goes in a batch of its own. Saved insights and digests stay. Returns how many.
+pub fn expire(db: &mut Connection, now: i64) -> Result<usize> {
+    let Some(days) = retention_days(db)? else { return Ok(0) };
+    let due: Vec<String> = rows(
+        db,
+        "SELECT c.id FROM ai_conversation c WHERE c.deleted_at IS NULL AND max(c.created_at, coalesce(
+            (SELECT max(m.created_at) FROM ai_message m WHERE m.conversation_id = c.id), 0)) <= ?1",
+        [now - days * 86_400],
+    )?
+    .into_iter()
+    .filter_map(|r| r["id"].as_str().map(str::to_owned))
+    .collect();
+    for id in &due {
+        delete_as(db, id, "Delete old conversation")?;
+    }
+    Ok(due.len())
+}
+
+/// Saves an insight with its own copies of the charts it shows, so it outlives its conversation. The title
+/// and body are plain text: a ⟦⟧ token would render from a conversation that may be gone.
+pub fn save_insight(
+    db: &mut Connection,
+    title: &str,
+    body: &str,
+    refs: &Value,
+    charts: &Value,
+) -> Result<Receipt> {
+    let tokens = |text: &str| text.contains(['⟦', '⟧']);
+    if tokens(title) {
+        return invalid("title", Reason::Format);
+    }
+    if tokens(body) {
+        return invalid("body", Reason::Format);
+    }
+    let batch = Batch::begin(db, "Save insight")?;
+    let id = batch.create(
+        INSIGHT,
+        row! { "title" => title, "body" => body, "refs" => refs.to_string(), "charts" => charts.to_string() },
+    )?;
+    batch.commit(Some(id))
+}
+
+/// The chart copies a saved insight keeps.
+pub fn insight_charts(db: &Connection, insight: &str) -> Result<Value> {
+    let row = super::live(db, INSIGHT, insight)?;
+    serde_json::from_str(row["charts"].as_str().unwrap_or("[]")).map_err(|_| AppError::Storage)
+}
+
+/// The id of a week's digest. Every device that builds the same week writes the same row, so two builds
+/// merge field by field and the later one wins.
+pub fn digest_id(week: &str) -> String {
+    super::automatic_id(&["ai-digest", week])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::{attempts::now, db::memory};
+
+    fn conversation(db: &mut Connection) -> String {
+        let batch = Batch::begin(db, "Start").unwrap();
+        let id = start(&batch, false).unwrap();
+        batch.commit(None).unwrap();
+        id
+    }
+
+    fn message(db: &mut Connection, conversation: &str) -> String {
+        let batch = Batch::begin(db, "Ask").unwrap();
+        let id = add_message(&batch, conversation, Role::User, &serde_json::json!([{"text": "hi"}]), None)
+            .unwrap();
+        batch.commit(None).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_message_never_changes_but_goes_to_trash_with_its_conversation() {
+        let mut db = memory();
+        let id = conversation(&mut db);
+        let said = message(&mut db, &id);
+        let batch = Batch::begin(&mut db, "Edit").unwrap();
+        assert_eq!(batch.update(MESSAGE, &said, &row! { "parts" => "[]" }, None), Err(AppError::Conflict));
+        assert_eq!(
+            batch.update(MESSAGE, &said, &row! { "role" => "assistant" }, None),
+            Err(AppError::Conflict)
+        );
+        drop(batch);
+        let raw = db.execute("UPDATE ai_message SET cost = 1.5 WHERE id = ?1", [&said]);
+        assert!(raw.is_err(), "the trigger refuses a write that skips the batch");
+        delete_conversation(&mut db, &id).unwrap();
+        assert!(!is_live(&db, MESSAGE, &said).unwrap());
+    }
+
+    #[test]
+    fn a_message_needs_a_live_conversation() {
+        let mut db = memory();
+        let id = conversation(&mut db);
+        delete_conversation(&mut db, &id).unwrap();
+        let batch = Batch::begin(&mut db, "Ask").unwrap();
+        for role in [Role::User, Role::Assistant, Role::Tool] {
+            assert_eq!(add_message(&batch, &id, role, &Value::Null, None), Err(AppError::NotFound));
+        }
+        drop(batch);
+        let live = conversation(&mut db);
+        let batch = Batch::begin(&mut db, "Ask").unwrap();
+        for role in [Role::User, Role::Assistant, Role::Tool] {
+            let said = add_message(&batch, &live, role, &Value::Null, Some(0.001)).unwrap();
+            assert_eq!(super::super::image(&batch.tx, MESSAGE, &said).unwrap()["role"], role.text());
+        }
+    }
+
+    #[test]
+    fn retention_reads_the_synced_setting_and_defaults_to_90_days() {
+        let db = memory();
+        assert_eq!(retention_days(&db).unwrap(), Some(90));
+        for (value, days) in
+            [("30", Some(30)), ("90", Some(90)), ("365", Some(365)), ("never", None), ("7", Some(90))]
+        {
+            settings::set(&db, RETENTION, value).unwrap();
+            assert_eq!(retention_days(&db).unwrap(), days, "{value}");
+        }
+        assert!(crate::sync::classes::table("setting").unwrap().syncs_key(RETENTION));
+    }
+
+    #[test]
+    fn retention_counts_from_the_last_message_and_never_keeps_everything() {
+        let mut db = memory();
+        let (old, recent) = (conversation(&mut db), conversation(&mut db));
+        message(&mut db, &recent);
+        let long_ago = now() as i64 - 100 * 86_400;
+        db.execute("UPDATE ai_conversation SET created_at = ?1", [long_ago]).unwrap();
+        settings::set(&db, RETENTION, "never").unwrap();
+        assert_eq!(expire(&mut db, now() as i64).unwrap(), 0);
+        settings::set(&db, RETENTION, "90").unwrap();
+        assert_eq!(expire(&mut db, now() as i64).unwrap(), 1);
+        assert!(!is_live(&db, CONVERSATION, &old).unwrap());
+        assert!(is_live(&db, CONVERSATION, &recent).unwrap());
+    }
+
+    #[test]
+    fn an_insight_is_plain_text() {
+        let mut db = memory();
+        let charts = serde_json::json!([]);
+        assert_eq!(
+            save_insight(&mut db, "Leads", "⟦s_abcdef.count⟧ leads", &charts, &charts).map(drop),
+            Err(AppError::Invalid { field: "body", reason: Reason::Format })
+        );
+        let saved = save_insight(&mut db, "Leads", "More leads this month", &charts, &charts).unwrap();
+        assert_eq!(insight_charts(&db, &saved.id.unwrap()).unwrap(), charts);
+    }
+
+    #[test]
+    fn every_base32_character_can_come_out() {
+        let seen: std::collections::BTreeSet<u8> = (0..=255u8).flat_map(|b| code_of([b; 6])).collect();
+        assert_eq!(seen, CODE.iter().copied().collect());
+    }
+}

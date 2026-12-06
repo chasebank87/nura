@@ -1,6 +1,6 @@
 # AI tables, handles and their sync classes
 
-Status: needs-triage
+Status: resolved
 Blocked by: 02
 Phase: 0
 Spec: `spec.md` §4.5, §5.4; `tools.md` §2
@@ -60,3 +60,34 @@ Nura has the vault tables and synced settings the assistant needs, with sync cla
 - `ai_tpmo_count` UI is in ticket 16. `ai_mcp_client` use is in ticket 21.
 
 ## Comments
+
+### 2026-12-05: built
+
+What was built:
+- `src-tauri/src/vault/db.rs`: `AI_TABLES`, one additive migration with `IF NOT EXISTS` throughout. The eight synced tables are record tables (`id`, `version`, `created_at`, `updated_at`, `deleted_at`, `deleted_batch`), so Batch, undo, Trash, purge and sync handle them like any record. A `BEFORE UPDATE` trigger refuses any change to an `ai_message` row apart from the trash columns. `ai_handle` has a partial unique index on (conversation, handle) for live rows. The device-only tables are `ai_egress`, `ai_usage`, `ai_snapshot` and `ai_mcp_client`.
+- `src-tauri/src/records/assistant.rs`: the SQL for the assistant's rows, because `src/ai/` may hold none. It covers starting a conversation, its flags, `has_person`, insert-only messages, storing and finding handles, charts, the release ledger (per conversation or per digest week), saved insights (plain text only), the live checks rendering needs, `delete_conversation` (one Batch), retention (`ai.retention`, `expire`) and `digest_id`. Retention runs at each unlock in `Vault::clean_up`.
+- `src-tauri/src/ai/handles.rs`: `HandleMap` with `mint`, `resolve` and `recheck`. `Minter` (chip, "Ask Nura about this", redactor, tool) gives the origin. `Target` covers records, local values, frozen sets, charts (figures in `ai_chart`), figures, sources, proposals and comparisons. Codes are six base32 characters from the system random source, drawn again when taken.
+- `src-tauri/src/ai/wire.rs`: `Prefix::ALL` and `Prefix::from_text`. `Handle::minted` is now `pub(super)`, and the new `Handle::parse` is too.
+- `src-tauri/src/records/trash.rs`: owner links for messages, handles, charts and ledger rows, so a late row for a trashed conversation joins its batch. There is a new uniqueness rule, `Unique::Handle`.
+- `src-tauri/src/sync/repair.rs` and `apply.rs`: a new `Loss::Rename`. When two live handles share a name, the row with the lower create HLC keeps it. The other gets a name derived from its row id, so every device picks the same one.
+- `src-tauri/src/sync/classes.rs`: the eight tables, the four device-only ones, and the nine synced setting keys. `src-tauri/src/ai/egress.rs`: every new table is `Local`. `.scratch/ios-companion/spec.md`: rows added under "Sync class for each table".
+- `records::log` and the handle lookup now use cached statements. A plain index on (conversation, handle) keeps a mint from scanning the table.
+
+Tests:
+- `ai::handles::tests::{every_minted_handle_matches_the_pattern, a_tool_cannot_mint_a_person_and_the_chip_mints_one_as_the_users, a_users_policy_or_meeting_with_a_customer_sets_has_person_and_a_set_of_one_never_does, a_hundred_thousand_mints_in_one_conversation_have_no_duplicates, a_taken_code_is_drawn_again, a_handle_from_another_conversation_or_of_another_kind_is_a_tool_error, a_set_keeps_its_members_after_one_changes_status, rendering_rechecks_the_records_a_handle_points_at, a_public_only_conversation_takes_no_chips_or_person_handles, a_figure_and_a_chart_are_stored_frozen, deleting_a_conversation_trashes_its_messages_handles_charts_and_ledger_in_one_batch, an_old_conversation_goes_and_a_saved_insight_keeps_its_chart, two_devices_minting_the_same_handle_end_with_two_after_sync, a_chart_opened_on_a_second_device_shows_the_same_figures, a_message_that_arrives_for_a_deleted_conversation_joins_it_in_trash, deleting_a_conversation_on_one_device_deletes_it_everywhere, two_builds_of_one_weeks_digest_merge_into_one_row}`
+- `records::assistant::tests::{a_message_never_changes_but_goes_to_trash_with_its_conversation, a_message_needs_a_live_conversation, retention_reads_the_synced_setting_and_defaults_to_90_days, retention_counts_from_the_last_message_and_never_keeps_everything, an_insight_is_plain_text, every_base32_character_can_come_out}`
+- `sync::classes::tests::the_assistants_vault_wide_settings_sync_and_its_device_switches_stay`, plus `every_table_and_column_has_a_class` with the new tables.
+- `vault::db::tests::the_assistant_tables_are_additive_and_idempotent_on_a_vault_from_the_previous_schema` runs the migration on a vault at the previous schema, then twice more.
+- `sync::format_tests` has a fixture row for each new table. Whole lib suite: 780 passed, 8 ignored. Clippy and fmt are clean.
+
+Deviations and readings:
+- Two columns go beyond §5.4. `ai_handle.spec` holds a local value (`ca_` label, `vn_` venue, `z_` ZIP, `tg_` group key) and a `src_` registry key, as well as the `pr_` spec and `cmp_` row id that `tools.md` §2.1 names. `ai_handle.records` holds the record ids. Uniqueness is on the full handle text (`p_x` and `s_x` can share a code).
+- `ai_egress` has only `id`, `device_id` and `at`, and ticket 11 adds its other columns. `ai_usage` (month, device id, cost, requests) and `ai_snapshot` (cut, cut kind, watermark, projections) follow §5.4. Ticket 03 may add to `ai_snapshot`.
+- A user-introduced `t_` or `a_` sets `has_person` even without a customer link. The rule is `tools.md` §2.1 read literally, and it errs toward privacy. A meeting counts as linked to a customer through an attendee, activity or task. A document counts through a `customer` or `policy` link.
+- In a `public_only` conversation, every user mint except a redactor `z_` is refused.
+- Origin is enforced both ways. `p_`, `pol_`, `t_`, `a_`, `fo_`, `d_` and `z_` are user-only (`z_` from the redactor only). `s_`, `ch_`, `f_`, `src_`, `pr_`, `cmp_`, `tg_` and the app-state kinds are tool-only.
+- "Current permissions" in `recheck` means the record is still live. Contact rules belong to the action tickets.
+- A rename repair changes only the losing row. Messages the losing device wrote before sync still show the old name, which now resolves to the winner. A collision needs two devices to draw the same 6 characters in the same conversation before sync, and messages are insert-only, so they aren't rewritten.
+- A trashed conversation doesn't appear in the Trash list, which has no conversation kind. The 30-day purge still removes it.
+- The golden fixtures of format 1 stay unchanged. `AFTER_FORMAT_1` lists the new tables, which a format 1 build reads as rows of an unknown table.
+

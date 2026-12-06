@@ -641,7 +641,9 @@ fn merge(
         repair::make_room(tx, spec.name, &as_row(&record.id, &after), &mine)?
     };
     if let Some(loss) = loss {
-        for (column, value) in lost_values(spec.name, &record.id, loss, now) {
+        let mut after: BTreeMap<&str, Sql> = row.clone();
+        after.extend(sets.iter().map(|(c, v)| (*c, v.clone())));
+        for (column, value) in lost_values(tx, spec.name, &as_row(&record.id, &after), loss, now)? {
             sets.retain(|(c, _)| *c != column);
             if row.get(column) != Some(&value) {
                 sets.push((column, value));
@@ -807,14 +809,24 @@ fn as_row(id: &str, values: &BTreeMap<&str, Sql>) -> records::Row {
     row
 }
 
-/// The values a row takes when it loses under a rule.
-fn lost_values(table: &str, id: &str, loss: repair::Loss, now: i64) -> Vec<(&'static str, Sql)> {
-    match loss {
+/// The values a row takes when it loses under a rule. `row` holds its values as they would be, with `id`.
+fn lost_values(
+    tx: &Connection,
+    table: &str,
+    row: &records::Row,
+    loss: repair::Loss,
+    now: i64,
+) -> Result<Vec<(&'static str, Sql)>> {
+    let id = row.get("id").and_then(serde_json::Value::as_str).ok_or(AppError::Storage)?;
+    Ok(match loss {
         repair::Loss::Trash => {
             vec![("deleted_at", Sql::Integer(now)), ("deleted_batch", Sql::Text(repair::batch_of(table, id)))]
         }
         repair::Loss::Unflag => vec![("is_primary", Sql::Integer(0))],
-    }
+        repair::Loss::Rename => {
+            vec![("handle", Sql::Text(records::assistant::free_handle(tx, row, id)?))]
+        }
+    })
 }
 
 /// Makes a row this device doesn't have, from every value the record carries.
@@ -848,7 +860,8 @@ fn insert(
         None
     };
     if let Some(loss) = loss {
-        for (column, value) in lost_values(spec.name, &record.id, loss, now) {
+        let after: BTreeMap<&str, Sql> = columns.iter().copied().zip(values.iter().cloned()).collect();
+        for (column, value) in lost_values(tx, spec.name, &as_row(&record.id, &after), loss, now)? {
             match columns.iter().position(|c| *c == column) {
                 Some(at) => values[at] = value,
                 None => {
