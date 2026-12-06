@@ -187,11 +187,13 @@ pub fn name_fit(paper: &str, first: Option<&str>, last: Option<&str>, whole: &st
     if !x.is_empty() && x == y { NameFit::Near } else { NameFit::No }
 }
 
-/// Live customers, found by name without looking at every one for each row.
+/// Live customers, found by name without looking at every one for each row, and by member ID.
 pub struct Names {
     pub people: Vec<Row>,
     by: HashMap<String, Vec<usize>>,
     at: HashMap<String, usize>,
+    /// Who has each member ID: the customer's own, or a policy number kept before customers had one.
+    ids: HashMap<String, Vec<usize>>,
 }
 
 fn keys(whole: &str, first: Option<&str>, last: Option<&str>) -> Vec<String> {
@@ -210,8 +212,12 @@ impl Names {
     pub fn new(people: Vec<Row>) -> Self {
         let mut by: HashMap<String, Vec<usize>> = HashMap::new();
         let mut at = HashMap::new();
+        let mut ids: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, row) in people.iter().enumerate() {
             at.insert(text(row, "id").unwrap_or_default(), i);
+            if let Some(key) = text(row, "member_id").and_then(|m| member_key(&m)) {
+                ids.entry(key).or_default().push(i);
+            }
             let name = text(row, "name").unwrap_or_default();
             for key in keys(&name, text(row, "first_name").as_deref(), text(row, "last_name").as_deref()) {
                 let list = by.entry(key).or_default();
@@ -220,7 +226,21 @@ impl Names {
                 }
             }
         }
-        Self { people, by, at }
+        Self { people, by, at, ids }
+    }
+
+    /// Adds a number that a customer's policy keeps, which scans stored before customers had a member ID.
+    pub fn add_id(&mut self, customer: &str, number: &str) {
+        let (Some(i), Some(key)) = (self.at.get(customer).copied(), member_key(number)) else { return };
+        let list = self.ids.entry(key).or_default();
+        if !list.contains(&i) {
+            list.push(i);
+        }
+    }
+
+    /// The customers who have a member ID.
+    fn owners(&self, key: &str) -> &[usize] {
+        self.ids.get(key).map_or(&[], Vec::as_slice)
     }
 
     pub fn get(&self, id: &str) -> Option<&Row> {
@@ -263,6 +283,13 @@ pub enum Detail {
     Street,
     Zip,
     MedicareId,
+    /// The carrier's member ID, kept on the customer or as a policy number.
+    MemberId,
+}
+
+/// Member IDs and Medicare IDs belong to one person each, so one that agrees tells two namesakes apart.
+fn unique(detail: &Detail) -> bool {
+    matches!(detail, Detail::MemberId | Detail::MedicareId)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +313,13 @@ pub fn phone_key(phone: &str) -> Option<String> {
     }
     digits.truncate(10);
     (digits.len() >= 7).then_some(digits)
+}
+
+/// A member ID written one way: capitals, without spaces, dashes or other signs. Too short to tell people
+/// apart is nothing.
+pub fn member_key(id: &str) -> Option<String> {
+    let key: String = id.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_uppercase();
+    (key.len() >= 5).then_some(key)
 }
 
 /// The first five digits of a ZIP.
@@ -415,7 +449,7 @@ pub struct Candidate {
     pub fit: NameFit,
     pub agree: Vec<Detail>,
     pub differ: Vec<Detail>,
-    /// Same email or member ID. These never fill without asking.
+    /// Same email. It never fills without asking.
     pub hints: Vec<Match>,
     /// What Nura has for the details that tell people apart, to set beside the paper.
     pub values: Vec<(&'static str, String)>,
@@ -439,13 +473,6 @@ fn hints(paper: &Row, customer: &Row) -> Vec<Match> {
     if email(paper).is_some() && email(paper) == email(customer) {
         out.push(Match::Email);
     }
-    let member = |r: &Row| {
-        text(r, "member_id")
-            .map(|m| m.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_uppercase())
-    };
-    if member(paper).is_some_and(|m| m.len() >= 5) && member(paper) == member(customer) {
-        out.push(Match::MemberId);
-    }
     out
 }
 
@@ -455,9 +482,11 @@ fn could_be(c: &Candidate) -> bool {
 }
 
 /// Who a printed person is, by owner decision 3: a row fills without asking only when the name and at least one
-/// more detail agree, the birth date and Medicare ID don't differ, and no other customer could be them. Another
-/// customer with the name, or the name but for a suffix or middle name, makes it a question, even one who has
-/// no details in Nura to compare.
+/// more detail agree (birth date, phone, street, ZIP, Medicare ID or member ID), the birth date and Medicare ID
+/// don't differ, and no other customer could be them. Another customer with the name, or the name but for a
+/// suffix or middle name, makes it a question, even one who has no details in Nura to compare. A member ID or
+/// Medicare ID that agrees for only one of them settles it, as those belong to one person. A member ID that two
+/// customers share, or that belongs to a customer by another name, settles nothing, and the row is always asked.
 pub fn classify(
     paper: &Row,
     tag: Option<&[u8]>,
@@ -466,13 +495,23 @@ pub fn classify(
 ) -> Class {
     let Some(name) = text(paper, "name") else { return Class::NoName };
     let zip = zip_of(paper);
+    let member = text(paper, "member_id").and_then(|m| member_key(&m));
+    let owners = member.as_deref().map_or(&[][..], |k| names.owners(k));
     let mut candidates: Vec<Candidate> = names
         .find(&name)
         .into_iter()
         .map(|(i, fit)| {
             let row = &names.people[i];
             let id = text(row, "id").unwrap_or_default();
-            let found = details(paper, zip.as_deref(), tag, row, customer_tags.get(&id).map(Vec::as_slice));
+            let mut found =
+                details(paper, zip.as_deref(), tag, row, customer_tags.get(&id).map(Vec::as_slice));
+            if member.is_some() {
+                if owners.contains(&i) {
+                    found.push((Detail::MemberId, Agreement::Agree));
+                } else if text(row, "member_id").and_then(|m| member_key(&m)).is_some() {
+                    found.push((Detail::MemberId, Agreement::Differ));
+                }
+            }
             let with = |a: Agreement| found.iter().filter(|(_, x)| *x == a).map(|(d, _)| *d).collect();
             Candidate {
                 name: text(row, "name").unwrap_or_default(),
@@ -492,12 +531,20 @@ pub fn classify(
     if candidates.is_empty() {
         return Class::NotInNura;
     }
-    let possible: Vec<&Candidate> = candidates.iter().filter(|c| could_be(c)).collect();
-    if let [one] = possible[..]
-        && one.fit == NameFit::Same
-        && !one.agree.is_empty()
-    {
-        return Class::Match(one.id.clone());
+    // A member ID that is someone else's, by another name, says this may not be who Nura thinks.
+    let elsewhere = !owners.is_empty() && !candidates.iter().any(|c| c.agree.contains(&Detail::MemberId));
+    if owners.len() < 2 && !elsewhere {
+        let possible: Vec<&Candidate> = candidates.iter().filter(|c| could_be(c)).collect();
+        // One who could be them and one whose own ID agrees: either one alone settles it.
+        let by_id: Vec<&&Candidate> = possible.iter().filter(|c| c.agree.iter().any(unique)).collect();
+        let sure = match (&possible[..], &by_id[..]) {
+            ([one], _) if !one.agree.is_empty() => Some(*one),
+            (_, [one]) => Some(**one),
+            _ => None,
+        };
+        if let Some(one) = sure.filter(|c| c.fit == NameFit::Same) {
+            return Class::Match(one.id.clone());
+        }
     }
     candidates
         .sort_by(|a, b| b.agree.len().cmp(&a.agree.len()).then(a.name.cmp(&b.name)).then(a.id.cmp(&b.id)));
@@ -598,6 +645,8 @@ pub struct Diff {
     pub now: String,
     pub paper: String,
     pub used: bool,
+    /// Nura isn't sure it read the paper right, so it can't be used before the value is checked.
+    pub open: bool,
     pub spots: Vec<Spot>,
 }
 
@@ -612,8 +661,9 @@ impl Look {
         self.fills.iter().find(|f| f.field == field && f.ready())
     }
 
+    /// A difference the user can take from paper.
     fn diff(&self, field: &str) -> Option<&Diff> {
-        self.diffs.iter().find(|d| d.field == field)
+        self.diffs.iter().find(|d| d.field == field && !d.open)
     }
 }
 
@@ -644,10 +694,11 @@ pub fn look(record: &Record, now: &Row) -> Look {
             (_, None) => continue,
         };
         let in_nura = now.get(field).cloned().unwrap_or(Value::Null);
-        if field == "zip" && zip_against_address(record, now, &found) {
-            continue;
-        }
         if blank(&in_nura) {
+            // A ZIP that doesn't go with the customer's address doesn't fill.
+            if field == "zip" && zip_against_address(record, now, &found) {
+                continue;
+            }
             let open = found.open();
             if (found.value.is_some() && !open) || (open && !found.read.trim().is_empty() && !quiet(&found)) {
                 out.fills.push(Fill {
@@ -663,32 +714,33 @@ pub fn look(record: &Record, now: &Row) -> Look {
                 });
             }
         } else if let (Some(paper), Some(now)) = (&found.value, in_nura.as_str())
-            && !found.open()
             && !same(field, now, paper)
         {
-            let used = record.fields.iter().any(|f| f == field);
+            // Every difference is listed, also one Nura isn't sure it read right.
+            let open = found.open();
             out.diffs.push(Diff {
                 row: record.id.clone(),
                 field,
                 now: now.to_owned(),
                 paper: paper.clone(),
-                used,
+                used: !open && record.fields.iter().any(|f| f == field),
+                open,
                 spots: found.spots.clone(),
             });
         }
     }
     if let Some(name) = read("name")
         && let (Some(paper), Some(now)) = (&name.value, now.get("name").and_then(Value::as_str))
-        && !name.open()
         && !same("name", now, paper)
     {
-        let used = record.fields.iter().any(|f| f == "name");
+        let open = name.open();
         out.diffs.push(Diff {
             row: record.id.clone(),
             field: "name",
             now: now.to_owned(),
             paper: paper.clone(),
-            used,
+            used: !open && record.fields.iter().any(|f| f == "name"),
+            open,
             spots: name.spots.clone(),
         });
     }
@@ -720,18 +772,40 @@ fn zip_against_address(record: &Record, now: &Row, zip: &super::fields::Read) ->
         })
 }
 
+/// What a column that only helps, such as County, prints for a person.
+fn printed(record: &Record, field: &str) -> Option<String> {
+    let at = record.mapping.iter().position(|m| m.as_deref() == Some(field))?;
+    record.cells.get(at).map(|c| c.text.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// The county of a ZIP: the one it names, or the one of its counties that a County column prints.
+fn county_of(zip: &str, printed: Option<&str>) -> Option<(&'static str, From)> {
+    if let Some(one) = county_for(zip) {
+        return Some((one, From::Zip));
+    }
+    let name = counties::normalize(printed?);
+    let mut fits = counties::candidates(zip)
+        .iter()
+        .filter(|fips| counties::find(fips).is_some_and(|(n, _)| counties::normalize(n) == name));
+    match (fits.next(), fits.next()) {
+        (Some(one), None) => Some((one, From::Paper)),
+        _ => None,
+    }
+}
+
 /// The county that comes with a ZIP the paper fills, when the customer has none.
-fn county(row: &str, zip: &str, now: &Row) -> Option<Fill> {
+fn county(record: &Record, zip: &str, now: &Row) -> Option<Fill> {
     if !blank(now.get("county_fips").unwrap_or(&Value::Null)) {
         return None;
     }
-    let fips = county_for(zip)?;
+    let printed = printed(record, "county");
+    let (fips, from) = county_of(zip, printed.as_deref())?;
     Some(Fill {
-        row: row.to_owned(),
+        row: record.id.clone(),
         field: "county_fips",
         value: Some(fips.to_owned()),
-        printed: String::new(),
-        from: From::Zip,
+        printed: printed.unwrap_or_default(),
+        from,
         marks: vec![],
         settled: true,
         shown: counties::find(fips).map(|(name, state)| format!("{name}, {state}")),
@@ -757,7 +831,7 @@ pub fn patch(record: &Record, now: &Row) -> Row {
         }
     }
     if let Some(zip) = out.get("zip").and_then(Value::as_str).filter(|_| blank(&now["zip"]))
-        && let Some(county) = county(&record.id, zip, now)
+        && let Some(county) = county(record, zip, now)
     {
         out.insert("county_fips".into(), county.value.into());
     }
@@ -888,7 +962,16 @@ impl Known {
             let text: String = r.get(1)?;
             how.insert(r.get(0)?, if text == "auto" { How::Auto } else { How::Confirmed });
         }
-        Ok(Self { names: Names::load(db)?, customer_tags, pages, how })
+        let mut names = Names::load(db)?;
+        // Scans kept the member ID as the policy number before customers had one.
+        let mut query = db.prepare_cached(
+            "SELECT customer_id, policy_number FROM policy WHERE deleted_at IS NULL AND policy_number IS NOT NULL",
+        )?;
+        let mut found = query.query([])?;
+        while let Some(r) = found.next()? {
+            names.add_id(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?);
+        }
+        Ok(Self { names, customer_tags, pages, how })
     }
 
     fn class(&self, record: &Record, records: &[Record]) -> Class {
@@ -961,7 +1044,7 @@ fn assign(
                     list.push(Conflict { field: fill.field, values, chosen });
                 }
             }
-            for diff in &found.diffs {
+            for diff in found.diffs.iter().filter(|d| !d.open) {
                 if had.iter().any(|f| f == diff.field) {
                     mine.push(diff.field.to_owned());
                 }
@@ -1118,7 +1201,7 @@ pub fn plan(db: &Connection) -> Result<Plan> {
                 entry.fills = found.fills;
                 if let Some(zip) =
                     entry.fills.iter().find(|f| f.field == "zip" && f.ready()).and_then(|f| f.value.clone())
-                    && let Some(county) = county(&record.id, &zip, now)
+                    && let Some(county) = county(record, &zip, now)
                 {
                     entry.fills.push(county);
                 }
@@ -1573,6 +1656,72 @@ mod tests {
             classify(&paper(Row::new()), Some(&[8u8; 32]), &only_ruth, &tagged),
             Class::Question(_)
         ));
+    }
+
+    /// Owner decisions 1 and 3 of the second round: a member ID is the second detail, an email is not, and a
+    /// member ID or Medicare ID that only one of two namesakes has settles which one is printed.
+    #[test]
+    fn a_member_id_is_the_second_detail_and_tells_namesakes_apart() {
+        assert_eq!(member_key(" xh-100 000 01 ").as_deref(), Some("XH10000001"));
+        assert_eq!(member_key("X-12"), None);
+        let ruth = customer("r", "Ruth Alvarez", row! { "member_id" => "XH10000001" });
+        let paper = |id: &str| row! { "name" => "ALVAREZ, RUTH", "member_id" => id };
+        assert_eq!(class(paper("xh-1000-0001"), std::slice::from_ref(&ruth)), Class::Match("r".into()));
+        let Class::Question(other) = class(paper("XH10000002"), std::slice::from_ref(&ruth)) else {
+            panic!()
+        };
+        assert_eq!((other[0].agree.clone(), other[0].differ.clone()), (vec![], vec![Detail::MemberId]));
+        // An email alone is still only a hint.
+        let mail = customer("r", "Ruth Alvarez", row! { "email" => "ruth@example.com" });
+        assert!(matches!(
+            class(row! { "name" => "Ruth Alvarez", "email" => "ruth@example.com" }, &[mail]),
+            Class::Question(_)
+        ));
+
+        // A policy number kept before customers had a member ID counts too.
+        let mut kept = names(&[customer("r", "Ruth Alvarez", Row::new())]);
+        kept.add_id("r", "XH1000-0003");
+        assert_eq!(classify(&paper("XH10000003"), None, &kept, &HashMap::new()), Class::Match("r".into()));
+
+        // Two Harolds: a matching phone doesn't settle it, a member ID only one of them has does.
+        let one =
+            customer("h1", "Harold Finch", row! { "phone" => "555-555-0107", "member_id" => "XH20000001" });
+        let two = customer("h2", "Harold Finch", row! { "phone" => "555-555-0107" });
+        let harold = |more: Row| {
+            let mut row = row! { "name" => "FINCH, HAROLD", "phone" => "(555) 555-0107" };
+            row.extend(more);
+            row
+        };
+        assert!(matches!(class(harold(Row::new()), &[one.clone(), two.clone()]), Class::Question(_)));
+        assert_eq!(
+            class(harold(row! { "member_id" => "XH20000001" }), &[one.clone(), two.clone()]),
+            Class::Match("h1".into())
+        );
+        // The same with a Medicare ID.
+        let tagged: HashMap<String, Vec<u8>> = [("h2".to_owned(), vec![9u8; 32])].into();
+        assert_eq!(
+            classify(&harold(Row::new()), Some(&[9u8; 32]), &names(&[one.clone(), two.clone()]), &tagged),
+            Class::Match("h2".into())
+        );
+        // When both have it, it settles nothing.
+        let both = customer("h2", "Harold Finch", row! { "member_id" => "XH2000-0001" });
+        assert!(matches!(
+            class(harold(row! { "member_id" => "XH20000001" }), &[one.clone(), both]),
+            Class::Question(_)
+        ));
+        // A member ID that two customers share never fills by itself, even when the other has another name.
+        let flora =
+            customer("f", "Flora Moss", row! { "member_id" => "XH30000001", "phone" => "555-555-0110" });
+        let mixup = customer("m", "Milo Reyes", row! { "member_id" => "XH30000001" });
+        let printed =
+            row! { "name" => "MOSS, FLORA", "member_id" => "XH30000001", "phone" => "555-555-0110" };
+        assert!(matches!(class(printed.clone(), &[flora.clone(), mixup]), Class::Question(_)));
+        assert_eq!(class(printed, std::slice::from_ref(&flora)), Class::Match("f".into()));
+        // A member ID that belongs to another customer, by another name, is asked about too, so it is never
+        // filled into the wrong person.
+        let milo = customer("m", "Milo Reyes", row! { "member_id" => "XH40000001" });
+        let other = row! { "name" => "MOSS, FLORA", "member_id" => "XH40000001", "phone" => "555-555-0110" };
+        assert!(matches!(class(other, &[flora, milo]), Class::Question(_)));
     }
 
     #[test]

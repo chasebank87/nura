@@ -956,11 +956,13 @@ fn every_command_stamps_every_synced_column_it_changes() {
         "scan_fill_decide",
         scan::commands::scan_fill_decide(
             st(),
-            text(&ready, &["id"]),
-            Some(text(&ready, &["customer", "id"])),
-            "approved".into(),
-            vec![],
-            ready["version"].as_i64(),
+            vec![scan::commands::Step {
+                id: text(&ready, &["id"]),
+                target: Some(text(&ready, &["customer", "id"])),
+                state: "approved".into(),
+                used: vec![],
+                version: ready["version"].as_i64(),
+            }],
         ),
     );
     let plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));

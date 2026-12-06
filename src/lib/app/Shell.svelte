@@ -309,7 +309,9 @@
     nav a, nav button { padding-block: 6px; }
   }
   /* The same room on both sides of the content: from the sidebar on the left, and from the window edge on the right. Clear of the safe areas too. */
-  .page { min-width: 0; overflow: auto; padding: max(14px, env(safe-area-inset-top)) max(88px, env(safe-area-inset-right)) max(40px, calc(env(safe-area-inset-bottom) + 24px)) 88px; scroll-padding: 20px; container: page / inline-size; }
+  /* --bar-inset is where a sticky bar sits above the bottom of a page. WebKit measures it from the inside of the
+     page's bottom padding, which already keeps clear of the home indicator, and on a phone of the tab bar. */
+  .page { --bar-inset: 12px; min-width: 0; overflow: auto; padding: max(14px, env(safe-area-inset-top)) max(88px, env(safe-area-inset-right)) max(40px, calc(env(safe-area-inset-bottom) + 24px)) 88px; scroll-padding: 20px; container: page / inline-size; }
   @media (max-width: 1100px) { .page { padding-left: 56px; padding-right: max(56px, env(safe-area-inset-right)); } }
   .top, main { width: 100%; max-width: 1480px; margin-inline: auto; }
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
@@ -347,7 +349,7 @@
   @media (max-width: 700px) {
     .shell { grid-template-columns: minmax(0, 1fr); height: 100dvh; }
     nav { display: none; }
-    .page { padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 96px); }
+    .page { --bar-inset: -14px; padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 96px); }
     /* Above the Today scene's words, which share its layer, so the vault panel isn't drawn under them. */
     .top { z-index: 6; gap: 8px; }
     .find kbd { display: none; }

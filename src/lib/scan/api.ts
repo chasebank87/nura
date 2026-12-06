@@ -51,13 +51,16 @@ export type Line = { text: string; y: number; words: Word[] };
 export type Manual = { dividers: number[]; starts: number[]; heading: number | null };
 /** Fill in missing info: what a printed list fills for customers already in Nura. */
 export type FillKind = "ready" | "check" | "question" | "changed" | "gone" | "nothing" | "not_in_nura" | "no_name" | "skipped";
-export type FillDetail = "birth_date" | "phone" | "street" | "zip" | "medicare_id";
+export type FillDetail = "birth_date" | "phone" | "street" | "zip" | "medicare_id" | "member_id";
+/** One answer about a printed person. `version` is the customer's version that the review showed. */
+export type FillStep = { id: string; target: string | null; state: "approved" | "skipped" | "open"; used?: string[]; version?: number | null };
 export type Fill = {
   row: string; field: string; value: string | null; printed: string; from: "paper" | "address" | "zip"; marks: string[]; settled: boolean;
   /** The county by name. */
   shown: string | null; spots: Spot[];
 };
-export type Diff = { row: string; field: string; now: string; paper: string; used: boolean; spots: Spot[] };
+/** `open`: Nura isn't sure it read the paper right, so it can't be taken from paper yet. */
+export type Diff = { row: string; field: string; now: string; paper: string; used: boolean; open: boolean; spots: Spot[] };
 export type Candidate = {
   id: string; name: string; fit: "same" | "near" | "middle" | "no"; agree: FillDetail[]; differ: FillDetail[]; hints: ("email" | "member_id")[];
   /** What Nura has for birth date, phone, address and ZIP. */
@@ -118,10 +121,10 @@ export const scan = {
   addDocument: (version: string) => call<Added>("scan_add_document", { version }),
   /** Brings the decisions of a fill scan up to date and says what Nura would fill. */
   fillReview: () => call<Plan>("scan_fill_review"),
-  /** The same person (`approved` with a customer), not to fill (`skipped`), or back to what Nura found (`open`).
-   * `version` is the customer's version that the review showed; when it changed since, nothing is decided. */
-  fillDecide: (id: string, target: string | null, state: "approved" | "skipped" | "open", used: string[] = [], version: number | null = null) =>
-    call<void>("scan_fill_decide", { id, target, state, used, version }),
+  /** Answers for one tap, all or none: the same person (`approved` with a customer), not to fill (`skipped`), or
+   * back to what Nura found (`open`). When a customer changed since the review, nothing is decided. Returns the
+   * plan after the answers. */
+  fillDecide: (steps: FillStep[]) => call<Plan>("scan_fill_decide", { steps: steps.map((s) => ({ used: [], version: null, ...s })) }),
   /** `expected` is the number of customers the button showed. */
   fillApply: (expected: number, keep: boolean, finish: boolean) => call<Outcome>("scan_fill_apply", { expected, keep, finish }),
 };

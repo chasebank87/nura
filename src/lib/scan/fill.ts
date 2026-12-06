@@ -52,7 +52,7 @@ export function skippedLine(s: Summary): string {
 /** "3 printed lines couldn't be read." */
 export const unreadLine = (n: number) => (n ? `${plural(n, "printed line")} couldn't be read.` : "");
 
-const details: Record<FillDetail, string> = { birth_date: "birth date", phone: "phone", street: "street", zip: "ZIP", medicare_id: "Medicare ID" };
+const details: Record<FillDetail, string> = { birth_date: "birth date", phone: "phone", street: "street", zip: "ZIP", medicare_id: "Medicare ID", member_id: "member ID" };
 
 /** "Same ZIP and phone. Birth date differs." or "Only the name matches." */
 export function candidateLine(c: Candidate): string {

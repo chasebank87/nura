@@ -16,7 +16,7 @@ Motivating case: customers were imported without ZIP codes. The agent scans a pr
 
 1. The name is "Fill in missing info". It is a button in Customers and a choice when a scan starts.
 2. Only blanks are filled. A value the customer already has never changes. When the paper differs from a value in Nura, the review lists that difference so the user can see it. Nothing changes unless the user taps that one difference to use the paper's value.
-3. A row fills without asking only when the name and at least one more detail agree: birth date, phone, address (street or ZIP) or Medicare ID. Rows that match on the name only go in a short "Is this the same person?" list, and each needs a tap to confirm or skip. When two customers both fit a row, that row goes to the same list and never fills on its own.
+3. A row fills without asking only when the name and at least one more detail agree: birth date, phone, address (street or ZIP), Medicare ID or member ID. Email does not count. Rows that match on the name only go in a short "Is this the same person?" list, and each needs a tap to confirm or skip. When two customers both fit a row, that row goes to the same list and never fills on its own.
 4. People on the paper who aren't in Nura are ignored. A note says how many rows were skipped.
 5. Phone first. Scanning with the camera, the review and the apply all work on the iPhone. For this mode this overrides iOS companion owner decision 10 ("Finish on iPad or Mac"). The iPad and Mac work too, and the Mac adds pages by drop, PDF or Continuity Camera as the scan does today.
 
@@ -119,7 +119,7 @@ A name index, `fill::Names`, is built once per plan from live customers (`delete
 | `Zip` | the first five digits are equal. The paper ZIP may come from the address |
 | `MedicareId` | the paper's Medicare match tag equals the customer's `protected.match_tag` for `medicare_id` |
 
-Email and member ID are not on the owner's list, so they never count as the second detail. When they agree they show as a hint in the question list ("Same email").
+A member ID counts as the second detail (owner, second round). It agrees when the printed ID, in capitals without spaces or dashes, equals the customer's `member_id` or the number of one of their live policies, which is where scans kept it before customers had one. A member ID or Medicare ID that agrees for only one of two namesakes settles which one is printed. A member ID that two customers share, or that belongs to a customer by another name, never fills by itself. Email never counts; when it agrees it shows as a hint in the question list ("Same email").
 
 ### Classifying a person
 
@@ -346,7 +346,9 @@ Each ticket lists its own. The end-to-end test draws invented printouts with `vi
 
 ## Open questions for the owner
 
-1. Email and member ID don't count as the second detail (decision 3 lists birth date, phone, address and Medicare ID). A carrier list with name, member ID and ZIP would then send every row to the question list. Should member ID count?
+Answered 2026-12-05, second round: a member ID counts and email doesn't; Mark by hand stays off the iPhone, which says to rescan or turn the page; a differing birth date blocks the automatic fill.
+
+1. (Answered) Email and member ID don't count as the second detail (decision 3 lists birth date, phone, address and Medicare ID). A carrier list with name, member ID and ZIP would then send every row to the question list. Should member ID count?
 2. Mark by hand stays off the iPhone. A page whose rows Nura can't find needs a retake or the iPad or Mac. Is that acceptable under decision 5?
 3. A differing birth date blocks the automatic fill (rule 3 above). Confirm.
 

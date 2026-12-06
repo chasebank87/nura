@@ -367,8 +367,8 @@ pub fn is_secret(label: &str) -> bool {
 }
 
 fn known(label: &str) -> bool {
-    let label = plain(label);
-    [NAMES, OTHERS, SECRETS].iter().any(|all| all.contains(&label.as_str()))
+    let plain = plain(label);
+    [NAMES, OTHERS, SECRETS].iter().any(|all| all.contains(&plain.as_str())) || super::fields::named(label)
 }
 
 pub fn median(mut all: Vec<f64>) -> f64 {
@@ -433,15 +433,56 @@ fn right_edge(words: &[Word]) -> f64 {
     words.last().map_or(0.0, Word::right)
 }
 
-/// Names of columns: at least two known ones, no digits, and nothing with a colon.
+/// Names of columns: at least two known ones, no digits but in a known name such as "Address 2", and nothing with
+/// a colon.
 fn heading(line: &Line) -> Option<Vec<Segment>> {
-    let parts = segments(line);
+    let parts: Vec<Segment> = segments(line).into_iter().flat_map(apart).collect();
     let names: Vec<String> = parts.iter().map(|p| text(p)).collect();
-    if parts.len() < 2 || names.iter().any(|n| n.contains(':') || n.chars().any(|c| c.is_ascii_digit())) {
+    let digits = |n: &str| n.chars().any(|c| c.is_ascii_digit()) && !super::fields::named(n);
+    if parts.len() < 2 || names.iter().any(|n| n.contains(':') || digits(n)) {
         return None;
     }
     let found = names.iter().filter(|n| known(n)).count();
     (found >= 2 && found * 2 >= names.len()).then_some(parts)
+}
+
+/// Column names printed close together can be read as one, such as "Resident Address 2 Resident Address 3". A
+/// part that only known names make up, of up to four words each, is those names. Anything else stays whole.
+fn apart(part: Segment) -> Vec<Segment> {
+    if part.len() < 2 || known(&text(&part)) {
+        return vec![part];
+    }
+    // Two looks at one number can leave it twice, as in "Address 2 2".
+    let mut part = part;
+    part.dedup_by(|b, a| a.t == b.t && a.t.chars().all(|c| c.is_ascii_digit()));
+    // The fewest known names that make up the words from each place to the end.
+    let n = part.len();
+    let mut best: Vec<Option<Vec<usize>>> = vec![None; n + 1];
+    best[n] = Some(vec![]);
+    for from in (0..n).rev() {
+        for to in (from + 1..=n.min(from + 4)).rev() {
+            if let Some(rest) = best[to].clone().filter(|_| known(&text(&part[from..to]))) {
+                let mut ends = vec![to];
+                ends.extend(rest);
+                if best[from].as_ref().is_none_or(|b| ends.len() < b.len()) {
+                    best[from] = Some(ends);
+                }
+            }
+        }
+    }
+    match best[0].take() {
+        Some(ends) if ends.len() > 1 => {
+            let mut from = 0;
+            ends.into_iter()
+                .map(|to| {
+                    let piece = part[from..to].to_vec();
+                    from = to;
+                    piece
+                })
+                .collect()
+        }
+        _ => vec![part],
+    }
 }
 
 /// The same names as before, allowing for a few that were read differently.
@@ -1324,6 +1365,44 @@ pub mod tests {
     }
 
     const HEAD: &[(f64, &str)] = &[(0.04, "Name"), (0.26, "DOB"), (0.38, "Phone"), (0.55, "Address")];
+
+    /// A carrier's export prints its column names close together, so a look can read several as one. Invented.
+    #[test]
+    fn column_names_read_as_one_are_taken_apart() {
+        let head: &[(f64, &str)] = &[
+            (0.02, "MbrLastName"),
+            (0.14, "Humana ID"),
+            (0.26, "Mail ZipCd"),
+            (0.38, "Resident Address Resident Address 2 2 Resident City"),
+        ];
+        let page = page("a", &[(0.1, head), (0.14, &[(0.02, "ALVAREZ"), (0.14, "XH10000001")])]);
+        let all = lines(&page.words);
+        let names: Vec<String> = heading(&all[0]).unwrap().iter().map(|p| text(p)).collect();
+        assert_eq!(
+            names,
+            [
+                "MbrLastName",
+                "Humana ID",
+                "Mail ZipCd",
+                "Resident Address",
+                "Resident Address 2",
+                "Resident City"
+            ]
+        );
+        // Words that aren't all column names stay one.
+        let other = page_words(&["Resident Address", "Total 12 people"]);
+        assert_eq!(apart(other).len(), 1);
+    }
+
+    fn page_words(texts: &[&str]) -> Segment {
+        let words: Vec<Word> = texts
+            .join(" ")
+            .split(' ')
+            .enumerate()
+            .map(|(i, t)| Word { t: t.into(), x: 0.05 * i as f64, w: 0.04, h: 0.018, ..Word::default() })
+            .collect();
+        words
+    }
 
     #[test]
     fn a_table_with_title_total_and_page_number() {

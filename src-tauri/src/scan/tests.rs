@@ -1494,6 +1494,165 @@ fn imported_customers_get_their_zips_from_a_printed_list() {
     }
 }
 
+/// A spreadsheet print of a carrier's export, as the agent prints it from Excel. Each row has ten cells. Edges come
+/// from the widest text of each column, so nothing is cut off.
+fn carrier_export(rows: &[[&str; 10]]) -> Vec<u8> {
+    const HEADINGS: [&str; 10] = [
+        "MbrLastName",
+        "MbrFirstName",
+        "Humana ID",
+        "Mail ZipCd",
+        "Mail Cnty",
+        "Resident Address",
+        "Resident Address 2",
+        "Resident Address 3",
+        "Resident City",
+        "Resident State",
+    ];
+    let mut edges = vec![];
+    let mut left = 60.0;
+    for at in 0..10 {
+        let widest =
+            rows.iter().map(|r| r[at]).chain([HEADINGS[at]]).map(super::print::width).fold(0.0, f64::max);
+        // Headings are bold, and wider than the estimate.
+        let wide = 1.15 * widest + 80.0;
+        edges.push((left, left + wide));
+        left += wide;
+    }
+    assert!(left < 3200.0, "the export fits the page: {left}");
+    let line = |cells: &[&str], y: f64, bold: bool| {
+        let all: Vec<serde_json::Value> = cells
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_empty())
+            .map(|(at, t)| {
+                serde_json::json!({ "x": edges[at].0 + 5.0, "left": edges[at].0, "right": edges[at].1, "end": false,
+                    "text": t, "gray": 0.08, "bold": bold })
+            })
+            .collect();
+        serde_json::json!({ "y": y, "cells": all })
+    };
+    let mut drawn = vec![line(&HEADINGS, 130.0, true)];
+    for (i, row) in rows.iter().enumerate() {
+        drawn.push(line(row, 193.0 + 63.0 * i as f64, false));
+    }
+    let page = serde_json::json!({ "turn": 0.0, "top": 0.0, "bottom": 0.0, "scale": 1.0, "dx": 0.0, "dy": 0.0,
+        "rows": drawn, "smudges": [], "edges": [] });
+    super::vision::test::sheet(&serde_json::json!({ "size": super::print::SIZE, "pages": [page] }))
+}
+
+/// Owner decisions of the second round, on the sheet that motivated them: an Excel export with MbrLastName,
+/// MbrFirstName, Humana ID, Mail ZipCd, Mail Cnty and the resident address in five columns. Customers in Nura have
+/// no ZIPs. Some have a member ID and some a street. Every person and ID is invented, and the IDs start with X.
+#[test]
+fn a_carrier_export_fills_zips_and_counties_by_member_id_and_street() {
+    let bench = Bench::new();
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "member_id" => "XH10000001" });
+    let harold = bench.customer(row! { "name" => "Harold Finch", "address" => "9 Oak Ave" });
+    let joan = bench.customer(row! { "name" => "Joan Park", "member_id" => "XH10000004" });
+    // Her namesake, who must never get Joan's values.
+    let other_joan = bench.customer(row! { "name" => "Joan Park", "phone" => "555-555-0120" });
+    let flora = bench.customer(row! { "name" => "Flora Moss", "member_id" => "XH10000003" });
+    let edward = bench.customer(row! { "name" => "Edward Vale" });
+    let nina = bench.customer(row! { "name" => "Nina Cole", "member_id" => "XH10000006" });
+    let ivy = bench.customer(row! { "name" => "Ivy Chen", "address" => "2 Fir Way" });
+    let before: Vec<Row> = bench.customers();
+    assert!(before.iter().all(|p| p["zip"].is_null()));
+
+    let print = carrier_export(&[
+        ["ALVAREZ", "RUTH", "XH10000001", "45040", "Warren", "12 Elm St", "", "", "Mason", "OH"],
+        ["FINCH", "HAROLD", "XH10000002", "45044", "Butler", "9 Oak Ave", "", "", "Hamilton", "OH"],
+        ["PARK", "JOAN", "XH10000004", "45036", "Warren", "77 Birch Rd", "", "", "Lebanon", "OH"],
+        ["MOSS", "FLORA", "XH10000003", "45040", "", "4 Pine Ct", "Apt 2", "", "Mason", "OH"],
+        ["VALE", "EDWARD", "XH10000005", "45040", "Warren", "3 Pine Ct", "", "", "Mason", "OH"],
+        ["TRAN", "GUS", "XH10000007", "45040", "Warren", "5 Ash Ln", "", "", "Mason", "OH"],
+        ["COLE", "NINA", "XH10000099", "45040", "Warren", "6 Ash Ln", "", "", "Mason", "OH"],
+        ["CHEN", "IVY", "", "45040", "Warren", "2 Fir Way", "Unit 5", "", "Mason", "OH"],
+        ["MOSS", "FLORA", "XH10000003", "45040", "Warren", "4 Pine Ct", "Apt 2", "", "Mason", "OH"],
+    ]);
+    bench.fill(&[print]);
+    let group = bench.db(|db| records::groups(db)).unwrap().remove(0);
+    assert_eq!(
+        group.mapping.iter().map(|m| m.as_deref()).collect::<Vec<_>>(),
+        [
+            Some("last_name"),
+            Some("first_name"),
+            Some("member_id"),
+            Some("zip"),
+            Some("county"),
+            Some("address"),
+            Some("address2"),
+            Some("address3"),
+            Some("city"),
+            Some("state"),
+        ],
+        "{:?}",
+        group.headings
+    );
+    bench.confirm();
+    settle_fill(&bench);
+
+    let plan = bench.review();
+    let kind = |paper: &str| entry(&plan, paper).kind;
+    for (paper, want) in [
+        ("RUTH ALVAREZ", Kind::Ready),
+        ("HAROLD FINCH", Kind::Ready),
+        ("JOAN PARK", Kind::Ready),
+        ("FLORA MOSS", Kind::Ready),
+        ("EDWARD VALE", Kind::Question),
+        ("GUS TRAN", Kind::NotInNura),
+        ("NINA COLE", Kind::Question),
+        ("IVY CHEN", Kind::Ready),
+    ] {
+        assert_eq!(kind(paper), want, "{paper}: {plan:#?}");
+    }
+    // Flora is printed twice and is one customer.
+    assert_eq!(plan.entries.iter().filter(|e| e.paper_name == "FLORA MOSS").count(), 1, "{plan:#?}");
+    assert_eq!(entry(&plan, "JOAN PARK").customer.as_ref().unwrap().id, joan);
+    assert_eq!(entry(&plan, "NINA COLE").candidates[0].differ, [fill::Detail::MemberId]);
+    assert_eq!((plan.summary.customers, plan.summary.questions, plan.summary.skipped.not_in_nura), (5, 2, 1));
+    assert!(differ(entry(&plan, "IVY CHEN")).is_empty(), "a unit and the town only add to her street");
+    let harold_county = entry(&plan, "HAROLD FINCH").fills.iter().find(|f| f.field == "county_fips").cloned();
+    assert_eq!(
+        harold_county.map(|f| (f.value, f.from)),
+        Some((Some("39017".into()), fill::From::Paper)),
+        "45044 crosses a county line, and the County column names Butler"
+    );
+
+    // Reading can spell one of Flora's two rows a little differently, such as a Cyrillic H in OH. Then her rows
+    // disagree on the address, and the user picks the one that reads right.
+    let want_address = "4 Pine Ct, Apt 2, Mason, OH";
+    if let Some(c) = entry(&plan, "FLORA MOSS").conflicts.iter().find(|c| c.field == "address") {
+        let (row, _) = c.values.iter().find(|(_, v)| v == want_address).expect("one row reads right");
+        bench.fill_decide(row, Some(&flora), "approved", &["address"]).unwrap();
+    }
+    assert_eq!(bench.review().summary.customers, 5);
+    let done = bench.apply(5).unwrap();
+    assert!(done.receipt.is_some());
+    // Flora's second row was part of her entry, so it isn't left over as changed.
+    let after = bench.review();
+    assert_eq!((after.summary.changed, after.summary.questions), (0, 2), "{after:#?}");
+    let got = |id: &str, field: &str| bench.row(id)[field].as_str().map(str::to_owned);
+    for (id, zip, county) in [
+        (&ruth, "45040", "39165"),
+        (&harold, "45044", "39017"),
+        (&joan, "45036", "39165"),
+        (&flora, "45040", "39165"),
+        (&ivy, "45040", "39165"),
+    ] {
+        assert_eq!((got(id, "zip").as_deref(), got(id, "county_fips").as_deref()), (Some(zip), Some(county)));
+    }
+    assert_eq!(got(&flora, "address").as_deref(), Some(want_address));
+    assert_eq!(got(&ruth, "address").as_deref(), Some("12 Elm St, Mason, OH"));
+    assert_eq!(got(&harold, "member_id").as_deref(), Some("XH10000002"));
+    assert_eq!(got(&ivy, "address").as_deref(), Some("2 Fir Way"), "a value in Nura never changes");
+    // Nobody else changed.
+    for id in [&other_joan, &edward, &nina] {
+        let was = before.iter().find(|r| r["id"] == id.as_str()).unwrap();
+        assert_eq!(&bench.row(id)["version"], &was["version"], "{}", was["name"]);
+    }
+}
+
 /// A fill scan of a printed list whose words are given, without Vision, for tests outside this module. Each
 /// row is a name, a birth date, a phone and an address. Returns the plan after the review.
 pub fn fill_typed(db: &mut Connection, people: &[[&str; 4]]) -> Plan {

@@ -254,3 +254,41 @@ fn a_question_shows_what_nura_has() {
     assert_eq!(c.values, [("phone", "555-555-0107".to_owned()), ("address", "9 Oak Ave".to_owned())]);
     assert_eq!(c.version, Some(1));
 }
+
+/// Owner decision 2: every value the paper says otherwise is listed, also a ZIP that can't fill because the
+/// address differs, a difference of a customer who has every field, and one Nura isn't sure it read right. An
+/// unsure one can't be taken from paper.
+#[test]
+fn every_differing_value_is_listed() {
+    let mut db = crate::vault::db::memory();
+    add(
+        &mut db,
+        row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12", "phone" => "555-555-0100",
+        "address" => "12 Elm St, Mason OH 45040", "zip" => "45040" },
+    );
+    let plan = fill_typed(
+        &mut db,
+        &[["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "400 Pine Rd, Dayton OH 45402"]],
+    );
+    let found = only_entry(&plan);
+    assert_eq!(found.kind, Kind::Nothing, "{found:#?}");
+    let mut fields: Vec<&str> = found.differences.iter().map(|d| d.field).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["address", "phone", "zip"], "{found:#?}");
+
+    // The phone is smudged now.
+    db.execute(
+        "UPDATE scan_record SET cells = json_set(cells, '$[2].sure', 0.3), checked = '[]' WHERE id = ?1",
+        [&found.id],
+    )
+    .unwrap();
+    let plan = review(&db);
+    let found = only_entry(&plan);
+    let phone = found.differences.iter().find(|d| d.field == "phone").unwrap();
+    assert!(phone.open && !phone.used, "{phone:#?}");
+    let target = found.customer.as_ref().unwrap().id.clone();
+    assert!(
+        fill::decide(&db, &found.id, Some(&target), "approved", &["phone".to_owned()], found.version)
+            .is_err()
+    );
+}

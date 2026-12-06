@@ -3,7 +3,8 @@ import type { LeftOut, State } from "./api";
 /** Fields a column can be. Some are parts that join into one. */
 export const choices = [
   ["name", "Name"], ["first_name", "First name"], ["last_name", "Last name"], ["birth_date", "Birth date"], ["member_id", "Member ID"], ["phone", "Phone"], ["email", "Email"],
-  ["address", "Address"], ["city", "City, added to the address"], ["state", "State, added to the address"], ["zip", "ZIP"],
+  ["address", "Address"], ["address2", "Address line 2, added to the address"], ["address3", "Address line 3, added to the address"],
+  ["city", "City, added to the address"], ["state", "State, added to the address"], ["zip", "ZIP"], ["county", "County, to go with the ZIP"],
   ["current_coverage", "Current coverage"], ["status", "Customer status"], ["join_date", "Join date"], ["notes", "Notes"],
 ] as const;
 

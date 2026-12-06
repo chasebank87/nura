@@ -281,7 +281,16 @@ pub fn fill(
         }
         customers::save_in(&batch, Some((*target).to_owned()), patch, version, None)?;
     }
-    for record in &approved {
+    // A second row of a customer that the review showed in the same entry, with nothing of its own to fill, is
+    // done with the entry. Otherwise it would show as changed once its customer is filled.
+    let merged = all.iter().filter(|r| {
+        r.leads()
+            && r.state == "open"
+            && r.fields.is_empty()
+            && r.target.as_deref().is_some_and(|t| targets.contains(&t))
+            && approved.iter().any(|a| a.target == r.target && a.target_version == r.target_version)
+    });
+    for record in approved.iter().copied().chain(merged) {
         for line in all.iter().filter(|r| r.lead == record.id) {
             batch.tx.execute(
                 "UPDATE scan_record SET state = 'updated', batch = ?2 WHERE id = ?1",

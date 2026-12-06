@@ -17,7 +17,7 @@ use crate::{
 
 /// Parts that make one field together.
 const NAME_PARTS: [&str; 2] = ["first_name", "last_name"];
-const ADDRESS_PARTS: [&str; 3] = ["address", "city", "state"];
+const ADDRESS_PARTS: [&str; 5] = ["address", "address2", "address3", "city", "state"];
 /// Below this, the reader was not sure. It says 0.3, 0.5 or 1.
 const SURE: f64 = 0.8;
 
@@ -29,7 +29,7 @@ pub fn allowed(field: &str) -> bool {
     csv::FIELDS.contains(&field)
         || POLICY.contains(&field)
         || NAME_PARTS.contains(&field)
-        || matches!(field, "city" | "state")
+        || matches!(field, "city" | "state" | "address2" | "address3" | "county")
 }
 
 /// Why a value needs a look.
@@ -120,8 +120,140 @@ impl Read {
 /// Names of columns for the town and the state of an address.
 const PLACES: [(&str, &[&str]); 2] = [("city", &["city", "town"]), ("state", &["state", "st"])];
 
+/// More names for where people live, the member ID and the parts of a name, tried last on columns nothing else
+/// guessed, after a word such as Mail, Resident or Mbr.
+const MORE: &[(&str, &[&str])] = &[
+    ("first_name", &["firstname", "first", "fname"]),
+    ("last_name", &["lastname", "last", "lname"]),
+    ("member_id", &["id", "memberid", "membernumber", "subscriberid"]),
+    ("zip", &["zip", "zipcode", "zipcd", "zip5", "postal", "postalcode", "postcode"]),
+    ("county", &["county", "cnty", "countyname"]),
+    ("address", &["address", "address1", "addr", "addr1", "addressline1", "streetaddress"]),
+    ("address2", &["address2", "addr2", "addressline2"]),
+    ("address3", &["address3", "addr3", "addressline3"]),
+    ("city", &["city", "town"]),
+    ("state", &["state", "st", "statecd", "statecode"]),
+];
+/// Words before a column name that don't change what it holds: "Mail ZipCd", "Resident City", "MbrLastName".
+const BEFORE: &[&str] =
+    &["mailing", "mail", "residence", "resident", "res", "home", "physical", "member", "mbr", "mem"];
+/// Words before "ID" that name something other than a carrier.
+const NOT_CARRIERS: &[&str] = &[
+    "policy",
+    "plan",
+    "contract",
+    "agent",
+    "writing",
+    "broker",
+    "producer",
+    "medicare",
+    "tax",
+    "employee",
+    "group",
+    "application",
+    "app",
+    "customer",
+    "client",
+    "record",
+    "row",
+    "case",
+    "user",
+    "npi",
+    "order",
+    "account",
+    "claim",
+    "provider",
+    "pcp",
+    "payer",
+    "rx",
+    "lead",
+    "sale",
+    "ref",
+    "reference",
+    "batch",
+    "file",
+    "system",
+    "internal",
+    "unique",
+    "email",
+    "county",
+    "state",
+    "zip",
+    // Numbers of the person that aren't a carrier's member ID, some of them protected.
+    "medicaid",
+    "mbi",
+    "hicn",
+    "ssn",
+    "social",
+    "patient",
+    "employer",
+    "student",
+    "driver",
+    "license",
+    "passport",
+    "national",
+    "agency",
+    "vendor",
+    "invoice",
+    "transaction",
+];
+
+/// A field for a column name that the other guesses don't know. "Humana ID" is a member ID, and a bare "ID" is
+/// not.
+fn more(heading: &str) -> Option<&'static str> {
+    let words: Vec<String> = heading
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if let [carrier, id] = &words[..]
+        && id == "id"
+        && carrier.len() > 1
+        && carrier.chars().all(char::is_alphabetic)
+        && !NOT_CARRIERS.contains(&carrier.as_str())
+    {
+        return Some("member_id");
+    }
+    let text = words.concat();
+    let rest = BEFORE.iter().find_map(|b| text.strip_prefix(b).filter(|r| !r.is_empty())).unwrap_or(&text);
+    MORE.iter()
+        .find(|(_, names)| names.contains(&rest) && (rest != "id" || rest.len() < text.len()))
+        .map(|(field, _)| *field)
+}
+
+/// True for a column name that only the last guess knows, such as "Mail ZipCd" or "Resident Address 2".
+pub fn named(heading: &str) -> bool {
+    more(heading).is_some()
+}
+
+/// Gives the columns that are still open a field from `more`, once each. Separate parts of a name don't join a
+/// whole one.
+fn guess_more(group: &Group, out: &mut [Option<String>]) {
+    let mut used: BTreeSet<String> = out.iter().flatten().cloned().collect();
+    for (at, field) in out.iter_mut().enumerate() {
+        if field.is_some() || group.secret[at] {
+            continue;
+        }
+        let Some(found) = more(&group.headings[at]) else { continue };
+        if NAME_PARTS.contains(&found) && used.contains("name") {
+            continue;
+        }
+        if used.insert(found.to_owned()) {
+            *field = Some(found.to_owned());
+        }
+    }
+}
+
 /// Suggests a field for each column. Secret columns get none.
 pub fn guess(group: &Group) -> Vec<Option<String>> {
+    let mut out = guess_known(group);
+    if !(group.kind == Kind::Manual && group.headings.iter().all(|h| h.starts_with("Column "))) {
+        guess_more(group, &mut out);
+    }
+    out
+}
+
+fn guess_known(group: &Group) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = vec![None; group.headings.len()];
     if group.kind == Kind::Sheet {
         let mut used = BTreeSet::new();
@@ -546,7 +678,9 @@ pub fn read(
             continue;
         }
         let join = if *field == "address" { ", " } else { " " };
-        let text = from.iter().map(|c| c.text.trim()).collect::<Vec<_>>().join(join);
+        // Address lines that are empty leave no gap.
+        let text =
+            from.iter().map(|c| c.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(join);
         let hidden = from.iter().any(|c| c.hidden);
         let mut read = Read {
             field,
@@ -1049,6 +1183,76 @@ mod tests {
             guess(&group).iter().map(|m| m.as_deref()).collect::<Vec<_>>(),
             [Some("name"), Some("address"), Some("state"), None]
         );
+    }
+
+    /// The headings of a carrier's Excel export, and the shorter ones that lists use. Each column is guessed the same
+    /// on a spreadsheet print and on a plain table.
+    #[test]
+    fn a_carrier_export_guesses_names_member_id_and_where_people_live() {
+        let headings = [
+            "MbrLastName",
+            "MbrFirstName",
+            "Humana ID",
+            "Mail ZipCd",
+            "Mail Cnty",
+            "Resident Address",
+            "Resident Address 2",
+            "Resident Address 3",
+            "Resident City",
+            "Resident State",
+        ];
+        let want = [
+            Some("last_name"),
+            Some("first_name"),
+            Some("member_id"),
+            Some("zip"),
+            Some("county"),
+            Some("address"),
+            Some("address2"),
+            Some("address3"),
+            Some("city"),
+            Some("state"),
+        ];
+        for kind in [Kind::Sheet, Kind::Table] {
+            let group = Group {
+                kind,
+                headings: headings.iter().map(|h| (*h).to_owned()).collect(),
+                secret: vec![false; headings.len()],
+            };
+            assert_eq!(guess(&group).iter().map(|m| m.as_deref()).collect::<Vec<_>>(), want, "{kind:?}");
+        }
+        let one = |heading: &str| {
+            let group = Group { kind: Kind::Table, headings: vec![heading.to_owned()], secret: vec![false] };
+            guess(&group).remove(0)
+        };
+        for (heading, field) in [
+            ("LastName", Some("last_name")),
+            ("First", Some("first_name")),
+            ("Member ID", Some("member_id")),
+            ("Mbr ID", Some("member_id")),
+            ("Subscriber ID", Some("member_id")),
+            ("Zing ID", Some("member_id")),
+            ("ZipCd", Some("zip")),
+            ("ZIP Code", Some("zip")),
+            ("Postal", Some("zip")),
+            ("Cnty", Some("county")),
+            ("County", Some("county")),
+            ("ID", None),
+            ("Policy ID", None),
+            ("Agent ID", None),
+            ("Customer ID", None),
+            ("Medicaid ID", None),
+            ("Patient ID", None),
+        ] {
+            assert_eq!(one(heading).as_deref(), field, "{heading}");
+        }
+        // Empty address lines leave no gap.
+        let mapping: Vec<Option<String>> =
+            ["name", "address", "address2", "city"].iter().map(|f| Some((*f).to_owned())).collect();
+        let cells = [cell("Ann Lee", 1.0), cell("12 Elm St", 1.0), cell("", 1.0), cell("Mason", 1.0)];
+        let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
+        let address = all.iter().find(|r| r.field == "address").unwrap();
+        assert_eq!(address.value.as_deref(), Some("12 Elm St, Mason"));
     }
 
     /// Invented people. The page shows where the first name ends, and an edit leaves it to the saving rules.

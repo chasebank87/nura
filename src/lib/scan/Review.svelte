@@ -331,7 +331,7 @@
     if (await leave(field)) await nextDoubt();
   }
 
-  const others = $derived(choices.filter(([key]) => !["first_name", "last_name", "city", "state"].includes(key) && !detail?.reads.some((r) => r.field === key) && !extra.includes(key)));
+  const others = $derived(choices.filter(([key]) => !["first_name", "last_name", "address2", "address3", "city", "state", "county"].includes(key) && !detail?.reads.some((r) => r.field === key) && !extra.includes(key)));
   const type = (field: string) => (field.endsWith("_date") ? "date" : "text");
   const show = (field: string, value: string | null) => (value === null ? "Empty" : field.endsWith("_date") ? day(value) : field === "status" ? statusName(value) : value);
   const unmatched = $derived(status.groups.some((g) => !g.confirmed));
@@ -497,7 +497,7 @@
   .twin { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: 18px; background: var(--card); }
   .diff { display: flex; gap: 10px; align-items: start; }
   .diff s { color: var(--muted-foreground); }
-  .actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -8px -8px; padding: 10px 8px; border-radius: 0 0 24px 24px; background: var(--card); }
+  .actions { position: sticky; bottom: var(--bar-inset, 0px); display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -8px -8px; padding: 10px 8px; border-radius: 24px; background: var(--card); }
   .actions :global([data-slot="button"]:first-child) { flex: 1; }
   kbd { padding: 1px 7px; border-radius: 7px; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, transparent); font: inherit; font-size: 12px; font-weight: 700; }
   .hints { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; font-size: 13px; color: var(--muted-foreground); }

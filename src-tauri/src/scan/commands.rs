@@ -507,21 +507,37 @@ pub async fn scan_fill_review(shared: App<'_>) -> Result<Plan> {
     .await
 }
 
-/// The same person or not, and which differences to take from paper. `version` is the customer's version that
-/// the review showed.
+/// One answer about a printed person: the same person or not, and which differences to take from paper.
+/// `version` is the customer's version that the review showed.
+#[derive(serde::Deserialize, Debug)]
+pub struct Step {
+    pub id: String,
+    pub target: Option<String>,
+    pub state: String,
+    #[serde(default)]
+    pub used: Vec<String>,
+    #[serde(default)]
+    pub version: Option<i64>,
+}
+
+/// Most answers that one tap sends together.
+const STEPS: usize = 200;
+
+/// Answers for one tap, all of them or none, and what Nura would fill then. Skipping a person printed on several
+/// rows, or choosing between two rows, is one call.
 #[tauri::command]
-pub async fn scan_fill_decide(
-    shared: App<'_>,
-    id: String,
-    target: Option<String>,
-    state: String,
-    used: Vec<String>,
-    version: Option<i64>,
-) -> Result<()> {
+pub async fn scan_fill_decide(shared: App<'_>, steps: Vec<Step>) -> Result<Plan> {
+    if steps.is_empty() || steps.len() > STEPS {
+        return invalid("steps", Reason::NotAllowed);
+    }
     write(&shared, move |db| {
         let tx = db.transaction()?;
-        fill::decide(&tx, &id, target.as_deref(), &state, &used, version)?;
-        Ok(tx.commit()?)
+        for step in &steps {
+            fill::decide(&tx, &step.id, step.target.as_deref(), &step.state, &step.used, step.version)?;
+        }
+        let plan = fill::plan(&tx)?;
+        tx.commit()?;
+        Ok(plan)
     })
     .await
 }

@@ -39,7 +39,10 @@
   // Each page with columns has its own place for them.
   const fitted = $derived(status.pages.filter((p) => p.columns));
   const unsure = $derived(fitted.filter((p) => !p.columns!.sure));
-  const fieldGroups = $derived(filling ? [{ label: "Customer", options: choices }] : [{ label: "Customer", options: choices }, { label: "Policy", options: policyChoices }]);
+  // A County column only helps fill in missing info, and policies are left out there.
+  const addChoices = choices.filter(([field]) => field !== "county");
+  const leftOut = $derived(filling ? policyFields : ["county"]);
+  const fieldGroups = $derived(filling ? [{ label: "Customer", options: choices }] : [{ label: "Customer", options: addChoices }, { label: "Policy", options: policyChoices }]);
   const types = ["Medicare Advantage", "Prescription Drug Plan", "Medicare Supplement", "Dental", "Vision", "Long-Term Care"];
   $effect(() => {
     for (const p of fitted.slice(0, 6)) void pictures.want(p);
@@ -151,7 +154,7 @@
           {#if g.secret[i]}
             <p id="{uid}-{at}-{i}" class="secret"><Lock size={15} aria-hidden="true" /><span>Looks like a Social Security number or Medicare ID, so it is not read. Add it on the customer's page.</span></p>
           {:else}
-            <Pick id="{uid}-{at}-{i}" class="pick" disabled={busy} value={filling && policyFields.includes(mapping(g)[i] ?? "") ? "" : (mapping(g)[i] ?? "")} options={[["", "Leave this out"]]} groups={fieldGroups} onchange={(v) => set(g, i, v)} />
+            <Pick id="{uid}-{at}-{i}" class="pick" disabled={busy} value={leftOut.includes(mapping(g)[i] ?? "") ? "" : (mapping(g)[i] ?? "")} options={[["", "Leave this out"]]} groups={fieldGroups} onchange={(v) => set(g, i, v)} />
           {/if}
         </div>
       {/each}

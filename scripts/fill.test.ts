@@ -40,6 +40,8 @@ test("a question says what agrees and what differs", () => {
   expect(candidateLine(candidate({ agree: ["street", "zip", "phone"] }))).toBe("Same street, ZIP and phone.");
   expect(candidateLine(candidate({ fit: "near", hints: ["email"] }))).toBe("Same email. Suffix differs.");
   expect(candidateLine(candidate({ fit: "middle" }))).toBe("Middle name differs.");
+  expect(candidateLine(candidate({ agree: ["member_id"] }))).toBe("Same member ID.");
+  expect(candidateLine(candidate({ differ: ["member_id"] }))).toBe("Member ID differs.");
   expect(nuraLine(candidate({ values: [["birth_date", "1951-01-30"], ["phone", "(555) 555-0107"], ["address", "9 Oak Ave"], ["zip", "45011"]] })))
     .toBe(`Born ${new Date(1951, 0, 30).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })} · (555) 555-0107 · 9 Oak Ave · ZIP 45011`);
   expect(nuraLine(candidate({}))).toBe("");
@@ -52,12 +54,14 @@ test("fills and differences read as plain lines", () => {
   expect(fillLine(fill({ from: "address" }))).toBe("ZIP 45040, from the address");
   expect(fillLine(fill({ field: "county_fips", value: "39165", shown: "Warren County, OH", from: "zip" }))).toBe("Warren County, OH, from the ZIP");
   expect(fillLine(fill({ field: "phone", value: "(555) 555-0142" }))).toBe("Phone (555) 555-0142");
-  expect(differLine({ row: "r1", field: "phone", now: "(555) 010-0100", paper: "(555) 555-0142", used: false, spots: [] })).toBe("Phone. In Nura: (555) 010-0100. On paper: (555) 555-0142");
-  expect(replaceLine({ row: "r1", field: "phone", now: "(555) 010-0100", paper: "(555) 555-0142", used: true, spots: [] })).toBe("Phone (555) 555-0142, replaces (555) 010-0100");
+  // A County column chose among the counties of the ZIP.
+  expect(fillLine(fill({ field: "county_fips", value: "39017", shown: "Butler County, OH", printed: "Butler", from: "paper" }))).toBe("Butler County, OH");
+  expect(differLine({ row: "r1", field: "phone", now: "(555) 010-0100", paper: "(555) 555-0142", used: false, open: false, spots: [] })).toBe("Phone. In Nura: (555) 010-0100. On paper: (555) 555-0142");
+  expect(replaceLine({ row: "r1", field: "phone", now: "(555) 010-0100", paper: "(555) 555-0142", used: true, open: false, spots: [] })).toBe("Phone (555) 555-0142, replaces (555) 010-0100");
 });
 
 test("the confirm dialog says when a value in Nura is replaced", () => {
-  const diff = (used: boolean) => ({ row: "a", field: "phone", now: "1", paper: "2", used, spots: [] });
+  const diff = (used: boolean) => ({ row: "a", field: "phone", now: "1", paper: "2", used, open: false, spots: [] });
   const plan: Plan = { summary: summary(), entries: [entry({ differences: [diff(true), diff(false)] }), entry({ kind: "question", differences: [diff(true)] })] };
   expect(replaced(plan)).toBe(1);
   expect(applyDetail(0)).toBe("Only empty fields change. You can undo this until Nura locks.");
@@ -69,7 +73,7 @@ test("the parts of the review, and what a row takes from paper", () => {
   const plan: Plan = {
     summary: summary(),
     entries: [
-      entry({ id: "a", fills: [fill({}), fill({ row: "a", field: "address", marks: ["low_confidence"] })], differences: [{ row: "a", field: "phone", now: "1", paper: "2", used: true, spots: [] }] }),
+      entry({ id: "a", fills: [fill({}), fill({ row: "a", field: "address", marks: ["low_confidence"] })], differences: [{ row: "a", field: "phone", now: "1", paper: "2", used: true, open: false, spots: [] }] }),
       entry({ id: "b", kind: "question" }),
       entry({ id: "c", kind: "changed" }),
       entry({ id: "d", kind: "gone" }),

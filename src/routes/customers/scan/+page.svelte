@@ -156,7 +156,8 @@
 {/snippet}
 {#if slim}<h1 class="sr-only">Scan printouts</h1>{:else}
 <Hero title={filling ? "Fill in missing info" : "Scan printouts"} detail={done || filled ? "Finished." : filling ? (data?.started ? fillDetails[step] : "Scan a printed list of your customers. Nura fills only what is empty.") : phone ? "Scan a printed list with the camera here. Matching and review happen on your iPad or Mac." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
-  {#snippet actions()}{@render away()}{/snippet}
+  <!-- On a phone the fill review has Discard in its own bar, so the top stays short. -->
+  {#snippet actions()}{#if !(phone && filling && step === "review" && !filled)}{@render away()}{/if}{/snippet}
 </Hero>
 {/if}
 {#if reading}<Working title="Reading the pages" unit="Page" detail="The text is read on {here}. Stopping keeps the pages that were read." />{/if}
@@ -208,7 +209,7 @@
   <Section from={status}>
     {#snippet children(s)}
       {#if !s.started}
-        <Confirm {busy} bind:mode={chosenMode} onstart={begin} />
+        <Confirm {busy} bind:mode={chosenMode} choose={!page.url.searchParams.get("mode")} onstart={begin} />
       {:else if marking}
         <Mark page={marking} number={s.pages.findIndex((p) => p.id === marking?.id) + 1} onclose={() => (marking = undefined)} ondone={async () => { marking = undefined; await status.reload(); chosen = "match"; }} />
       {:else}
@@ -232,7 +233,7 @@
   </Section>
 {/if}
 
-<Ask bind:open={dropping} title="Discard this scan?" detail="The page pictures, the read text and your decisions are removed. Customers that were already added stay. You can't undo this." action="Discard" danger onconfirm={discard} />
+<Ask bind:open={dropping} title="Discard this scan?" detail={filling ? "The page pictures, the read text and your answers are removed. Values Nura already filled stay. You can't undo this." : "The page pictures, the read text and your decisions are removed. Customers that were already added stay. You can't undo this."} action="Discard" danger onconfirm={discard} />
 
 <style>
   .steps { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 99px; background: var(--card); justify-self: start; }
