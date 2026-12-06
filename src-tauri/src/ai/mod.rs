@@ -11,7 +11,8 @@
 //! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back.
 //! - `agent` runs a chat turn: replay, send, stream, one tool call at a time. `figures` fills in the `⟦f_⟧`
 //!   figures and `src_` chips the model wrote, and labels the numbers it wrote bare.
-//! - `key` connects this device's OpenRouter key, which lives only in its Keychain.
+//! - `key` connects this device's OpenRouter key, which lives only in its Keychain. `prefs` holds the rest of
+//!   the Settings page: model, account checklist, narrator, commission figures and the release config.
 //! - `sent` writes the `ai_egress` row of each attempt before its bytes go to Swift, and `budget` holds the
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
 //! - `vault_index` holds `VaultIndex` and `redact::FreeTextIndex`, built at unlock and dropped at lock.
@@ -30,6 +31,7 @@ pub mod key;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;
+pub mod prefs;
 pub mod project;
 pub mod redact;
 pub mod sent;
@@ -63,6 +65,7 @@ pub fn enabled(db: &Connection) -> Result<bool> {
 pub fn turn(db: &Connection, on: bool) -> Result<()> {
     settings::set(db, ENABLED, if on { "1" } else { "0" })?;
     if on {
+        prefs::claim_narrator(db)?;
         vault_index::build(db)?;
     } else {
         transport::cancel_all();

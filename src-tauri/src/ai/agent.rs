@@ -34,8 +34,8 @@ use super::{
     budget::{self, Ask as Reserve, Limit, Steps},
     handles::{HandleError, HandleMap, Minter, Target},
     outbound::{
-        Blocked, CallId, Conversation, FALLBACK, MAX_TOKENS, MODEL, Outbound, Part, ReplyText, Request,
-        Routing, Sent, ToolSet, UserText,
+        Blocked, CallId, Conversation, MAX_TOKENS, Outbound, Part, ReplyText, Request, Routing, Sent,
+        ToolSet, UserText,
     },
     redact::{self, Draft},
     sent::{self, Attempt, Call, Db, Held},
@@ -565,8 +565,12 @@ fn turn_loop<D: Db>(
     if KEY_BLOCKED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| (env.now as u64) < until) {
         return stop(Notice::KeyBudget, "");
     }
+    let model = match env.db.write(|db| super::prefs::model(db)) {
+        Ok(model) => model,
+        Err(_) => return stop(Notice::Broke, ""),
+    };
     let routing = match env.catalog.zdr(t, env.now as u64) {
-        Ok(list) => Routing::of(&list, &session(conversation)),
+        Ok(list) => Routing::with_model(&list, &session(conversation), &model),
         Err(NoZdr::Unfetched(f)) if offline(f) => return stop(Notice::Offline, ""),
         Err(_) => None,
     };
@@ -611,11 +615,7 @@ fn turn_loop<D: Db>(
         let tools = tool_set(env.registry, flags);
         let body = Outbound::build(Request::Chat(&chat), &tools);
         let call = Call {
-            ask: Reserve {
-                models: vec![MODEL.into(), FALLBACK.into()],
-                max_tokens: MAX_TOKENS,
-                web_searches: 0,
-            },
+            ask: Reserve { models: routing.models().to_vec(), max_tokens: MAX_TOKENS, web_searches: 0 },
             routing: Some(routing.provider()),
             redactions: redactions.take().unwrap_or_default(),
             conversation: Some(conversation),
@@ -980,6 +980,73 @@ pub fn submit(db: &mut Connection, msg: &Message) -> Result<(Submitted, BTreeMap
     Ok((Submitted::Started { conversation, turn }, counts))
 }
 
+// MARK: chips
+
+/// A record the user puts in the composer: with @ or with "Ask Nura about this".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChipKind {
+    Customer,
+    Policy,
+    Plan,
+}
+
+impl ChipKind {
+    fn prefix(self) -> Prefix {
+        match self {
+            ChipKind::Customer => Prefix::Person,
+            ChipKind::Policy => Prefix::Policy,
+            ChipKind::Plan => Prefix::Plan,
+        }
+    }
+}
+
+/// How the user made the chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    /// Picked with @ in the composer.
+    Picker,
+    /// "Ask Nura about this" on the record's page.
+    AskAbout,
+}
+
+/// A chip's handle, and the conversation it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Chipped {
+    pub conversation: String,
+    pub handle: String,
+}
+
+/// Mints the handle for a chip, starting the conversation when there is none yet. The composer puts
+/// `⟦handle⟧` in the text it sends, so the record's name never goes into the message. A conversation for
+/// public plan data takes no chip.
+pub fn chip(
+    db: &mut Connection,
+    conversation: Option<&str>,
+    kind: ChipKind,
+    record: &str,
+    via: Via,
+) -> Result<Chipped> {
+    let batch = Batch::begin(db, "Nura")?;
+    let conversation = match conversation {
+        Some(id) => {
+            assistant::flags(&batch.tx, id)?;
+            id.to_owned()
+        }
+        None => assistant::start(&batch, false)?,
+    };
+    let by = match via {
+        Via::Picker => Minter::Chip,
+        Via::AskAbout => Minter::AskAbout,
+    };
+    let handle = HandleMap::new(&conversation)
+        .mint(&batch, by, kind.prefix(), Target::Record(record.to_owned()))
+        .map_err(handle_error)?;
+    batch.commit(None)?;
+    Ok(Chipped { conversation, handle: handle.to_string() })
+}
+
 // MARK: confirmation
 
 /// What the model gets back from an action (spec §4.10): nothing but whether the user confirmed.
@@ -1071,6 +1138,8 @@ pub struct Said {
     /// The charts their results made, for the local chart. They stay on screen even when replay leaves
     /// the results out.
     pub charts: Vec<String>,
+    /// The sets their results made, which the panel lists locally with names.
+    pub sets: Vec<String>,
     pub notice: Option<Shown>,
     pub cost: Option<f64>,
 }
@@ -1093,6 +1162,7 @@ pub fn view(db: &Connection, conversation: &str, today: NaiveDate) -> Result<Vie
         let mut text = String::new();
         let mut tools = vec![];
         let mut charts = vec![];
+        let mut sets = vec![];
         let mut notice = None;
         for part in &parts {
             match part["part"].as_str() {
@@ -1101,6 +1171,7 @@ pub fn view(db: &Connection, conversation: &str, today: NaiveDate) -> Result<Vie
                     tools.extend(part["tool"].as_str().map(str::to_owned));
                     if let Some(result) = part["id"].as_str().and_then(|id| results.of_call(id)) {
                         super::figures::charts(result, &mut charts);
+                        super::figures::sets(result, &mut sets);
                     }
                 }
                 Some("notice") => notice = serde_json::from_value::<Notice>(part["code"].clone()).ok(),
@@ -1116,6 +1187,7 @@ pub fn view(db: &Connection, conversation: &str, today: NaiveDate) -> Result<Vie
             blocks,
             tools,
             charts,
+            sets,
             notice: notice.map(|n| shown(db, n, today)).transpose()?,
             cost: m.cost,
         });
@@ -1203,6 +1275,42 @@ pub async fn ai_confirm(
     let Some(turn) = turn else { return Ok(false) };
     spawn(Arc::clone(&shared), app, conversation, turn, BTreeMap::new());
     Ok(true)
+}
+
+/// Makes a chip's handle. The page puts it in the composer as `⟦handle⟧`.
+#[tauri::command]
+pub async fn ai_chip(
+    shared: App<'_>,
+    conversation: Option<String>,
+    kind: ChipKind,
+    record: String,
+    via: Via,
+) -> Result<Chipped> {
+    write(&shared, move |db| {
+        if !super::enabled(db)? {
+            return invalid("assistant", Reason::NotAllowed);
+        }
+        chip(db, conversation.as_deref(), kind, &record, via)
+    })
+    .await
+}
+
+/// Stops the answer that is streaming in a conversation. What already arrived stays.
+#[tauri::command]
+pub async fn ai_stop(conversation: String) -> Result<()> {
+    transport::cancel(&conversation);
+    Ok(())
+}
+
+/// The history: conversations with a message, pinned first, matching `search` in their local titles.
+#[tauri::command]
+pub async fn ai_conversations(shared: App<'_>, search: String) -> Result<Vec<assistant::Listed>> {
+    crate::app::read(&shared, move |db| assistant::conversations(db, &search)).await
+}
+
+#[tauri::command]
+pub async fn ai_conversation_pin(shared: App<'_>, conversation: String, pinned: bool) -> Result<()> {
+    write(&shared, move |db| assistant::set_pinned(db, &conversation, pinned)).await
 }
 
 /// A conversation as the page shows it: its title, and each message's blocks with figures, sources and

@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{
     handles::{HandleMap, Target},
-    wire::Prefix,
+    wire::{Handle, Prefix},
 };
 use crate::{error::Result, records::assistant};
 
@@ -134,6 +134,20 @@ pub fn charts(value: &Value, out: &mut Vec<String>) {
         Value::String(text) if text.starts_with("ch_") => out.push(text.clone()),
         Value::Object(map) => map.values().for_each(|v| charts(v, out)),
         Value::Array(all) => all.iter().for_each(|v| charts(v, out)),
+        _ => {}
+    }
+}
+
+/// The set handles in a result, in order, each once.
+pub fn sets(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if Handle::shape(text) == Some(Prefix::Set) => {
+            if !out.contains(text) {
+                out.push(text.clone());
+            }
+        }
+        Value::Object(map) => map.values().for_each(|v| sets(v, out)),
+        Value::Array(all) => all.iter().for_each(|v| sets(v, out)),
         _ => {}
     }
 }

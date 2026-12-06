@@ -358,6 +358,80 @@ fn delete_as(db: &mut Connection, conversation: &str, label: &str) -> Result<Rec
     batch.commit(None)
 }
 
+/// A conversation in the panel's history.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub title: Option<String>,
+    pub pinned: bool,
+    pub public_only: bool,
+    /// When its last message was stored, or when it started.
+    pub updated: i64,
+}
+
+/// The live conversations that have a message, pinned first, then the newest. `search` matches the local
+/// title, ignoring case.
+pub fn conversations(db: &Connection, search: &str) -> Result<Vec<Listed>> {
+    let found = rows(
+        db,
+        "SELECT c.id, c.title, c.pinned, c.public_only, max(c.created_at, coalesce(
+            (SELECT max(m.created_at) FROM ai_message m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL), 0))
+            AS last
+         FROM ai_conversation c
+         WHERE c.deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM ai_message m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL)
+           AND (?1 = '' OR instr(lower(coalesce(c.title, '')), lower(?1)) > 0)
+         ORDER BY c.pinned DESC, last DESC, c.id
+         LIMIT 200",
+        [search.trim()],
+    )?;
+    Ok(found
+        .into_iter()
+        .map(|r| Listed {
+            id: r["id"].as_str().unwrap_or_default().to_owned(),
+            title: r["title"].as_str().map(str::to_owned),
+            pinned: r["pinned"] == 1,
+            public_only: r["public_only"] == 1,
+            updated: r["last"].as_i64().unwrap_or(0),
+        })
+        .collect())
+}
+
+/// Pins a conversation to the top of the history, or unpins it.
+pub fn set_pinned(db: &mut Connection, conversation: &str, pinned: bool) -> Result<()> {
+    let batch = Batch::begin(db, if pinned { "Pin conversation" } else { "Unpin conversation" })?;
+    super::live(&batch.tx, CONVERSATION, conversation)?;
+    batch.update(CONVERSATION, conversation, &row! { "pinned" => pinned }, None)?;
+    batch.commit(None).map(drop)
+}
+
+/// Puts every conversation in Trash, each in a batch of its own. Saved insights and digests stay.
+pub fn delete_all_conversations(db: &mut Connection) -> Result<usize> {
+    let all: Vec<String> = rows(db, "SELECT id FROM ai_conversation WHERE deleted_at IS NULL", [])?
+        .into_iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    for id in &all {
+        delete_as(db, id, "Delete conversation")?;
+    }
+    Ok(all.len())
+}
+
+/// Deletes a conversation everywhere through sync, with its handles, charts and ledger, and stops its
+/// answer if one is streaming. It can be undone.
+#[tauri::command]
+pub async fn ai_conversation_delete(shared: crate::app::App<'_>, conversation: String) -> Result<Receipt> {
+    crate::ai::transport::cancel(&conversation);
+    crate::app::write(&shared, move |db| delete_conversation(db, &conversation)).await
+}
+
+/// "Delete all conversations" in Settings. Saved insights and digests stay. A turn still running finds
+/// its conversation gone at its next write and stores nothing more.
+#[tauri::command]
+pub async fn ai_conversations_delete_all(shared: crate::app::App<'_>) -> Result<usize> {
+    crate::app::write(&shared, delete_all_conversations).await
+}
+
 /// The synced setting for how long conversations are kept.
 pub const RETENTION: &str = "ai.retention";
 

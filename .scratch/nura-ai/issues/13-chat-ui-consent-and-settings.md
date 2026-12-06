@@ -1,6 +1,6 @@
 # Ask Nura panel, chips, consent and the Settings page
 
-Status: needs-triage
+Status: resolved
 Blocked by: 09, 12
 Phase: 1
 Spec: `spec.md` §4.9, §6.2, §6.3, §10.2, §10.5, §10.6, §10.8
@@ -55,3 +55,24 @@ The user turns on the assistant after a clear consent dialog, connects a key, an
 - Account pages: https://openrouter.ai/docs/guides/features/zdr, https://openrouter.ai/docs/guides/features/input-output-logging, https://openrouter.ai/docs/guides/privacy/data-collection, https://openrouter.ai/docs/guides/privacy/provider-logging
 
 ## Comments
+
+### 2026-12-06: built
+
+What it does: ⌘J, or the round `--pebble-2` button beside the search pill, opens Ask Nura. It is a 380 px drawer on the right, pushes the page left at 1280 px or wider, and becomes a full-height sheet below 700 px and on iPad below 1000 px (`--vv-top`, `--vv-height`). Escape or ⌘J closes it, and focus goes back to the opener. The @ picker asks Rust for the chip's handle (`ai_chip`), and the composer sends `⟦p_x⟧` where the field shows `@Name`, so the name never goes into the message. Redaction swaps, prompts, warnings and blocks show above Send. "Ask Nura…" in ⌘K and "Ask Nura about this" on customer, policy and plan pages only fill the composer. Answers render tokens through `ai_render_token`, figures, source chips, dotted bare numbers, inline charts with a table view, a "See the list" button for each `s_` (`ai_show_set`, names read on the device), "How I got this", "Sent to OpenRouter · n KB · View" with the pretty-printed bodies (or the other-device line), the cost and the footer. A polite live region says each finished answer once. History has search, pin and delete. A lock that stops an answer shows "Nura stopped when the app locked. Ask again?". The consent dialog uses the §10.6 copy. Settings › Nura assistant has on/off, the §6.2 checklist, Connect, the model list, budget, commission figures, insights and narrator, retention, What Nura sent, Delete all conversations, About and the release config. Draft details, market news, web research and other AI apps show as not available yet.
+
+Rust: `ai/prefs.rs` (model, checklist, narrator, commission, retention, release config and its record, model list). `Routing::with_model` sends the chosen model first. The first device to turn the assistant on claims `ai.narrator_device`. `ai_chip`, `ai_stop`, `ai_conversations`, `ai_conversation_pin` (agent.rs). `ai_conversation_delete` and `ai_conversations_delete_all` (records/assistant.rs). `ai_show_set`, `ai_show_chart` and `ai_labels` (records/render_token.rs). `Said.sets` lists the sets a message's results made.
+
+Files: `src-tauri/src/ai/{prefs.rs,prefs/tests.rs,agent.rs,agent/tests.rs,figures.rs,mod.rs,outbound.rs}`, `src-tauri/src/records/{assistant.rs,render_token.rs}`, `src-tauri/src/sync/{classes.rs,coverage.rs,merge_tests.rs}`, `src-tauri/tests/ai-fixtures/agent-turns.json`, `src-tauri/capabilities/default.json`, `src/lib/ai/{AskAbout,ChartBox,Composer,Consent,History,Message,Panel,SentList,SetList,Spans,Token}.svelte`, `src/lib/ai/{chat.svelte.ts,copy.ts,settings.ts}`, `src/lib/app/{Ask.svelte,Palette.svelte,Shell.svelte,shortcuts.ts}`, the three record pages, `src/lib/settings/places.svelte.ts`, `src/routes/settings/+page.svelte`, `src/routes/settings/nura/+page.svelte`, `scripts/ai-chat.test.ts` and its snapshot.
+
+Tests: `ai::prefs::tests` (8): the release config refuses `full` without a whole Q1, Q2 and Q10 record, commission writes `ai.commission`, the narrator claim, checklist, model, retention, and a model list without Safety-Retention-only models. `sync::merge_tests::commission_figures_and_the_release_config_set_on_one_device_hold_on_the_other`. `ai::agent::tests`: a chip session that stores and sends no customer name (every `ai_*` value checked), golden question 4 (the set's names stay off every request), the chosen model in the body, and sets on a message. `records::render_token`: set members by name and chart figures. The coverage test runs every new command except `ai_models`. `scripts/ai-chat.test.ts` (12): consent and About copy against spec.md with a snapshot, ⌘J and Escape, focus back to the opener, palette text that waits for Send, chips as handles, panel modes at 375, 700, 1000 and 1280 px, one announcement per answer, the release record, the Settings tile, and a grep for "Mac" in the new components. Full lib suite: 1072 passed, 9 ignored. Clippy, fmt, `bun run check` and `bun test scripts` (139) pass.
+
+Deviations and readings:
+- The Settings route is `/settings/nura`.
+- The record of how Q1, Q2 and Q10 were answered is kept in a new synced setting, `ai.release_record`, next to `ai.release_config`. Ticket 20 fills it in. §5.4's list of synced keys needs that key added (spec delta).
+- `ai.checklist` stays on the device, like the key.
+- The webview can't open outside links, so the checklist shows each OpenRouter page's address as selectable text, and a source chip shows its address in a dialog.
+- "How I got this" lists the tools called and the hidden-groups note. `Said` carries no arguments or per-call suppression notes yet.
+- A redactor prompt shows the candidates by name (`ai_labels`), and one tap makes a chip. Sending without picking keeps the word.
+- "Ask again" resends the stored question with its tokens.
+- "Ask Nura about this" starts a new conversation every time.
+- Not run: the manual VoiceOver pass on the Mac and iPhone, and a check of the layout on devices at each width. The widths are covered by the `panelMode` test.

@@ -1,5 +1,5 @@
 {
-  "_about": "Scripted OpenRouter replies for the agent loop's tests. Synthetic. `{{f}}` becomes the first figure handle in the request's last tool result, `{{p}}` the first person handle in its last user message, `{{src}}` the first source handle in its last tool result.",
+  "_about": "Scripted OpenRouter replies for the agent loop's tests. Synthetic. `{{f}}` becomes the first figure handle in the request's last tool result, `{{p}}` the first person handle in its last user message, `{{src}}` the first source handle in its last tool result, `{{s}}` the first set handle in its last tool result.",
   "zdr": { "data": [
     { "model_id": "anthropic/claude-haiku-5.5", "tag": "amazon-bedrock", "safety_retention": false,
       "supported_parameters": ["tools", "structured_outputs", "max_tokens"] },
@@ -97,5 +97,19 @@
     { "id": "gen-synth-14", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
       { "index": 0, "id": "toolu_j", "type": "function", "function": { "name": "test_action", "arguments": "{\"day\": \"today\"}" } } ] },
       "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "turning_call": [
+    { "id": "gen-synth-20", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_t", "type": "function", "function": { "name": "turning_65", "arguments": "{\"months_ahead\": 3}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0002 } }
+  ],
+  "turning_answer": [
+    { "id": "gen-synth-21", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": {
+      "content": "These clients turn 65 in the next 3 months: ⟦{{s}}.each.name⟧." }, "finish_reason": "stop" }],
+      "usage": { "cost": 0.0002 } }
+  ],
+  "about_chip": [
+    { "id": "gen-synth-22", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": {
+      "content": "⟦{{p}}⟧ is a client in your book." }, "finish_reason": "stop" }], "usage": { "cost": 0.0001 } }
   ]
 }

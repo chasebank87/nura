@@ -34,22 +34,30 @@ pub const MAX_TOKENS: u32 = 1500;
 /// rule 2).
 pub const REMOVED: &str = "Earlier results about areas, ages and plans were removed from this conversation because it is now about a client.";
 
-/// Where a chat may go: the zero-retention endpoints of the two models, and the conversation's session.
+/// Where a chat may go: the models it asks for, their zero-retention endpoints, and the conversation's
+/// session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Routing {
+    models: Vec<String>,
     only: Vec<String>,
     session: String,
 }
 
 impl Routing {
-    /// The endpoints `provider.only` names: those of the two models that aren't Safety Retention and take
-    /// tools and structured outputs, as full slugs. Every chat endpoint streams. `None` when none qualify,
-    /// so the chat fails closed.
+    /// The endpoints `provider.only` names: those of the default model and its fallback that aren't Safety
+    /// Retention and take tools and structured outputs, as full slugs. Every chat endpoint streams. `None`
+    /// when none qualify, so the chat fails closed.
     pub fn of(endpoints: &[Endpoint], session: &str) -> Option<Routing> {
+        Routing::with_model(endpoints, session, MODEL)
+    }
+
+    /// The same for the model the user picked in Settings, with the fallback after it.
+    pub fn with_model(endpoints: &[Endpoint], session: &str, model: &str) -> Option<Routing> {
+        let models: Vec<String> =
+            if model == FALLBACK { vec![model.into()] } else { vec![model.into(), FALLBACK.into()] };
         let mut only: Vec<String> = vec![];
-        let fits = |e: &&Endpoint| {
-            [MODEL, FALLBACK].contains(&e.model.as_str()) && !e.safety_retention && e.tools && e.structured
-        };
+        let fits =
+            |e: &&Endpoint| models.contains(&e.model) && !e.safety_retention && e.tools && e.structured;
         for endpoint in endpoints.iter().filter(fits) {
             if !only.contains(&endpoint.provider) {
                 only.push(endpoint.provider.clone());
@@ -57,7 +65,12 @@ impl Routing {
         }
         let session_ok =
             !session.is_empty() && session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        (!only.is_empty() && session_ok).then(|| Routing { only, session: session.to_owned() })
+        (!only.is_empty() && session_ok).then(|| Routing { models, only, session: session.to_owned() })
+    }
+
+    /// The models the body asks for, first choice first.
+    pub fn models(&self) -> &[String] {
+        &self.models
     }
 
     /// The `provider` options the body carries, as `ai_egress` keeps them.
@@ -99,7 +112,11 @@ impl Conversation {
 #[cfg(test)]
 impl Default for Conversation {
     fn default() -> Self {
-        let routing = Routing { only: vec!["test/zdr".into()], session: "test-session".into() };
+        let routing = Routing {
+            models: vec![MODEL.into(), FALLBACK.into()],
+            only: vec!["test/zdr".into()],
+            session: "test-session".into(),
+        };
         Conversation::new("Test system prompt.", routing)
     }
 }
@@ -431,8 +448,8 @@ fn chat_body(chat: &Conversation, tools: &ToolSet) -> Result<Value, Blocked> {
         }
     }
     let mut body = json!({
-        "model": MODEL,
-        "models": [MODEL, FALLBACK],
+        "model": chat.routing.models[0],
+        "models": chat.routing.models,
         "provider": chat.routing.provider(),
         "stream": true,
         "max_tokens": MAX_TOKENS,

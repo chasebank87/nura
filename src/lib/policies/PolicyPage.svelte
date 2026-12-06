@@ -5,6 +5,7 @@
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import { day, instant, money } from "$lib/app/format";
+  import AskAbout from "$lib/ai/AskAbout.svelte";
   import Hero from "$lib/app/Hero.svelte";
   import PinButton from "$lib/app/PinButton.svelte";
   import { memory } from "$lib/app/recents.svelte";
@@ -46,6 +47,7 @@
         <PinButton kind="policy" {id} name={r.plan_name} customer={p.customer.id} />
         <Button variant="ghost" onclick={() => (deleting = true)}>Delete</Button>
         <Button variant="secondary" href="/policies/{id}/edit">Edit</Button>
+        <AskAbout kind="policy" {id} name={r.plan_name} />
         <Button onclick={() => (changing = true)}>Change status</Button>
       {/snippet}
     </Hero>

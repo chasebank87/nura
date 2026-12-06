@@ -312,6 +312,7 @@ pub const SYNCED: &[Table] = &[
             "ai.narrator_device",
             "ai.insights",
             "ai.release_config",
+            "ai.release_record",
             "ai.commission",
             "agent.name",
             "agent.phone",
@@ -480,6 +481,7 @@ mod tests {
             "ai.narrator_device",
             "ai.insights",
             "ai.release_config",
+            "ai.release_record",
             "ai.commission",
             "agent.name",
             "agent.phone",
@@ -488,7 +490,15 @@ mod tests {
         ] {
             assert!(setting.syncs_key(key), "{key}");
         }
-        for key in ["ai.enabled", "ai.model", "ai.budget", "ai.news", "ai.web_research", "ai.mcp_enabled"] {
+        for key in [
+            "ai.enabled",
+            "ai.model",
+            "ai.checklist",
+            "ai.budget",
+            "ai.news",
+            "ai.web_research",
+            "ai.mcp_enabled",
+        ] {
             assert!(!setting.syncs_key(key), "{key}");
         }
         for name in ["ai_egress", "ai_usage", "ai_snapshot", "ai_mcp_client"] {

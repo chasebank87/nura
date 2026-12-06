@@ -119,6 +119,7 @@ const NOT_RUN: &[(&str, &str)] = &[
         "carries a turn on to openrouter.ai on its own thread; the test runs `agent::decide`, which stores \
          the answer",
     ),
+    ("ai_models", "asks openrouter.ai for the model and ZDR lists; no vault access"),
 ];
 
 const PHRASE: &str = "orchard teacup sunday";
@@ -727,7 +728,36 @@ fn every_command_stamps_every_synced_column_it_changes() {
     let ai::agent::Submitted::Started { conversation: talk, .. } = started else { panic!("{started:?}") };
     run.instead("ai_confirm", Expect::Ok, |db| ai::agent::decide(db, ai::tools::TOOLS, &talk, true));
     run.ok("ai_messages", ai::agent::ai_messages(st(), talk.clone()));
-    run.ok("ai_render_token", records::render_token::ai_render_token(st(), talk, "p_abcdef.phone".into()));
+    run.ok(
+        "ai_render_token",
+        records::render_token::ai_render_token(st(), talk.clone(), "p_abcdef.phone".into()),
+    );
+    run.ok("ai_show_set", records::render_token::ai_show_set(st(), talk.clone(), "s_abcdef".into()));
+    run.ok("ai_show_chart", records::render_token::ai_show_chart(st(), talk.clone(), "ch_abcdef".into()));
+    run.ok("ai_labels", records::render_token::ai_labels(st(), "customer".into(), vec![ann.clone()]));
+    run.ok("ai_prefs_get", ai::prefs::ai_prefs_get(st()));
+    run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));
+    run.ok("ai_checklist_set", ai::prefs::ai_checklist_set(st(), vec!["zdr_only".into()]));
+    run.write("ai_narrator_set", ai::prefs::ai_narrator_set(st(), "00000000000000ab".into()));
+    run.write("ai_commission_set", ai::prefs::ai_commission_set(st(), false));
+    run.write("ai_retention_set", ai::prefs::ai_retention_set(st(), "365".into()));
+    run.write("ai_release_set", ai::prefs::ai_release_set(st(), ai::prefs::Release::Restricted, None));
+    run.ok("ai_enabled_set", ai::ai_enabled_set(st(), true));
+    let customer = ai::agent::ChipKind::Customer;
+    let chipped = run.write(
+        "ai_chip",
+        ai::agent::ai_chip(st(), Some(talk.clone()), customer, ann.clone(), ai::agent::Via::Picker),
+    );
+    assert_eq!(chipped.conversation, talk);
+    run.ok("ai_stop", ai::agent::ai_stop(talk.clone()));
+    run.ok("ai_conversations", ai::agent::ai_conversations(st(), String::new()));
+    run.write("ai_conversation_pin", ai::agent::ai_conversation_pin(st(), talk.clone(), true));
+    run.write("ai_conversation_delete", records::assistant::ai_conversation_delete(st(), talk));
+    let fresh =
+        run.write("ai_chip", ai::agent::ai_chip(st(), None, customer, ann.clone(), ai::agent::Via::AskAbout));
+    assert_ne!(fresh.handle, chipped.handle);
+    run.write("ai_conversations_delete_all", records::assistant::ai_conversations_delete_all(st()));
+    run.ok("ai_enabled_set", ai::ai_enabled_set(st(), false));
     let week = week.current.map(|w| w.week).unwrap_or_default();
     run.any("insights_members", insights::insights_members(st(), week, "turning_sixty_five".into()));
     run.ok("search", commands::search(st(), "Ann".into()));

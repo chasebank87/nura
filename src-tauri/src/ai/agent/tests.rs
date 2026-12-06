@@ -126,6 +126,7 @@ impl Transport for Scripted {
                         .to_string()
                         .replace("{{f}}", &handle_in(&request, "tool", "f"))
                         .replace("{{src}}", &handle_in(&request, "tool", "src"))
+                        .replace("{{s}}", &handle_in(&request, "tool", "s"))
                         .replace("{{p}}", &handle_in(&request, "user", "p"));
                     chunk(format!("data: {text}\n\n").as_bytes());
                 }
@@ -973,4 +974,120 @@ fn a_tool_never_runs_once_the_lock_came() {
     let args = Sent::stored(json!({ "day": "today" }));
     let out = run_tool(&env, &talk, &CallId::new(), tool, &args, &gone);
     assert!(matches!(out, Err(AppError::Locked)));
+}
+
+#[test]
+fn a_chip_session_stores_and_sends_no_customer_name() {
+    let mut db = memory();
+    let batch = crate::records::Batch::begin(&mut db, "Add").unwrap();
+    let who = batch
+        .create(
+            "customer",
+            row! { "first_name" => "Synthetic", "last_name" => "Okonkwo", "phone" => "555-0177" },
+        )
+        .unwrap();
+    batch.commit(None).unwrap();
+    // The @ picker mints the handle first, then the composer puts it in the text in place of the name.
+    let chipped = chip(&mut db, None, ChipKind::Customer, &who, Via::Picker).unwrap();
+    assert!(chipped.handle.starts_with("p_"), "{chipped:?}");
+    let room = Room::new(db);
+    let t = scripted(&["about_chip"]);
+    let msg = Message {
+        conversation: Some(chipped.conversation.clone()),
+        text: format!("Tell me about ⟦{}⟧ please", chipped.handle),
+        ..Message::default()
+    };
+    // A chip the user made needs no review: it goes straight through.
+    let (talk, end) = room.ask_with(&t, msg, &|_| {});
+    assert_eq!((talk.as_str(), end), (chipped.conversation.as_str(), End::Answered));
+    let db = room.db.lock().unwrap();
+    assert!(assistant::flags(&db, &talk).unwrap().has_person);
+    for (table, value) in crate::vault::db::every_value(&db) {
+        if table.starts_with("ai_") {
+            let text = String::from_utf8_lossy(&value);
+            assert!(!text.contains("Okonkwo") && !text.contains("0177"), "{table}: {text}");
+        }
+    }
+    for body in t.chats() {
+        assert!(!body.to_string().contains("Okonkwo"));
+    }
+    // "Ask Nura about this" mints its own kind of chip, and a public-data conversation takes none.
+    drop(db);
+    let mut db = room.db.lock().unwrap();
+    let about = chip(&mut db, None, ChipKind::Customer, &who, Via::AskAbout).unwrap();
+    assert_ne!(about.conversation, talk);
+    let batch = crate::records::Batch::begin(&mut db, "Nura").unwrap();
+    let public = assistant::start(&batch, true).unwrap();
+    batch.commit(None).unwrap();
+    assert!(chip(&mut db, Some(&public), ChipKind::Customer, &who, Via::Picker).is_err());
+    assert!(chip(&mut db, None, ChipKind::Customer, "no-such-customer", Via::Picker).is_err());
+}
+
+#[test]
+fn the_model_picked_in_settings_goes_first_and_routes_only_to_its_endpoints() {
+    let db = memory();
+    crate::ai::prefs::set_model(&db, "deepseek/deepseek-v4.1-flash").unwrap();
+    let room = Room::new(db);
+    let t = scripted(&["answer"]);
+    room.ask(&t, None, "When does the annual enrollment period end?");
+    let body = &t.chats()[0];
+    assert_eq!(body["model"], json!("deepseek/deepseek-v4.1-flash"));
+    assert_eq!(body["models"], json!(["deepseek/deepseek-v4.1-flash"]));
+    assert_eq!(body["provider"]["only"], json!(["fireworks/us"]));
+    let rows = room.rows();
+    assert_eq!(rows[0].requested_model.as_deref(), Some("deepseek/deepseek-v4.1-flash"));
+}
+
+#[test]
+fn a_message_lists_the_sets_its_tool_results_made() {
+    let room = Room::new(book::tests::book());
+    let t = scripted(&["turning_call", "turning_answer"]);
+    let (talk, end) = room.ask(&t, None, "Who turns 65 in the next 3 months?");
+    assert_eq!(end, End::Answered);
+    let view = room.view(&talk);
+    let made: Vec<&String> = view.messages.iter().flat_map(|m| &m.sets).collect();
+    assert_eq!(made.len(), 1, "{view:?}");
+    assert!(made[0].starts_with("s_"));
+    assert!(view.messages.iter().any(|m| !m.charts.is_empty()));
+}
+
+#[test]
+fn golden_question_4_lists_the_people_on_the_device_and_no_request_names_them() {
+    let room = Room::new(book::tests::book());
+    let t = scripted(&["turning_call", "turning_answer"]);
+    let (talk, _) = room.ask(&t, None, "Who turns 65 in the next 3 months?");
+    let view = room.view(&talk);
+    let set = view.messages.iter().flat_map(|m| m.sets.clone()).next().expect("turning_65 made a set");
+    let db = room.db.lock().unwrap();
+    let entry = HandleMap::new(&talk).resolve(&db, &set, Prefix::Set).unwrap();
+    let Target::Set(frozen) = entry.target else { panic!("{entry:?}") };
+    assert!(!frozen.members.is_empty(), "the synthetic book has people turning 65 soon");
+    // The names the panel shows, read on the device.
+    let names = assistant::labels(&db, "customer", &frozen.members).unwrap();
+    assert_eq!(names.len(), frozen.members.len());
+    let chats = t.chats();
+    assert_eq!(chats.len(), 2);
+    for body in &chats {
+        let text = body.to_string();
+        for (_, name) in &names {
+            assert!(!text.contains(name.as_str()), "{name} went out");
+        }
+    }
+    // The answer names the set by token; the page renders it locally.
+    let tokens: Vec<String> = view
+        .messages
+        .last()
+        .unwrap()
+        .blocks
+        .iter()
+        .flat_map(|b| match b {
+            Block::Paragraph { spans } => spans.clone(),
+            _ => vec![],
+        })
+        .filter_map(|s| match s {
+            Inline::Token { token, .. } => Some(token),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tokens, [format!("{set}.each.name")]);
 }

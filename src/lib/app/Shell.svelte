@@ -2,12 +2,15 @@
   import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { onMount, tick, type Snippet } from "svelte";
-  import { BarChart3, CalendarDays, Check, ChevronLeft, Ellipsis, FileText, House, Lightbulb, Lock, MessageCircle, MessageCirclePlus, Package, Search, Settings, ShieldCheck, Users } from "@lucide/svelte";
+  import { BarChart3, CalendarDays, Check, ChevronLeft, Ellipsis, FileText, House, Lightbulb, Lock, MessageCircle, MessageCirclePlus, Package, Search, Settings, ShieldCheck, Sparkles, Users } from "@lucide/svelte";
   import { toast } from "svelte-sonner";
   import { Toaster } from "$lib/components/ui/sonner";
   import { cmsDownload } from "$lib/plans/api";
   import { launchText } from "$lib/plans/download";
   import QuickLog from "$lib/activities/QuickLog.svelte";
+  import { panelMode } from "$lib/ai/copy";
+  import Panel from "$lib/ai/Panel.svelte";
+  import { panel } from "$lib/ai/chat.svelte";
   import Nura from "$lib/nura/Nura.svelte";
   import { vault } from "$lib/vault/api";
   import Notices from "$lib/settings/Notices.svelte";
@@ -30,6 +33,9 @@
   let quick = $state<LogFor | null>(null);
   // The page shows once the last view is known, so Today doesn't flash first.
   let ready = $state(false);
+  // Ask Nura sits as a drawer, pushes the page at 1280 px or wider, and is a sheet on a phone or a narrow page.
+  let width = $state(typeof window === "undefined" ? 1280 : window.innerWidth);
+  const mode = $derived(panelMode(width, ios));
 
   const icons = { Today: House, Customers: Users, Policies: ShieldCheck, Plans: Package, Activities: MessageCircle, Tasks: Check, Events: CalendarDays, Insights: Lightbulb, Documents: FileText, Reports: BarChart3, Settings };
   const here = $derived(sectionOf(page.url.pathname));
@@ -81,6 +87,11 @@
       ready = true;
     })();
     return () => {
+      // The shell goes away only at a lock, which stops a running answer. The next unlock says so.
+      if (panel.streaming) {
+        panel.stopped = panel.streaming;
+        panel.streaming = null;
+      }
       document.removeEventListener("nura-sync", tellRestored);
       delete document.documentElement.dataset.section;
     };
@@ -124,6 +135,9 @@
       if (quick || dialogOpen()) escape();
     } else if (command === "palette") {
       if (palette || !dialogOpen()) palette = !palette;
+    } else if (command === "ask") {
+      // ⌘J opens and closes Ask Nura. A dialog on top keeps it shut.
+      if (panel.open || !dialogOpen()) panel.toggle();
     } else if (quick && command === "save") {
       // The sheet's button sits outside its form, and knows whether it may be saved now.
       const button = document.querySelector<HTMLButtonElement>("button[type=submit][form=quick-log]");
@@ -170,6 +184,12 @@
     if (event.key === "Escape" && more && !event.defaultPrevented) {
       event.preventDefault();
       shut();
+      return;
+    }
+    // Escape closes the panel when nothing on top of it takes the key first.
+    if (event.key === "Escape" && panel.open && !event.defaultPrevented && !dialogOpen() && !palette && !quick) {
+      event.preventDefault();
+      panel.close();
       return;
     }
     const command = shortcut(event, editing(event.target));
@@ -239,7 +259,8 @@
 <svelte:head><title>{current ? `${current} - Nura` : "Nura"}</title></svelte:head>
 <svelte:document onpointermove={active} onpointerdowncapture={active} onwheelcapture={active} onkeydown={keys} />
 
-<div class="shell">
+<svelte:window bind:innerWidth={width} />
+<div class="shell" class:pushed={panel.open && mode === "push"}>
   <nav aria-label="Main">
     <div class="brand"><Nura size={40} /><span>Nura</span></div>
     <div class="list" bind:this={list}>
@@ -269,6 +290,7 @@
         <!-- Closes at once, so a form that asks about its changes isn't left under the sheet. -->
         <a href={hrefs[name]} aria-current={current === name ? "page" : undefined} onclick={() => (more = false)}><Icon size={22} aria-hidden="true" /><span>{name}</span></a>
       {/each}
+      <button type="button" onclick={() => { more = false; panel.show(moreButton ?? null); }}><Sparkles size={22} aria-hidden="true" /><span>Ask Nura</span></button>
       <button type="button" onclick={() => vault.lock()}><Lock size={22} aria-hidden="true" /><span>Lock</span></button>
     </div>
   {/if}
@@ -276,12 +298,14 @@
     <div class="top">
       {#if deep}<button type="button" class="round back" aria-label="Back" onclick={back}><ChevronLeft size={22} aria-hidden="true" /></button>{/if}
       <button type="button" class="find" onclick={() => (palette = true)}><Search size={17} aria-hidden="true" /><span>Search people, plans and files</span><kbd>⌘K</kbd></button>
+      <button type="button" class="ask" aria-label="Ask Nura" aria-expanded={panel.open} aria-keyshortcuts="Meta+J" title="Ask Nura (⌘J)" onclick={(event) => panel.toggle(event.currentTarget)}><Sparkles size={19} aria-hidden="true" /></button>
       <button type="button" class="round log" aria-label="Log activity" onclick={() => run("log")}><MessageCirclePlus size={20} aria-hidden="true" /></button>
       <Island />
     </div>
     <main tabindex="-1">{#if ready}{#if current === "Today"}<Notices />{/if}{@render children()}{/if}</main>
   </div>
 </div>
+{#if panel.open}<Panel {mode} />{/if}
 <Palette bind:open={palette} />
 {#if quick}<QuickLog to={quick} onclose={() => (quick = null)} />{/if}
 <!-- Clear of the home indicator, and on a phone of the tab bar too. The Mac's insets are 0, so it keeps 24px. -->
@@ -315,6 +339,11 @@
   .top { position: relative; z-index: 4; display: flex; gap: 10px; align-items: center; }
   main:focus { outline: none; }
   .find { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 42px; padding: 9px 16px; border-radius: 99px; background: var(--card); color: var(--muted-foreground); }
+  /* Ask Nura, beside the search pill. Its neighbours use other pebbles. */
+  .ask { display: grid; flex: none; place-items: center; width: 42px; height: 42px; border-radius: var(--pebble-2); background: var(--card); color: var(--section); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
+  .ask[aria-expanded="true"] { background: var(--section); color: var(--primary-foreground); }
+  /* At 1280 px or wider the open panel pushes the page left instead of covering it. */
+  .pushed .page { padding-right: calc(380px + 36px); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 18px; }
   @media (max-width: 1100px) {
@@ -336,6 +365,7 @@
   /* Touch: links a finger can hit. The rail has no hover titles to name its icons, so it shows short names under them. */
   @media (pointer: coarse) {
     nav a, nav button, .find { min-height: 44px; }
+    .ask { width: 44px; height: 44px; }
   }
   @media (pointer: coarse) and (max-width: 1100px) {
     nav { padding-inline: 6px; }
@@ -370,5 +400,5 @@
     .sheet [aria-current] { background: var(--section-soft); }
   }
   @keyframes rise { from { opacity: 0; translate: 0 12px; } }
-  @media (prefers-reduced-motion: reduce) { nav a, nav button, .pill.moving, .round { transition: none; } .sheet { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { nav a, nav button, .pill.moving, .round, .ask { transition: none; } .sheet { animation: none; } }
 </style>

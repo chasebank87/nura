@@ -7,6 +7,8 @@
 //!   other kinds, relations, list tokens and copy provenance.
 //! - `⟦f_x⟧` and `⟦src_x⟧` go to `ai::figures`, which reads the stored results.
 //! - Anything else renders "Nura can't show that", which tells the model nothing.
+//! - `ai_show_set` lists the frozen members of an `s_` with their names, and `ai_show_chart` the exact
+//!   figures of a `ch_`, for the `show` panel. Ticket 22 adds paging, sections and the untrusted view.
 //!
 //! The page puts each value in a plain text node: never parsed as Markdown, never scanned for tokens.
 
@@ -14,7 +16,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::rows;
+use super::{assistant, counties, rows};
 use crate::{
     ai::{
         figures::{self, CANT_SHOW, Chip, Results, Shown},
@@ -127,6 +129,179 @@ pub fn render(db: &Connection, conversation: &str, token: &str) -> Result<Render
 #[tauri::command]
 pub async fn ai_render_token(shared: App<'_>, conversation: String, token: String) -> Result<Rendered> {
     read(&shared, move |db| render(db, &conversation, &token)).await
+}
+
+// MARK: show
+
+/// One member of a set, as the panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Member {
+    pub id: String,
+    pub label: String,
+}
+
+/// A set's frozen members with their names. Members gone or in Trash on this device are left out and
+/// counted, so the list says how many it can't show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Members {
+    /// `customer`, `policy`, `task` or `event`.
+    pub kind: &'static str,
+    pub members: Vec<Member>,
+    pub gone: usize,
+}
+
+/// The record table a set's members are in, for the kinds the panel can list.
+fn member_table(kind: Prefix) -> Option<&'static str> {
+    Some(match kind {
+        Prefix::Person => "customer",
+        Prefix::Policy => "policy",
+        Prefix::Task => "task",
+        Prefix::Event => "event",
+        _ => return None,
+    })
+}
+
+/// The members of an `s_` handle of this conversation, read live, in the set's own order. `None` for a
+/// handle that isn't a set here, or a kind the panel can't list yet.
+pub fn set_members(db: &Connection, conversation: &str, handle: &str) -> Result<Option<Members>> {
+    let map = HandleMap::new(conversation);
+    let entry = match map.resolve(db, handle, Prefix::Set) {
+        Ok(entry) => entry,
+        Err(HandleError::Vault(e)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let Target::Set(set) = entry.target else { return Ok(None) };
+    let Some(kind) = member_table(set.member_kind) else { return Ok(None) };
+    let found = assistant::labels(db, kind, &set.members)?;
+    let gone = set.members.len() - found.len();
+    let members = found.into_iter().map(|(id, label)| Member { id, label }).collect();
+    Ok(Some(Members { kind, members, gone }))
+}
+
+/// One row of a chart: what the group is, and its exact value.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Bar {
+    pub label: String,
+    pub value: f64,
+    pub text: String,
+}
+
+/// One release in a chart.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Series {
+    pub measure: String,
+    pub bars: Vec<Bar>,
+    pub unknown: Option<Bar>,
+    pub total: Option<Bar>,
+}
+
+/// A chart's exact figures, labelled for the page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChartView {
+    pub caption: String,
+    pub as_of: String,
+    pub series: Vec<Series>,
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// A group's value on one dimension, in words: a county's name, a month, or the value with spaces.
+fn dim_label(name: &str, value: &Value) -> String {
+    let text = match value {
+        Value::String(t) => t.clone(),
+        other => other.to_string(),
+    };
+    match name {
+        "county" => counties::find(&text).map_or(text, |(county, state)| format!("{county}, {state}")),
+        "month" => {
+            let words = text.split_once('-').and_then(|(y, m)| {
+                let m: usize = m.parse().ok()?;
+                Some(format!("{} {y}", MONTHS.get(m.checked_sub(1)?)?))
+            });
+            words.unwrap_or(text)
+        }
+        _ => text.replace('_', " "),
+    }
+}
+
+fn bar(label: String, value: &Value) -> Option<Bar> {
+    let n = value.as_f64()?;
+    Some(Bar { label, value: n, text: figures::format_value(value, "count") })
+}
+
+/// The exact figures of a `ch_` handle of this conversation. `None` for one that isn't a chart here.
+pub fn chart_view(db: &Connection, conversation: &str, handle: &str) -> Result<Option<ChartView>> {
+    let map = HandleMap::new(conversation);
+    let entry = match map.resolve(db, handle, Prefix::Chart) {
+        Ok(entry) => entry,
+        Err(HandleError::Vault(e)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let Target::Chart { figures, as_of } = entry.target else { return Ok(None) };
+    let mut series = vec![];
+    for release in figures["releases"].as_array().into_iter().flatten() {
+        let data = &release["figures"];
+        let mut bars = vec![];
+        for cell in data["cells"].as_array().into_iter().flatten() {
+            let label = cell["at"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .flat_map(|dim| dim.iter().map(|(name, value)| dim_label(name, value)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bars.extend(bar(if label.is_empty() { "All".into() } else { label }, &cell["value"]));
+        }
+        series.push(Series {
+            measure: release["measure"].as_str().unwrap_or_default().replace('_', " "),
+            bars,
+            unknown: bar("Unknown".into(), &data["unknown"]),
+            total: bar("Total".into(), &data["total"]),
+        });
+    }
+    let caption = figures["caption"].as_str().unwrap_or(crate::ai::agg::CAPTION).to_owned();
+    Ok(Some(ChartView { caption, as_of, series }))
+}
+
+/// The names of records the redactor offered as a chip or prompt, so the user can pick one. `customer`,
+/// `policy`, `task` or `event`. Shown on the device only.
+#[tauri::command]
+pub async fn ai_labels(shared: App<'_>, kind: String, ids: Vec<String>) -> Result<Vec<Member>> {
+    read(&shared, move |db| {
+        let found = assistant::labels(db, &kind, &ids)?;
+        Ok(found.into_iter().map(|(id, label)| Member { id, label }).collect())
+    })
+    .await
+}
+
+/// The members of a set in the chat panel. Names stay on the device.
+#[tauri::command]
+pub async fn ai_show_set(shared: App<'_>, conversation: String, handle: String) -> Result<Option<Members>> {
+    read(&shared, move |db| set_members(db, &conversation, &handle)).await
+}
+
+/// A chart's exact figures in the chat panel, with its table view.
+#[tauri::command]
+pub async fn ai_show_chart(
+    shared: App<'_>,
+    conversation: String,
+    handle: String,
+) -> Result<Option<ChartView>> {
+    read(&shared, move |db| chart_view(db, &conversation, &handle)).await
 }
 
 #[cfg(test)]
@@ -261,5 +436,58 @@ mod tests {
         db.execute("DELETE FROM customer", []).unwrap();
         assert_eq!(render(&db, &talk, &p).unwrap(), Rendered::Missing { text: MISSING });
         assert_eq!(json!(Rendered::Missing { text: MISSING }), json!({ "kind": "missing", "text": MISSING }));
+    }
+
+    #[test]
+    fn a_set_lists_its_frozen_members_by_name_and_a_chart_its_exact_figures() {
+        use crate::ai::handles::{Minter, Set};
+        let (mut db, talk, _) = setup();
+        let batch = Batch::begin(&mut db, "Add").unwrap();
+        let other =
+            batch.create("customer", row! { "first_name" => "Invented", "last_name" => "Adeyemi" }).unwrap();
+        let first =
+            rows(&batch.tx, "SELECT id FROM customer WHERE last_name = 'Lopez'", []).unwrap()[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let map = HandleMap::new(&talk);
+        let set = Set {
+            member_kind: Prefix::Person,
+            members: vec![other.clone(), first.clone(), "gone-id".into()],
+            lineage: vec!["t65_in=within_months:3".into()],
+            sort: None,
+            withheld: false,
+            person_scoped: false,
+            scope: None,
+        };
+        let s = map.mint(&batch, Minter::Tool, Prefix::Set, Target::Set(set)).unwrap().to_string();
+        let figures = json!({ "caption": crate::ai::agg::CAPTION, "releases": [{
+            "measure": "customers", "part": "count",
+            "figures": { "cells": [
+                { "at": [{ "county": "39061" }, { "month": "2027-01" }], "value": 4 },
+                { "at": [{ "plan_category": "mapd" }], "value": 12 }
+            ], "unknown": 1, "total": 17 }
+        }]});
+        let target = Target::Chart { figures, as_of: "2026-11-30".into() };
+        let ch = map.mint(&batch, Minter::Tool, Prefix::Chart, target).unwrap().to_string();
+        batch.commit(None).unwrap();
+
+        let listed = set_members(&db, &talk, &s).unwrap().unwrap();
+        assert_eq!(listed.kind, "customer");
+        let names: Vec<&str> = listed.members.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(names, ["Invented Adeyemi", "Synthetic Lopez"], "in the set's own order");
+        assert_eq!(listed.gone, 1);
+        assert_eq!(set_members(&db, &talk, "s_zzzzzz").unwrap(), None);
+        assert_eq!(set_members(&db, &talk, &ch).unwrap(), None, "a chart isn't a set");
+
+        let chart = chart_view(&db, &talk, &ch).unwrap().unwrap();
+        assert_eq!(chart.caption, crate::ai::agg::CAPTION);
+        assert_eq!(chart.as_of, "2026-11-30");
+        let bars: Vec<(&str, &str)> =
+            chart.series[0].bars.iter().map(|b| (b.label.as_str(), b.text.as_str())).collect();
+        assert_eq!(bars, [("Hamilton County, OH, January 2027", "4"), ("mapd", "12")]);
+        assert_eq!(chart.series[0].total.as_ref().map(|b| b.value), Some(17.0));
+        assert_eq!(chart.series[0].unknown.as_ref().map(|b| b.value), Some(1.0));
+        assert_eq!(chart_view(&db, &talk, &s).unwrap(), None);
     }
 }
