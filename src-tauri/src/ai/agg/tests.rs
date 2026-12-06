@@ -775,3 +775,40 @@ fn a_copy_newer_on_its_own_device_but_without_the_pinning_devices_changes_is_sta
     assert!(!behind("", ""));
     assert!(behind("{}", "{\"01\":\"x\"}"));
 }
+
+#[test]
+fn a_grid_line_whose_total_went_out_earlier_hides_a_zero_beside_its_hidden_cell() {
+    use Cat::*;
+    use Status::*;
+    // The same grid, but the breakdowns by status and by category came first. The lead row's total is
+    // already out, so with its zeros released the hidden lead × MA cell is 25 − 0 − 0, and the MA column's
+    // total then gives away prospect × MA.
+    let grid = [
+        (Lead, Ma, 25),
+        (Lead, Pdp, 0),
+        (Lead, Supplement, 0),
+        (Prospect, Ma, 5),
+        (Prospect, Pdp, 30),
+        (Prospect, Supplement, 35),
+        (Client, Ma, 40),
+        (Client, Pdp, 45),
+        (Client, Supplement, 50),
+    ];
+    let cells: Vec<Exact<u64>> = grid.iter().map(|(s, c, n)| people(vec![status(*s), cat(*c)], *n)).collect();
+    let mut ledger = Ledger::default();
+    let rows: Vec<Exact<u64>> = [(Lead, 25), (Prospect, 70), (Client, 135)]
+        .iter()
+        .map(|(s, n)| people(vec![status(*s)], *n))
+        .collect();
+    let b = Ask { by: vec![Axis::Status], ..ask("book_breakdown", "customers") };
+    let data = Data { cells: rows, unknown: None, total: people(vec![], 230) };
+    let by_status = release(&mut ledger, &b, &data, margins(&cells)).unwrap();
+    assert_eq!(to_json(&by_status.data.cells[0].value), json!(25));
+
+    let a = Ask { by: vec![Axis::Status, Axis::PlanCategory], ..ask("book_breakdown", "customers") };
+    let data = Data { cells: cells.clone(), unknown: None, total: people(vec![], 230) };
+    let released = release(&mut ledger, &a, &data, margins(&cells)).unwrap();
+    let lead: Vec<Value> = released.data.cells[..3].iter().map(|g| to_json(&g.value)).collect();
+    assert_eq!(lead[0], json!({"lt": 11}));
+    assert!(lead[1..].iter().any(|v| *v != json!(0)), "a zero beside it is hidden too: {lead:?}");
+}

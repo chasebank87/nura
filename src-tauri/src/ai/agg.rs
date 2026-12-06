@@ -665,6 +665,13 @@ impl Ledger {
         self.entries.push((key, entry));
     }
 
+    /// Whether a figure with this key's predicates, from this tool or a neighbouring one, already went out.
+    fn went_out(&self, key: &Key) -> bool {
+        self.entries.iter().any(|(k, e)| {
+            e.value.is_some() && k.predicates == key.predicates && (k == key || k.neighbours(key))
+        })
+    }
+
     /// Holds a grid line's total hidden for later calls, unless the ledger already has it.
     fn hold(&mut self, key: Key) {
         if self.entries.iter().any(|(k, _)| *k == key) {
@@ -795,12 +802,23 @@ fn run<T: Figure>(
                         .partial_cmp(&(b.people, b.value.amount()))
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
+            // A grid line whose total already went out: the hidden cell is that total less the rest, so an
+            // empty cell beside it hides too.
+            let out = shared.as_ref().is_some_and(|shared| {
+                ledger.went_out(&ask.key(canonical(base.iter().cloned().chain([shared.clone()]).collect())))
+            });
+            let empty = || {
+                line.iter().copied().find(|i| fixed[*i].is_none() && !hidden[*i] && Some(*i) != unknown_at)
+            };
             if let Some(i) = next {
                 hidden[i] = true;
                 changed = true;
             } else if ask.by.len() == 1 && fixed[total_at].is_none() {
                 // Nothing else in the row can hide, so the total would give the hidden cell away.
                 hidden[total_at] = true;
+                changed = true;
+            } else if let Some(i) = empty().filter(|_| out) {
+                hidden[i] = true;
                 changed = true;
             } else if let Some(shared) = shared {
                 // The grid has no line total to hide, but a later breakdown by one dimension would.

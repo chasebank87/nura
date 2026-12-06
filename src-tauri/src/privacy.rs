@@ -604,16 +604,37 @@ const RECORD_ITEMS: &[&str] = &[
     "today",
 ];
 
-/// Functions of listed modules that read whole records from the vault.
-const RECORD_READS: &[&str] = &["money::load(", "money::load_only("];
+/// Functions of listed modules that read whole records from the vault, or a customer's columns by id.
+const RECORD_READS: &[(&str, &str)] = &[
+    ("money", "load"),
+    ("money", "load_only"),
+    ("tasks", "list"),
+    ("tasks", "get"),
+    ("tasks", "links"),
+    ("tasks", "preview"),
+    ("matching", "for_customer"),
+    ("matching", "match_plan"),
+    ("cms", "find"),
+    ("assistant", "labels"),
+];
+
+/// The one file that may call each read above: the Insights page lists a finding's records by name on the
+/// device, and nothing it returns goes out.
+const RECORD_READERS: &[(&str, &str)] = &[("src/ai/insights.rs", "labels")];
 
 /// The items named right after `records::`, with each item of a `records::{…}` group.
 fn record_items(text: &str) -> BTreeSet<String> {
+    items_after(text, "records::")
+}
+
+/// The items named right after `prefix`, with each item of a `prefix{…}` group.
+fn items_after(text: &str, prefix: &str) -> BTreeSet<String> {
     let ident =
         |s: &str| -> String { s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect() };
     let mut out = BTreeSet::new();
-    for (at, _) in text.match_indices("records::") {
-        let rest = &text[at + "records::".len()..];
+    let ident_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for (at, _) in text.match_indices(prefix).filter(|(at, _)| !text[..*at].ends_with(ident_char)) {
+        let rest = &text[at + prefix.len()..];
         let Some(group) = rest.strip_prefix('{') else {
             out.insert(ident(rest));
             continue;
@@ -639,17 +660,25 @@ fn record_items(text: &str) -> BTreeSet<String> {
     out
 }
 
-/// Each record item or whole-record read that a file under `src/ai/` names outside its tests.
+/// Each record item or whole-record read that a file under `src/ai/` names outside its tests and comments.
 fn ai_record_reach(files: &[(String, String)]) -> Vec<(String, String)> {
     let mut out = vec![];
     for (path, text) in files.iter().filter(|(path, _)| path.starts_with(AI_DIR)) {
-        let text = code(path, text);
+        let text: String = code(path, text)
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = text.as_str();
         for item in record_items(text).into_iter().filter(|i| !RECORD_ITEMS.contains(&i.as_str())) {
             out.push((path.clone(), item));
         }
-        out.extend(
-            RECORD_READS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), (*w).to_owned())),
-        );
+        for (module, read) in RECORD_READS {
+            let allowed = RECORD_READERS.contains(&(path.as_str(), *read));
+            if !allowed && items_after(text, &format!("{module}::")).contains(*read) {
+                out.push((path.clone(), format!("{module}::{read}")));
+            }
+        }
     }
     out
 }
@@ -668,13 +697,24 @@ fn ai_reaches_records_only_through_listed_modules() {
         file("src/ai/b.rs", "let all = crate::records::reports::book(db)?;"),
         file("src/ai/c.rs", "let policies = money::load(db)?;"),
         file("src/ai/d.rs", "fn f() {}\n#[cfg(test)]\nmod tests { use crate::records::customers; }"),
+        file(
+            "src/ai/e.rs",
+            "use crate::records::{tasks::{self, due, list}, matching};\nlet t = list(db, None, true, now)?;",
+        ),
+        file("src/ai/f.rs", "let names = assistant::labels(db, \"customer\", &ids)?;"),
+        file("src/ai/insights.rs", "let found = assistant::labels(db, kind, &ids)?;"),
+        file("src/ai/g.rs", "let plans = matching::for_customer(db, Some(id), year, day)?;"),
+        file("src/ai/h.rs", "/// The logic of `cms::find`, on the projection.\nfn find() {}"),
     ];
     assert_eq!(
         ai_record_reach(&caught),
         [
             ("src/ai/a.rs".to_owned(), "customers".to_owned()),
             ("src/ai/b.rs".to_owned(), "reports".to_owned()),
-            ("src/ai/c.rs".to_owned(), "money::load(".to_owned())
+            ("src/ai/c.rs".to_owned(), "money::load".to_owned()),
+            ("src/ai/e.rs".to_owned(), "tasks::list".to_owned()),
+            ("src/ai/f.rs".to_owned(), "assistant::labels".to_owned()),
+            ("src/ai/g.rs".to_owned(), "matching::for_customer".to_owned()),
         ]
     );
 }
