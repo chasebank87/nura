@@ -819,7 +819,13 @@ fn page_of(people: &[[&'static str; 5]]) -> Vec<u8> {
 #[test]
 fn fill_mode_is_one_scan_at_a_time() {
     let bench = Bench::new();
+    // A scan with no pages yet becomes the kind the user asks for, so an empty one left open never blocks the way.
     bench.start();
+    bench.db(|db| start(db, true, Mode::Fill)).unwrap();
+    assert_eq!(status(&bench.shared).unwrap().mode, Some(Mode::Fill));
+    discard(&bench.shared).unwrap();
+    bench.start();
+    bench.add("printout", &printout());
     assert_eq!(bench.db(|db| start(db, true, Mode::Fill)), Err(AppError::Conflict));
     assert_eq!(status(&bench.shared).unwrap().mode, Some(Mode::Add));
     discard(&bench.shared).unwrap();
@@ -827,6 +833,7 @@ fn fill_mode_is_one_scan_at_a_time() {
     bench.db(|db| start(db, true, Mode::Fill)).unwrap();
     bench.db(|db| start(db, true, Mode::Fill)).unwrap();
     assert_eq!(status(&bench.shared).unwrap().mode, Some(Mode::Fill));
+    bench.add("printout", &printout());
     assert_eq!(bench.db(|db| start(db, true, Mode::Add)), Err(AppError::Conflict));
     assert_eq!(Mode::parse(Some("other")), invalid("mode", Reason::NotAllowed));
     discard(&bench.shared).unwrap();

@@ -24,6 +24,8 @@ export const COST: Record<string, number> = {
   "scan::print_screen::a_photo_of_google_sheets_reads_like_paper": 415,
   "scan::print::tests::a_hard_spreadsheet_print_is_read_without_a_silent_mistake": 372,
   "scan::print_screen::a_scrolled_photo_goes_on_under_the_headings_of_the_one_before": 230,
+  // Not yet timed on CI: two portrait photos, measured as about the scrolled one.
+  "scan::print_screen::a_photo_that_cuts_off_the_row_numbers_reads_like_paper": 260,
   "scan::print_random::a_random_print_has_no_silent_mistake": 196,
   "scan::print_screen::an_upright_iphone_photo_with_fewer_columns_reads_like_paper": 141,
   "scan::tests::nothing_readable_is_on_disk_and_a_lock_keeps_the_scan": 111,

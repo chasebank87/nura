@@ -244,7 +244,7 @@ fn tidy(vault: &mut Vault) -> Result<()> {
 }
 
 /// Starts a scan. The user says first that they may keep what is on the pages. A scan of the other mode has to
-/// be finished or discarded first.
+/// be finished or discarded first, unless it has no pages yet: then it becomes a scan of the mode wanted.
 fn start(db: &Connection, confirmed: bool, wanted: Mode) -> Result<()> {
     if !confirmed {
         return invalid("confirmed", Reason::Required);
@@ -258,6 +258,10 @@ fn start(db: &Connection, confirmed: bool, wanted: Mode) -> Result<()> {
             Ok(())
         }
         Some(found) if found == wanted => Ok(()),
+        Some(_) if db.query_row("SELECT count(*) FROM scan_page", [], |r| r.get::<_, i64>(0))? == 0 => {
+            db.execute("UPDATE scan SET mode = ?1", [wanted.name()])?;
+            Ok(())
+        }
         Some(_) => Err(AppError::Conflict),
     }
 }

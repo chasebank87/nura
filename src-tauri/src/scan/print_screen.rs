@@ -632,11 +632,23 @@ pub struct Twist {
     pub merged: bool,
     /// The shadow of a hand over the lower left.
     pub shadow: bool,
+    /// How far the screen sits right of the middle of the photo, as a part of the photo's width. Below zero the
+    /// photo cuts off the row numbers, as the owner's photo of a list on a laptop did.
+    pub aside: f64,
 }
 
 impl Default for Twist {
     fn default() -> Self {
-        Self { scale: 1.0, zoom: 1.0, lean: None, fills: false, frozen: false, merged: false, shadow: false }
+        Self {
+            scale: 1.0,
+            zoom: 1.0,
+            lean: None,
+            fills: false,
+            frozen: false,
+            merged: false,
+            shadow: false,
+            aside: 0.0,
+        }
     }
 }
 
@@ -1489,7 +1501,8 @@ fn shot(
         (hw, hw * sh / sw)
     };
     // Higher in the picture, so the browser's top is cut, as in the owner's photo.
-    let (cx, cy) = (pw / 2.0 + some(dice, -25.0, 25.0), ph / 2.0 - some(dice, 0.0, 0.06) * ph);
+    let (cx, cy) =
+        (pw / 2.0 + some(dice, -25.0, 25.0) + twist.aside * pw, ph / 2.0 - some(dice, 0.0, 0.06) * ph);
     let (sin, cos) = turn.to_radians().sin_cos();
     let place = |x: f64, y: f64| [cx + x * cos - y * sin, cy + x * sin + y * cos];
     let quad = [
@@ -1725,6 +1738,13 @@ fn unseen() -> Vec<(&'static str, Look, u64, Twist)> {
         ("merged", Look::ExcelWeb, 62, Twist { merged: true, ..none }),
         ("merged", Look::ExcelWeb, 63, Twist { merged: true, ..none }),
         ("shadow", Look::ExcelWeb, 64, Twist { shadow: true, ..none }),
+        ("cut", Look::Portrait, 65, Twist { aside: -0.205, lean: Some([2.5, 0.02, 0.0]), ..none }),
+        ("cut", Look::Portrait, 66, Twist { aside: -0.205, lean: Some([-2.5, 0.02, 0.0]), ..none }),
+        ("cut", Look::Portrait, 67, Twist { aside: -0.21, lean: Some([-2.0, 0.04, 0.03]), ..none }),
+        ("cut", Look::Portrait, 68, Twist { aside: -0.2, lean: Some([-3.0, 0.0, -0.03]), ..none }),
+        ("cut", Look::Portrait, 69, Twist { aside: -0.215, lean: Some([3.0, 0.03, 0.0]), ..none }),
+        ("cut", Look::Portrait, 70, Twist { aside: -0.22, lean: Some([3.5, 0.0, 0.03]), ..none }),
+        ("cut", Look::Portrait, 71, Twist { aside: -0.212, lean: Some([4.5, 0.06, 0.0]), ..none }),
     ]
 }
 
@@ -1742,6 +1762,27 @@ fn photos_the_reader_was_not_tuned_on_have_no_silent_mistake() {
         let shot = twisted_of(look, &rows_of(seed), 1, seed, &twist);
         let jpeg = vision::test::screen(&shot.spec);
         wrong.extend(judge(look, seed, &measure(&jpeg, &shot.truth), &["last_name", "first_name"]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A photo whose edge cuts the row numbers off partway, at the top or at the bottom, as the owner's photo of a list
+/// on a laptop did: the rows are followed through the words beyond the numbers, and none is taken for a print note.
+#[test]
+fn a_photo_that_cuts_off_the_row_numbers_reads_like_paper() {
+    let mut wrong = vec![];
+    for (name, look, seed, twist) in unseen() {
+        if ![66, 70].contains(&seed) {
+            continue;
+        }
+        vision::test::tape::part(&format!("unseen_{name}_{look:?}_{seed}"));
+        let shot = twisted_of(look, &rows_of(seed), 1, seed, &twist);
+        let jpeg = vision::test::screen(&shot.spec);
+        let report = measure(&jpeg, &shot.truth);
+        if report.extra > 1 {
+            wrong.push(format!("{look:?} seed {seed}: {} records that no printed row has", report.extra));
+        }
+        wrong.extend(judge(look, seed, &report, &["last_name", "first_name", "member_id", "zip"]));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
