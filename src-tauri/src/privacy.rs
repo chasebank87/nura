@@ -312,3 +312,152 @@ fn windows_get_only_listed_commands() {
         assert!(name.starts_with("allow-") && !name.contains(':'), "{name}");
     }
 }
+
+/// The assistant's code. Nothing in it may read the vault except through declared projections.
+const AI_DIR: &str = "src/ai/";
+/// The one file in it that may hold SQL.
+const PROJECTIONS: &str = "src/ai/project.rs";
+
+/// Words that run or hold SQL.
+const SQL_WORDS: &[&str] = &[
+    "SELECT ",
+    "INSERT ",
+    "UPDATE ",
+    "DELETE ",
+    "REPLACE ",
+    "CREATE ",
+    "ALTER ",
+    "DROP ",
+    "PRAGMA",
+    "pragma_",
+    " FROM ",
+    " WHERE ",
+    " JOIN ",
+    ".prepare(",
+    ".prepare_cached(",
+    ".execute(",
+    ".execute_batch(",
+    ".query_row(",
+    ".query_map(",
+    ".query(",
+];
+
+/// Names that open sealed fields: the protected-field module, the sealer and the key functions.
+const PROTECTED_WORDS: &[&str] = &["protected::", "Sealer", "release_field", "field_from_passphrase"];
+
+/// Functions that mix the agent's own data with public data, and imports that would reach them by another
+/// name. The assistant copies their logic into projections instead.
+const MIXED_WORDS: &[&str] = &[
+    "compare::list",
+    "compare::grid",
+    "compare::{",
+    "compare::*",
+    "reports::Figure",
+    "reports::{",
+    "reports::*",
+];
+
+/// Request kinds the canary sweep sends a canary vault through. A new kind needs a sweep first.
+const CANARY_REQUESTS: &[&str] = &["Chat", "DigestNarration", "NewsQuarantine", "WebResearch"];
+
+/// Each word in a file under `src/ai/`, apart from the allowed file.
+fn ai_words(
+    files: &[(String, String)],
+    words: &[&'static str],
+    allowed: &str,
+) -> Vec<(String, &'static str)> {
+    let mut out = vec![];
+    for (path, text) in files.iter().filter(|(path, _)| path.starts_with(AI_DIR) && path != allowed) {
+        out.extend(words.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), *w)));
+    }
+    out
+}
+
+fn ai_files() -> Vec<(String, String)> {
+    let files: Vec<_> = all().into_iter().filter(|(path, _)| path.starts_with(AI_DIR)).collect();
+    assert!(files.iter().any(|(path, _)| path == PROJECTIONS), "the checks read the assistant's files");
+    files
+}
+
+#[test]
+fn ai_reads_only_through_projections() {
+    let files = ai_files();
+    assert_eq!(ai_words(&files, SQL_WORDS, PROJECTIONS), []);
+    let (_, projections) = files.iter().find(|(path, _)| path == PROJECTIONS).unwrap();
+    assert!(projections.contains("SELECT "), "the check reads the right file");
+}
+
+#[test]
+fn ai_never_opens_protected_fields() {
+    assert_eq!(ai_words(&ai_files(), PROTECTED_WORDS, ""), []);
+}
+
+#[test]
+fn ai_never_calls_functions_that_mix_private_and_public_data() {
+    assert_eq!(ai_words(&ai_files(), MIXED_WORDS, ""), []);
+}
+
+/// The variants of `Request` in the outbound file.
+fn request_kinds(text: &str) -> Vec<String> {
+    let start = text.find("pub enum Request<'a> {").expect("the outbound file declares Request");
+    text[start..]
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim() != "}")
+        .map(str::trim)
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+        .filter_map(|line| line.split(['(', ' ', '{', ',']).next().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn every_request_kind_is_in_the_canary_sweep() {
+    let files = ai_files();
+    let (_, outbound) = files.iter().find(|(path, _)| path == "src/ai/outbound.rs").unwrap();
+    assert_eq!(request_kinds(outbound), CANARY_REQUESTS);
+    let fifth = outbound.replace(
+        "    WebResearch(&'a ResearchArgs),\n",
+        "    WebResearch(&'a ResearchArgs),\n    PlanComparison(&'a Comparison),\n",
+    );
+    assert_ne!(request_kinds(&fifth), CANARY_REQUESTS);
+}
+
+#[test]
+fn only_the_outbound_file_makes_an_outbound_body() {
+    for (path, text) in ai_files().iter().filter(|(path, _)| path != "src/ai/outbound.rs") {
+        assert!(!text.contains("Outbound {"), "{path} makes an Outbound");
+    }
+}
+
+#[test]
+fn the_ai_checks_catch_each_word() {
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file("src/ai/tools.rs", "db.prepare(\"SELECT name FROM customer\")"),
+        file(PROJECTIONS, "format!(\"SELECT {} FROM {}\")"),
+        file("src/ai/describe.rs", "let ssn = protected::reveal(db, id);"),
+        file("src/ai/keys.rs", "let key = field_from_passphrase(p);"),
+        file("src/ai/cms.rs", "let plans = compare::list(db, year);"),
+        file("src/ai/report.rs", "use crate::records::reports::{Figure, Standing};"),
+        file("src/records/customers.rs", "db.prepare(\"SELECT name FROM customer\")"),
+    ];
+    assert_eq!(
+        ai_words(&files, SQL_WORDS, PROJECTIONS),
+        [
+            ("src/ai/tools.rs".to_owned(), "SELECT "),
+            ("src/ai/tools.rs".to_owned(), " FROM "),
+            ("src/ai/tools.rs".to_owned(), ".prepare(")
+        ]
+    );
+    assert_eq!(
+        ai_words(&files, PROTECTED_WORDS, ""),
+        [
+            ("src/ai/describe.rs".to_owned(), "protected::"),
+            ("src/ai/keys.rs".to_owned(), "field_from_passphrase")
+        ]
+    );
+    assert_eq!(
+        ai_words(&files, MIXED_WORDS, ""),
+        [("src/ai/cms.rs".to_owned(), "compare::list"), ("src/ai/report.rs".to_owned(), "reports::{")]
+    );
+}

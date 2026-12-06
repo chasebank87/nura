@@ -1,8 +1,19 @@
 //! The Nura assistant. It is off until the user turns it on, on each device.
 //!
-//! `egress` names what each vault column may become when it leaves the device. Nothing reads it yet.
+//! - `egress` names what each vault column may become when it leaves the device.
+//! - `project` declares every read as data and checks it against `egress`. It alone holds SQL.
+//! - `wire` has the only types a request body can hold.
+//! - `outbound` builds the four kinds of request body.
+//!
+//! Nothing sends a request yet.
 
 pub mod egress;
+// The closed sets are whole now. Tools in later tickets make the values that tests here don't.
+#[cfg_attr(test, allow(dead_code))]
+pub mod outbound;
+pub mod project;
+#[cfg_attr(test, allow(dead_code))]
+pub mod wire;
 
 use rusqlite::Connection;
 

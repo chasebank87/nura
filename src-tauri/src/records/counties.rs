@@ -40,6 +40,11 @@ pub fn state_known(fips: &str) -> bool {
     DATA.iter().any(|s| s.0 == fips)
 }
 
+/// True for a state's two letters in this list, such as "OH".
+pub fn state_abbr_known(abbr: &str) -> bool {
+    DATA.iter().any(|s| s.1 == abbr)
+}
+
 /// Where a state and county name from a CMS file points.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Place {

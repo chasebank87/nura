@@ -68,6 +68,8 @@ tempfile = "3"
 tauri = { version = "2", features = ["test"] }
 # The convergence suite (ticket 08) generates command lists and shrinks a failure to a short one.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+# Checks the JSON Schema patterns of AI tool inputs in tests.
+regex = "1"
 
 # Argon2 and SQLCipher are too slow unoptimized.
 [profile.dev.package."*"]

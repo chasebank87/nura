@@ -463,37 +463,25 @@ pub fn reachable(table: &str, column: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use rusqlite::Connection;
 
     use super::*;
-    use crate::vault::db::memory;
-
-    fn names(db: &Connection, sql: &str, arg: &[&str]) -> BTreeSet<String> {
-        db.prepare(sql)
-            .unwrap()
-            .query_map(rusqlite::params_from_iter(arg), |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    }
+    use crate::{
+        ai::project::schema::{add_column, add_table, columns, tables},
+        vault::db::memory,
+    };
 
     /// Each table or column of the schema the map doesn't class, and each one the map names that the
     /// schema doesn't have.
     fn unclassed(db: &Connection) -> Vec<String> {
-        let tables = names(
-            db,
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!'",
-            &[],
-        );
+        let tables = tables(db);
         let mut out = vec![];
         for name in &tables {
             let Some(t) = table(name) else {
                 out.push(format!("{name} has no egress class"));
                 continue;
             };
-            let actual = names(db, "SELECT name FROM pragma_table_info(?1)", &[name]);
+            let actual = columns(db, name);
             if t.scope == Scope::Named {
                 for column in actual.iter().filter(|c| !t.columns.iter().any(|(n, _)| n == c)) {
                     out.push(format!("{name}.{column} has no egress class"));
@@ -517,12 +505,9 @@ mod tests {
     #[test]
     fn the_walk_reports_a_new_column_or_table() {
         let db = memory();
-        db.execute_batch(
-            "ALTER TABLE customer ADD COLUMN shoe_size INTEGER;
-             ALTER TABLE protected ADD COLUMN hint TEXT;
-             CREATE TABLE ai_scratch (id TEXT PRIMARY KEY);",
-        )
-        .unwrap();
+        add_column(&db, "customer", "shoe_size");
+        add_column(&db, "protected", "hint");
+        add_table(&db, "ai_scratch");
         // A column on an unreachable table is Local by the table's class, so only the other two show.
         assert_eq!(
             unclassed(&db),
@@ -583,7 +568,7 @@ mod tests {
         let db = memory();
         let mut seen = 0;
         for t in TABLES {
-            for column in names(&db, "SELECT name FROM pragma_table_info(?1)", &[t.name]) {
+            for column in columns(&db, t.name) {
                 if free.contains(&column.as_str()) {
                     only_local(t.name, &column);
                     seen += 1;
@@ -612,7 +597,7 @@ mod tests {
         let db = memory();
         let mut operational = vec![];
         for t in TABLES {
-            for column in names(&db, "SELECT name FROM pragma_table_info(?1)", &[t.name]) {
+            for column in columns(&db, t.name) {
                 if uses(t.name, &column).iter().any(|u| u.class == Egress::Operational) {
                     operational.push(format!("{}.{column}", t.name));
                 }
@@ -624,12 +609,12 @@ mod tests {
     #[test]
     fn unreachable_groups_and_the_allowance_stay_out_of_projections() {
         let db = memory();
-        let tables = names(&db, "SELECT name FROM sqlite_schema WHERE type = 'table'", &[]);
+        let tables = tables(&db);
         let groups = ["protected", "document", "folder", "scan", "draft", "change", "sync_", "setting"];
         let mut seen = 0;
         for name in tables.iter().filter(|n| groups.iter().any(|g| n.starts_with(g)) && *n != "document_link")
         {
-            for column in names(&db, "SELECT name FROM pragma_table_info(?1)", &[name]) {
+            for column in columns(&db, name) {
                 assert!(!reachable(name, &column), "{name}.{column}");
                 assert_eq!(uses(name, &column), LOCAL, "{name}.{column}");
             }
@@ -676,7 +661,7 @@ mod tests {
         let db = memory();
         let mut coarse = 0;
         for t in TABLES {
-            for column in names(&db, "SELECT name FROM pragma_table_info(?1)", &[t.name]) {
+            for column in columns(&db, t.name) {
                 for u in uses(t.name, &column).iter().filter(|u| u.class == Coarse) {
                     assert!(
                         ![
@@ -823,7 +808,7 @@ mod tests {
         ];
         let db = memory();
         for (table, column, expected) in cases {
-            let columns = names(&db, "SELECT name FROM pragma_table_info(?1)", &[table]);
+            let columns = columns(&db, table);
             assert!(columns.contains(*column), "{table}.{column} is not in the schema");
             assert_eq!(uses(table, column), *expected, "{table}.{column}");
         }
