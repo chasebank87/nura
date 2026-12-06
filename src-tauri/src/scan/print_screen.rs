@@ -339,6 +339,8 @@ pub fn measure_all(pictures: &[Vec<u8>], truth: &Truth) -> Report {
                 report.paired += 1;
                 let row = &truth.rows[b];
                 let (mut shifted, mut silent) = (false, false);
+                // `column` indexes the truth row, the report and COLUMNS together, so a range reads clearest.
+                #[allow(clippy::needless_range_loop)]
                 for column in 0..10 {
                     let want = &row.cells[column];
                     let cell = cell_of(all[a], column);
