@@ -131,6 +131,8 @@ fn parse(out: &[u8]) -> Result<Text> {
 
 /// Stops reading between two parts of a page. The page is read again later.
 pub fn halt(on: bool) {
+    #[cfg(test)]
+    test::seen::halt(on);
     unsafe { ns_scan_halt(on) };
 }
 
@@ -141,8 +143,17 @@ pub fn read(image: &[u8], turn: i32, auto: bool) -> Result<Text> {
     if let Some(out) = test::tape::replay_read() {
         return parse(&out);
     }
+    #[cfg(test)]
+    let seen = test::seen::key("read", &[image, &turn.to_le_bytes(), &[u8::from(auto)]]);
+    #[cfg(test)]
+    if let Some(out) = test::seen::get(&seen) {
+        test::tape::record_read(&out);
+        return parse(&out);
+    }
     let bytes = unsafe { ns_scan_read(image.as_ptr(), image.len() as isize, turn, auto, &mut len) };
     let out = take(bytes, len).ok_or(AppError::Damaged)?;
+    #[cfg(test)]
+    test::seen::keep(seen, &out);
     #[cfg(test)]
     test::tape::record_read(&out);
     parse(&out)
@@ -161,6 +172,15 @@ pub fn again(image: &[u8], boxes: &[[f64; 4]]) -> Result<Vec<Reading>> {
 }
 
 fn again_here(image: &[u8], boxes: &[[f64; 4]]) -> Result<Vec<Reading>> {
+    #[cfg(test)]
+    let seen = {
+        let edges: Vec<u8> = boxes.iter().flatten().flat_map(|e| e.to_le_bytes()).collect();
+        test::seen::key("again", &[image, &edges])
+    };
+    #[cfg(test)]
+    if let Some(out) = test::seen::get(&seen) {
+        return Ok(parse(&out)?.readings);
+    }
     let mut len = 0isize;
     let bytes = unsafe {
         ns_scan_again(
@@ -171,7 +191,10 @@ fn again_here(image: &[u8], boxes: &[[f64; 4]]) -> Result<Vec<Reading>> {
             &mut len,
         )
     };
-    Ok(parse(&take(bytes, len).ok_or(AppError::Damaged)?)?.readings)
+    let out = take(bytes, len).ok_or(AppError::Damaged)?;
+    #[cfg(test)]
+    test::seen::keep(seen, &out);
+    Ok(parse(&out)?.readings)
 }
 
 /// The picture with these boxes painted over, as a new JPEG. The boxes are measured in page widths.
@@ -243,6 +266,60 @@ pub fn camera_menu() {
 #[cfg(test)]
 pub mod test {
     use serde_json::json;
+
+    /// What Vision gave for the same picture and the same question, earlier in this run. Many tests read the same
+    /// invented page, and Vision on a CI Mac takes seconds for each look, so a page is read once for all of them.
+    /// Vision gives the same answer for the same input, so this changes no test's outcome. While reading is halted,
+    /// Swift is asked, so a halt still stops a read.
+    pub mod seen {
+        use std::{
+            collections::HashMap,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+
+        use sha2::{Digest, Sha256};
+
+        type Key = [u8; 32];
+        /// Each answer, and how many bytes they hold together.
+        type Kept = (HashMap<Key, Arc<Vec<u8>>>, usize);
+
+        static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+        static HALTED: AtomicBool = AtomicBool::new(false);
+        /// Enough for every invented page the tests read, so the cache never grows without end.
+        const MOST_BYTES: usize = 1 << 30;
+
+        pub fn halt(on: bool) {
+            HALTED.store(on, Ordering::SeqCst);
+        }
+
+        pub fn key(kind: &str, parts: &[&[u8]]) -> Key {
+            let mut hash = Sha256::new();
+            hash.update(kind.as_bytes());
+            for part in parts {
+                hash.update((part.len() as u64).to_le_bytes());
+                hash.update(part);
+            }
+            hash.finalize().into()
+        }
+
+        pub fn get(key: &Key) -> Option<Arc<Vec<u8>>> {
+            if HALTED.load(Ordering::SeqCst) {
+                return None;
+            }
+            KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.0.get(key).cloned()
+        }
+
+        pub fn keep(key: Key, out: &[u8]) {
+            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let (all, bytes) = kept.get_or_insert_with(|| (HashMap::new(), 0));
+            if *bytes + out.len() <= MOST_BYTES && all.insert(key, Arc::new(out.to_vec())).is_none() {
+                *bytes += out.len();
+            }
+        }
+    }
 
     /// Keeps what Vision read in a test, or gives it back, so a reading from another macOS can be looked at
     /// here. SCAN_RECORD and SCAN_REPLAY name a folder. Each test, or each part a test names, has its own.

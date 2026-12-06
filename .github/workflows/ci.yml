@@ -10,14 +10,25 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Every check on both Macs. The Rust tests are split into parts by scripts/test-parts.ts: tests that read with
+  # Vision take turns and read on the CPU here, so they are spread over the vision parts, and `rest` is every other
+  # test. The rest part also asks cargo what each part runs, and fails unless every test is in exactly one.
   test:
+    name: test (${{ matrix.runner }}, ${{ matrix.part.name }})
     strategy:
       fail-fast: false
       matrix:
         # A real Intel Mac and an Apple silicon Mac.
         runner: [macos-15-intel, macos-15]
+        part:
+          - { name: rest, id: rest, args: rest }
+          - { name: vision 1, id: vision-1, args: vision 1 }
+          - { name: vision 2, id: vision-2, args: vision 2 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 45
+    env:
+      # How the vision tests are split: into parts (jobs), and processes at once in each part.
+      TEST_PARTS: --parts 2 --procs 2
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -29,24 +40,31 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-      - run: sw_vers && rustc --version && cargo clippy --version
+          # The rest part builds everything the others build, and clippy too.
+          save-if: ${{ matrix.part.id == 'rest' }}
+      - run: sw_vers && sysctl -n hw.ncpu hw.memsize && rustc --version && cargo clippy --version
       - run: bun install --frozen-lockfile
-      - run: bun run check
-      - run: bun run test
+      - if: matrix.part.id == 'rest'
+        run: bun run check
+      - if: matrix.part.id == 'rest'
+        run: bun run test
       - run: bun run build
-      - run: cargo fmt --check
+      - if: matrix.part.id == 'rest'
+        run: cargo fmt --check
         working-directory: src-tauri
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - if: matrix.part.id == 'rest'
+        run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: src-tauri
-      - run: cargo test --locked
-        working-directory: src-tauri
+      - if: matrix.part.id == 'rest'
+        run: bun scripts/test-parts.ts check $TEST_PARTS
+      - run: bun scripts/test-parts.ts run ${{ matrix.part.args }} $TEST_PARTS
         env:
           # What Vision read in each test, so a reading of this macOS can be replayed on another Mac.
           SCAN_RECORD: ${{ runner.temp }}/readings
       - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: readings-${{ matrix.runner }}
+          name: readings-${{ matrix.runner }}-${{ matrix.part.id }}
           path: ${{ runner.temp }}/readings
           retention-days: 7
           if-no-files-found: ignore

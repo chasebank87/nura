@@ -47,10 +47,11 @@ pub fn one_at_a_time() -> MutexGuard<'static, ()> {
 
 impl Bench {
     pub fn new() -> Self {
-        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // The passphrase check is slow on purpose and reads nothing, so other tests read while it runs.
         let dir = tempfile::tempdir().unwrap();
         let mut vault = Vault::new(dir.path().to_owned()).unwrap();
         vault.create(PHRASE).unwrap();
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let shared = Shared {
             vault: Mutex::new(vault),
             activity: Mutex::new(Instant::now()),
