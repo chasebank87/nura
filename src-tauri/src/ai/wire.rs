@@ -706,6 +706,7 @@ pub enum Dim {
     Carrier(CarrierId),
     PlanYear(Year),
     Month(YearMonth),
+    Quarter(Quarter),
     Status(Status),
     Standing(Standing),
     Channel(Channel),
@@ -714,6 +715,24 @@ pub enum Dim {
     /// A customer's interest in a plan category.
     Interest(Cat),
     DocCategory(DocCat),
+    /// One event, in `event_performance` only.
+    Event(Handle),
+    /// The events at one venue, in `event_performance` only.
+    Venue(Handle),
+    Weekday(Weekday),
+}
+
+/// A day of the week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
 }
 
 /// How a tool call went. `unavailable`, `stale` and `suppressed` are not a measured zero.
@@ -801,6 +820,7 @@ wire_types!(
     EventKind,
     Purpose,
     Dim,
+    Weekday,
     Outcome,
     SourceKind,
     Tier,
@@ -1134,8 +1154,9 @@ mod tests {
                         .filter(|l| !l.starts_with("//") && !l.starts_with("#["))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    // A `Num` is a `Cell` with its figure handle.
-                    for holder in ["Cell", "Num"] {
+                    // A `Num` is a `Cell` with its figure handle. A `Table` is a wire type of `Num`s, checked
+                    // on its own.
+                    for holder in ["Cell", "Num", "Table"] {
                         while let Some(at) = kept.find(&format!("{holder}<")) {
                             let open = at + holder.len();
                             let inner = balanced(&kept[open..], '<', '>').len();

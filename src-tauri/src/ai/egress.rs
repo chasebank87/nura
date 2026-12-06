@@ -205,9 +205,18 @@ pub const TABLES: &[Table] = &[
         ]
     ),
     record!("customer_interest", [("customer_id", LOCAL), ("plan_type_id", CATEGORY)]),
+    // The funnel counts who entered each status and when, as months. The reason stays.
     record!(
         "status_history",
-        local ["customer_id", "old_status", "new_status", "entered_at", "reason", "automatic", "policy_id"]
+        [
+            ("customer_id", LOCAL),
+            ("old_status", DIMENSION),
+            ("new_status", DIMENSION),
+            ("entered_at", MONTH_MEASURE),
+            ("reason", LOCAL),
+            ("automatic", LOCAL),
+            ("policy_id", LOCAL),
+        ]
     ),
     record!(
         "consent_history",

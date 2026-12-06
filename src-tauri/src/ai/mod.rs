@@ -5,11 +5,12 @@
 //! - `wire` has the only types a request body can hold.
 //! - `outbound` builds the four kinds of request body.
 //! - `handles` mints, stores and resolves the handles of each conversation.
-//! - `agg` is the release policy for aggregates and the only maker of a `Cell`.
+//! - `agg` is the release policy for aggregates and the only maker of a `Cell`. `age` works out birthdays.
 //! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
 //!
 //! Nothing sends a request yet.
 
+pub mod age;
 pub mod agg;
 pub mod compliance;
 pub mod egress;

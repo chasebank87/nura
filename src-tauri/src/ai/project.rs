@@ -34,20 +34,155 @@ pub struct Projection {
     pub table: &'static str,
     pub columns: &'static [&'static str],
     pub use_: Purpose,
+    /// `Local` columns read only on the device: record ids and links to join rows, and the few in
+    /// `ON_DEVICE` that decide what a figure counts. Nothing in a result can hold them.
+    pub local: &'static [&'static str],
+}
+
+/// `Local` columns a projection may read for use on the device only, apart from ids and links, with why.
+pub const ON_DEVICE: &[(&str, &str, &str)] = &[
+    ("customer", "review", "whether the record has review marks, for the count of records to review"),
+    ("policy", "review", "whether an amount is unconfirmed, which makes it missing, as on the Book card"),
+    ("plan", "review", "whether a plan's default amount is unconfirmed"),
+    ("event", "review", "whether the record has review marks"),
+    ("policy", "plan_year", "to find the policy's plan in the CMS data of that year"),
+    ("policy_residual", "from_month", "the month an amount starts, to total residuals by month"),
+    ("plan_type", "name", "to find the type of a policy that has no catalog plan"),
+    ("task", "completed_at", "whether a task was completed on the snapshot's day"),
+    ("task", "is_follow_up", "to count follow-ups"),
+    ("event", "location", "to group events by venue under a `vn_` handle"),
+    ("event_attendee", "registered", "to count who registered"),
+    ("event_policy", "kind", "to count policies by how they came from an event"),
+    ("event_policy", "is_primary", "to total commission from the event a policy counts for"),
+    ("event_outcome", "created_at", "to find an event's newest outcome"),
+    ("status_history", "created_at", "to put steps entered at the same time in order"),
+];
+
+/// Whether a `Local` column may be read for use on the device: a record id, a link to one, or a column in
+/// `ON_DEVICE`.
+fn on_device(table: &str, column: &str) -> bool {
+    column == "id" || column.ends_with("_id") || ON_DEVICE.iter().any(|(t, c, _)| (*t, *c) == (table, column))
 }
 
 /// Customers for book aggregates: where they live, their age band and their status.
 pub const CUSTOMERS: Projection = Projection {
     table: "customer",
-    columns: &["county_fips", "birth_date", "status"],
+    columns: &["county_fips", "birth_date", "status", "zip"],
     use_: Purpose::Aggregate,
+    local: &["id", "review"],
 };
+
+/// Policies for book aggregates: category, carrier, CMS plan, dates, status and commission.
+pub const POLICIES: Projection = Projection {
+    table: "policy",
+    columns: &[
+        "plan_type",
+        "carrier",
+        "cms_id",
+        "sale_date",
+        "effective_date",
+        "end_date",
+        "status",
+        "ever_active",
+        "commission",
+    ],
+    use_: Purpose::Aggregate,
+    local: &["id", "customer_id", "plan_id", "plan_year", "review"],
+};
+
+/// Each policy's residual amounts by month.
+pub const RESIDUALS: Projection = Projection {
+    table: "policy_residual",
+    columns: &["amount"],
+    use_: Purpose::Aggregate,
+    local: &["policy_id", "from_month"],
+};
+
+/// Catalog plans' default amounts. Names and CMS ids stay.
+pub const PLANS: Projection = Projection {
+    table: "plan",
+    columns: &["default_commission", "default_residual"],
+    use_: Purpose::Aggregate,
+    local: &["id", "plan_type_id", "review"],
+};
+
+/// Plan types' stand-in amounts.
+pub const PLAN_TYPES: Projection = Projection {
+    table: "plan_type",
+    columns: &["stand_in_commission", "stand_in_residual"],
+    use_: Purpose::Aggregate,
+    local: &["id", "name"],
+};
+
+/// Events: kind, status, month and costs.
+pub const EVENTS: Projection = Projection {
+    table: "event",
+    columns: &["kind", "status", "date", "cost_marketing", "cost_booth", "cost_giveaway", "cost_other"],
+    use_: Purpose::Aggregate,
+    local: &["id", "location", "review"],
+};
+
+/// Who came to each event and in what role.
+pub const ATTENDEES: Projection = Projection {
+    table: "event_attendee",
+    columns: &["role", "attended"],
+    use_: Purpose::Aggregate,
+    local: &["event_id", "customer_id", "registered"],
+};
+
+/// The counts the agent typed in for an event.
+pub const OUTCOMES: Projection = Projection {
+    table: "event_outcome",
+    columns: &["attended", "prospects", "leads", "clients", "rating"],
+    use_: Purpose::Aggregate,
+    local: &["event_id", "created_at"],
+};
+
+/// Which policies came from which event.
+pub const EVENT_POLICIES: Projection = Projection {
+    table: "event_policy",
+    columns: &[],
+    use_: Purpose::Aggregate,
+    local: &["event_id", "policy_id", "kind", "is_primary"],
+};
+
+/// Tasks: when they are due, what for and their state.
+pub const TASKS: Projection = Projection {
+    table: "task",
+    columns: &["due_date", "priority", "purpose", "state"],
+    use_: Purpose::Aggregate,
+    local: &["id", "customer_id", "event_id", "policy_id", "completed_at", "is_follow_up"],
+};
+
+/// Each customer's status steps, for the funnel.
+pub const STATUS_STEPS: Projection = Projection {
+    table: "status_history",
+    columns: &["old_status", "new_status", "entered_at"],
+    use_: Purpose::Aggregate,
+    local: &["customer_id", "created_at"],
+};
+
+/// What the book tools read, in the Monday copy.
+pub const BOOK: &[Projection] = &[
+    CUSTOMERS,
+    POLICIES,
+    RESIDUALS,
+    PLANS,
+    PLAN_TYPES,
+    EVENTS,
+    ATTENDEES,
+    OUTCOMES,
+    EVENT_POLICIES,
+    TASKS,
+    STATUS_STEPS,
+];
 
 /// Public CMS plans.
 pub const CMS_PLANS: Projection = Projection {
     table: "cms_plan",
     columns: &["plan_year", "contract", "plan", "segment", "name", "carrier", "kind", "premium"],
     use_: Purpose::Reference,
+    local: &[],
 };
 
 /// Where each public CMS plan is sold.
@@ -55,6 +190,7 @@ pub const CMS_AREAS: Projection = Projection {
     table: "cms_area",
     columns: &["plan_year", "contract", "plan", "segment", "county_fips"],
     use_: Purpose::Reference,
+    local: &[],
 };
 
 /// The plan type, special needs type and drug coverage of each public CMS plan.
@@ -62,6 +198,7 @@ pub const CMS_DETAILS: Projection = Projection {
     table: "cms_plan_detail",
     columns: &["plan_year", "contract", "plan", "segment", "plan_type", "snp_type", "drugs", "pbp"],
     use_: Purpose::Reference,
+    local: &[],
 };
 
 /// The stored figures of each public CMS plan. The file and columns they came from stay out.
@@ -81,6 +218,7 @@ pub const CMS_FIGURES: Projection = Projection {
         "note",
     ],
     use_: Purpose::Reference,
+    local: &[],
 };
 
 /// The loaded plan years. The file names and the import time stay out.
@@ -88,10 +226,28 @@ pub const CMS_DATASETS: Projection = Projection {
     table: "cms_dataset",
     columns: &["plan_year", "release", "origin", "pbp"],
     use_: Purpose::Reference,
+    local: &[],
 };
 
 /// Every declared projection. A test checks each one against the egress map.
-pub const ALL: &[Projection] = &[CUSTOMERS, CMS_PLANS, CMS_AREAS, CMS_DETAILS, CMS_FIGURES, CMS_DATASETS];
+pub const ALL: &[Projection] = &[
+    CUSTOMERS,
+    POLICIES,
+    RESIDUALS,
+    PLANS,
+    PLAN_TYPES,
+    EVENTS,
+    ATTENDEES,
+    OUTCOMES,
+    EVENT_POLICIES,
+    TASKS,
+    STATUS_STEPS,
+    CMS_PLANS,
+    CMS_AREAS,
+    CMS_DETAILS,
+    CMS_FIGURES,
+    CMS_DATASETS,
+];
 
 /// One equality test on a projected column, such as the plan year.
 pub type Where = (&'static str, Value);
@@ -100,16 +256,20 @@ impl Projection {
     /// Why the egress map refuses this read. Empty when every column allows the use.
     pub fn problems(&self) -> Vec<String> {
         let mut out = vec![];
-        if self.columns.is_empty() {
+        if self.columns.is_empty() && self.local.is_empty() {
             out.push(format!("{} reads no column", self.table));
         }
-        for (i, column) in self.columns.iter().enumerate() {
+        let all: Vec<&str> = self.columns.iter().chain(self.local).copied().collect();
+        for (i, column) in all.iter().enumerate() {
             let name = format!("{}.{column}", self.table);
-            if self.columns[..i].contains(column) {
+            let local = i >= self.columns.len();
+            if all[..i].contains(column) {
                 out.push(format!("{name} is read twice"));
             } else if !egress::reachable(self.table, column) {
                 out.push(format!("{name} is out of reach"));
-            } else if !egress::uses(self.table, column).iter().any(|u| self.use_.allows(u.class)) {
+            } else if local && (self.use_ != Purpose::Aggregate || !on_device(self.table, column)) {
+                out.push(format!("{name} can't be read on the device for {:?}", self.use_));
+            } else if !local && !egress::uses(self.table, column).iter().any(|u| self.use_.allows(u.class)) {
                 out.push(format!("{name} can't be read for {:?}", self.use_));
             }
         }
@@ -126,6 +286,11 @@ impl Projection {
         self.sql_where(&[]).unwrap_or_default()
     }
 
+    /// The index of a column in each row this read gives: its columns, then its local columns.
+    pub fn at(&self, column: &str) -> Option<usize> {
+        self.columns.iter().chain(self.local).position(|c| *c == column)
+    }
+
     /// The rows of this read, one value per column in order. A read the egress map refuses runs nothing.
     pub fn read(&self, db: &Connection) -> Result<Vec<Vec<Value>>> {
         self.read_where(db, &[])
@@ -134,7 +299,7 @@ impl Projection {
     /// The query for this read with an equality test on each named column. Every named column must be one
     /// the projection reads, so a test can't reach a column the egress map didn't allow.
     pub fn sql_where(&self, tests: &[&str]) -> Option<String> {
-        if tests.iter().any(|c| !self.columns.contains(c)) {
+        if tests.iter().any(|c| !self.columns.contains(c) && !self.local.contains(c)) {
             return None;
         }
         let mut terms: Vec<String> =
@@ -142,7 +307,8 @@ impl Projection {
         if self.trashable() {
             terms.push("deleted_at IS NULL".to_owned());
         }
-        let columns: Vec<String> = self.columns.iter().map(|c| format!("\"{c}\"")).collect();
+        let columns: Vec<String> =
+            self.columns.iter().chain(self.local).map(|c| format!("\"{c}\"")).collect();
         let filter = if terms.is_empty() { String::new() } else { format!(" WHERE {}", terms.join(" AND ")) };
         Some(format!("SELECT {} FROM \"{}\"{filter}", columns.join(", "), self.table))
     }
@@ -168,7 +334,7 @@ impl Projection {
             return invalid("projection", Reason::NotAllowed);
         };
         let mut query = db.prepare_cached(&sql)?;
-        let width = self.columns.len();
+        let width = self.columns.len() + self.local.len();
         let values = rusqlite::params_from_iter(tests.iter().map(|(_, v)| v));
         let rows = query.query_map(values, |row| (0..width).map(|i| row.get(i)).collect())?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -226,13 +392,14 @@ mod tests {
     #[test]
     fn every_projection_column_allows_its_use() {
         assert_eq!(check(ALL), Vec::<String>::new());
-        let names = Projection { table: "customer", columns: &["name"], use_: Purpose::Aggregate };
+        let names =
+            Projection { table: "customer", columns: &["name"], use_: Purpose::Aggregate, local: &[] };
         assert_eq!(check(&[names]), ["customer.name can't be read for Aggregate"]);
     }
 
     #[test]
     fn a_projection_is_refused_for_the_wrong_use_or_an_unreachable_column() {
-        let p = |table, columns, use_| Projection { table, columns, use_ };
+        let p = |table, columns, use_| Projection { table, columns, use_, local: &[] };
         let cases = [
             (p("customer", &["status"], Purpose::Reference), "customer.status can't be read for Reference"),
             (p("customer", &["birth_date"], Purpose::Brief), "customer.birth_date can't be read for Brief"),
@@ -255,10 +422,47 @@ mod tests {
     }
 
     #[test]
+    fn only_ids_links_and_listed_columns_are_read_on_the_device() {
+        let p = |table, local, use_| Projection { table, columns: &[], use_, local };
+        let cases = [
+            (
+                p("customer", &["notes"], Purpose::Aggregate),
+                "customer.notes can't be read on the device for Aggregate",
+            ),
+            (
+                p("customer", &["name"], Purpose::Aggregate),
+                "customer.name can't be read on the device for Aggregate",
+            ),
+            (
+                p("cms_plan", &["contract"], Purpose::Reference),
+                "cms_plan.contract can't be read on the device for Reference",
+            ),
+            (p("customer", &["id"], Purpose::Brief), "customer.id can't be read on the device for Brief"),
+            (p("protected", &["customer_id"], Purpose::Aggregate), "protected.customer_id is out of reach"),
+        ];
+        for (projection, problem) in cases {
+            assert_eq!(projection.problems(), [problem]);
+        }
+        for (table, column, why) in ON_DEVICE {
+            assert!(!why.is_empty());
+            let local: &'static [&'static str] = Box::leak(Box::new([*column]));
+            assert_eq!(
+                p(table, local, Purpose::Aggregate).problems(),
+                Vec::<String>::new(),
+                "{table}.{column}"
+            );
+        }
+        assert_eq!(p("task", &["customer_id"], Purpose::Aggregate).problems(), Vec::<String>::new());
+        assert_eq!(POLICIES.at("customer_id"), Some(POLICIES.columns.len() + 1));
+        assert_eq!(BOOK.iter().filter(|b| b.use_ == Purpose::Aggregate).count(), BOOK.len());
+    }
+
+    #[test]
     fn the_query_reads_only_live_rows_of_the_named_columns() {
         assert_eq!(
             CUSTOMERS.sql(),
-            "SELECT \"county_fips\", \"birth_date\", \"status\" FROM \"customer\" WHERE deleted_at IS NULL"
+            "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"id\", \"review\" FROM \"customer\" \
+             WHERE deleted_at IS NULL"
         );
         assert!(!CMS_PLANS.sql().contains("WHERE"));
         let db = memory();
@@ -271,7 +475,10 @@ mod tests {
         .unwrap();
         let rows = CUSTOMERS.read(&db).unwrap();
         let text = |v: &str| Value::Text(v.to_owned());
-        assert_eq!(rows, [vec![text("39049"), text("1958-03-01"), text("client")]]);
+        assert_eq!(
+            rows,
+            [vec![text("39049"), text("1958-03-01"), text("client"), Value::Null, text("c1"), text("[]")]]
+        );
     }
 
     #[test]
@@ -283,8 +490,8 @@ mod tests {
         );
         assert_eq!(
             CUSTOMERS.sql_where(&["status"]).unwrap(),
-            "SELECT \"county_fips\", \"birth_date\", \"status\" FROM \"customer\" \
-             WHERE \"status\" = ?1 AND deleted_at IS NULL"
+            "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"id\", \"review\" \
+             FROM \"customer\" WHERE \"status\" = ?1 AND deleted_at IS NULL"
         );
         assert_eq!(CMS_DATASETS.sql_where(&["source"]), None);
         assert!(CMS_DATASETS.distinct(&memory(), "files", &[]).is_err());
@@ -299,7 +506,8 @@ mod tests {
 
     #[test]
     fn a_refused_projection_reads_nothing() {
-        let names = Projection { table: "customer", columns: &["name"], use_: Purpose::Aggregate };
+        let names =
+            Projection { table: "customer", columns: &["name"], use_: Purpose::Aggregate, local: &[] };
         assert!(matches!(names.read(&memory()), Err(AppError::Invalid { field: "projection", .. })));
     }
 }

@@ -105,16 +105,25 @@ pub fn envelope(data: Value) -> Value {
         ("tier", one_of(&["gov", "carrier", "trade_press", "press_release"])),
         ("label", ref_text()),
     ]);
-    let refused = record(&[
-        ("status", json!({ "const": "error" })),
-        ("error", one_of(&["invalid_input", "unknown_tool", "unknown_handle", "has_person_blocks_filter"])),
-    ]);
+    let refused = record(&[("status", json!({ "const": "error" })), ("error", one_of(super::CODES))]);
     let done = record(&[
         ("status", one_of(&["ok", "unavailable", "stale", "suppressed", "error"])),
         ("as_of", period()),
         ("data", nullable(data)),
         ("sources", array(source, 64)),
-        ("warnings", json!({ "type": "array", "maxItems": 0 })),
+        ("warnings", array(warning(), 8)),
     ]);
     json!({ "oneOf": [done, refused] })
+}
+
+/// A warning: a fixed code and a count.
+pub fn warning() -> Value {
+    let codes = [
+        "unknown_county",
+        "missing_birth_date",
+        "commission_missing",
+        "commission_undated",
+        "commission_estimated",
+    ];
+    record(&[("code", one_of(&codes)), ("count", cell())])
 }

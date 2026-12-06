@@ -72,6 +72,7 @@ pub enum Axis {
     Carrier,
     PlanYear,
     Month,
+    Quarter,
     Status,
     Standing,
     Channel,
@@ -79,6 +80,9 @@ pub enum Axis {
     TaskPurpose,
     Interest,
     DocCategory,
+    Event,
+    Venue,
+    Weekday,
 }
 
 impl Axis {
@@ -94,6 +98,7 @@ impl Axis {
             Dim::Carrier(_) => Axis::Carrier,
             Dim::PlanYear(_) => Axis::PlanYear,
             Dim::Month(_) => Axis::Month,
+            Dim::Quarter(_) => Axis::Quarter,
             Dim::Status(_) => Axis::Status,
             Dim::Standing(_) => Axis::Standing,
             Dim::Channel(_) => Axis::Channel,
@@ -101,10 +106,13 @@ impl Axis {
             Dim::TaskPurpose(_) => Axis::TaskPurpose,
             Dim::Interest(_) => Axis::Interest,
             Dim::DocCategory(_) => Axis::DocCategory,
+            Dim::Event(_) => Axis::Event,
+            Dim::Venue(_) => Axis::Venue,
+            Dim::Weekday(_) => Axis::Weekday,
         }
     }
 
-    fn name(self) -> String {
+    pub fn name(self) -> String {
         serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
     }
 }
@@ -859,7 +867,7 @@ impl Link {
     /// The projections a copy of this kind holds. Tools that read unlinked kinds add theirs to the day copy.
     fn reads(self) -> &'static [Projection] {
         match self {
-            Link::Person => &[project::CUSTOMERS],
+            Link::Person => project::BOOK,
             Link::Unlinked => &[],
         }
     }

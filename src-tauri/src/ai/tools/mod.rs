@@ -6,6 +6,7 @@
 //! Arguments that don't fit the schema get a fixed code, never the bad input back. Figures and sources get
 //! handles, so a tool runs inside the batch that stores its result.
 
+pub mod book;
 pub mod cms;
 pub mod schema;
 
@@ -21,7 +22,7 @@ use super::{
     handles::{Figure, HandleError, HandleMap, Minter, Target},
     outbound::Sent,
     wire::{
-        Cell, Envelope, Handle, Outcome, Period, Prefix, RefText, Source, SourceKind, Tier, sealed,
+        Cell, Envelope, Handle, Outcome, Period, Prefix, RefText, Source, SourceKind, Tier, Warning, sealed,
         wire_types,
     },
 };
@@ -30,12 +31,11 @@ use crate::{
     records::{
         Batch,
         assistant::{self, Flags},
+        settings,
     },
 };
 
-/// Whether the phase 5 MCP server offers a tool. Every tool so far is offered; book and action tools in
-/// later tickets use the other two.
-#[cfg_attr(test, allow(dead_code))]
+/// Whether the phase 5 MCP server offers a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mcp {
     Yes,
@@ -73,6 +73,16 @@ pub const TOOLS: &[Tool] = &[
     cms::GEO_LOOKUP,
     cms::DATA_FRESHNESS,
     super::compliance::ENROLLMENT_CALENDAR,
+    book::BOOK_OVERVIEW,
+    book::BOOK_BREAKDOWN,
+    book::BOOK_TREND,
+    book::FUNNEL,
+    book::RETENTION,
+    book::TURNING_65,
+    book::RENEWAL_EXPOSURE,
+    book::ATTENTION_SUMMARY,
+    book::EVENT_PERFORMANCE,
+    book::BOOK_AREAS,
 ];
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
@@ -90,6 +100,66 @@ pub enum Code {
     UnknownHandle,
     /// The conversation is about one person, and this argument could point at them.
     HasPersonBlocksFilter,
+    /// The restricted release config turns this off.
+    OffInRestrictedConfig,
+    /// The commission switch is off, so money figures aren't sent.
+    CommissionOff,
+    TooManyDims,
+    TooManyFilters,
+    SnpWithAgeBand,
+    LtcWithAgeOrCounty,
+    PeriodOutOfRange,
+}
+
+/// Every refusal code, as the output schemas list them.
+pub const CODES: &[&str] = &[
+    "invalid_input",
+    "unknown_tool",
+    "unknown_handle",
+    "has_person_blocks_filter",
+    "off_in_restricted_config",
+    "commission_off",
+    "too_many_dims",
+    "too_many_filters",
+    "snp_with_age_band",
+    "ltc_with_age_or_county",
+    "period_out_of_range",
+];
+
+impl From<agg::Rejected> for Code {
+    fn from(rejected: agg::Rejected) -> Self {
+        use agg::Rejected::*;
+        match rejected {
+            TooManyDims => Code::TooManyDims,
+            TooManyFilters => Code::TooManyFilters,
+            SnpWithAgeBand => Code::SnpWithAgeBand,
+            LtcWithAgeOrCounty => Code::LtcWithAgeOrCounty,
+            HasPersonBlocksFilter => Code::HasPersonBlocksFilter,
+            PeriodOutOfRange => Code::PeriodOutOfRange,
+        }
+    }
+}
+
+/// The synced setting that picks the release config: `restricted` until the owner records counsel's
+/// answers, then `full` (spec §13).
+pub const RELEASE_CONFIG: &str = "ai.release_config";
+
+/// What the vault's synced settings allow the book tools to send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// Geography is state and ZIP3 only, and the tools that need more are off.
+    pub restricted: bool,
+    /// Commission, residual and other money totals may go (R3). On unless turned off.
+    pub commission: bool,
+}
+
+impl Config {
+    pub fn read(db: &Connection) -> Result<Self> {
+        Ok(Config {
+            restricted: settings::get(db, RELEASE_CONFIG)?.as_deref() != Some("full"),
+            commission: settings::get(db, super::egress::COMMISSION)?.as_deref() != Some("0"),
+        })
+    }
 }
 
 /// A refused call.
@@ -132,6 +202,7 @@ pub fn args<T: DeserializeOwned>(value: Value) -> Option<T> {
 pub struct Ctx<'a, 'b> {
     pub batch: &'a Batch<'b>,
     pub map: HandleMap,
+    pub conversation: String,
     /// The tool call whose result is being built. Its figures point back at it.
     pub call: String,
     pub today: NaiveDate,
@@ -147,6 +218,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             flags: assistant::flags(&batch.tx, conversation)?,
             batch,
             map: HandleMap::new(conversation),
+            conversation: conversation.to_owned(),
             call: call.to_owned(),
             today,
             sources: RefCell::new(vec![]),
@@ -189,6 +261,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Ok(Num { id: self.mint(Prefix::Figure, target)?, value: agg::public(value) })
     }
 
+    /// A released book figure with a new figure handle.
+    pub fn figure<T: Number>(
+        &self,
+        value: Cell<T>,
+        entity: String,
+        period: String,
+        unit: Unit,
+    ) -> Result<Num<T>> {
+        let unit =
+            serde_json::to_value(unit).ok().and_then(|u| u.as_str().map(str::to_owned)).unwrap_or_default();
+        let target = Target::Figure(Figure { result: self.call.clone(), entity, period, unit });
+        Ok(Num { id: self.mint(Prefix::Figure, target)?, value })
+    }
+
+    /// A chart handle for the exact figures behind a result. They stay on the device.
+    pub fn chart(&self, figures: Value, as_of: &str) -> Result<Handle> {
+        self.mint(Prefix::Chart, Target::Chart { figures, as_of: as_of.to_owned() })
+    }
+
     /// The source handle for a key in the local registry, made once per result.
     pub fn source(&self, key: &str, kind: SourceKind, tier: Tier, label: RefText) -> Result<Handle> {
         if let Some((_, found)) = self.sources.borrow().iter().find(|(k, _)| k == key) {
@@ -201,8 +292,19 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// The envelope of this result, with every source the tool named.
     pub fn envelope<T: super::wire::Wire>(&self, status: Outcome, as_of: Period, data: T) -> Sent {
+        self.warned(status, as_of, data, vec![])
+    }
+
+    /// The envelope of this result with its warnings.
+    pub fn warned<T: super::wire::Wire>(
+        &self,
+        status: Outcome,
+        as_of: Period,
+        data: T,
+        warnings: Vec<Warning>,
+    ) -> Sent {
         let sources = self.sources.take().into_iter().map(|(_, s)| s).collect();
-        Sent::of(&Envelope { status, as_of, data, sources, warnings: vec![] })
+        Sent::of(&Envelope { status, as_of, data, sources, warnings })
     }
 }
 

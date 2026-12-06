@@ -93,7 +93,16 @@ fn every_tool_has_closed_schemas_and_its_hints() {
     assert_eq!(names.len(), count, "each name once");
     assert!(names.contains(&"enrollment_calendar") && !names.contains(&"rank_plans"));
     assert_eq!(super::tool("market_stats").unwrap().phase, 3);
-    assert!(TOOLS.iter().all(|t| t.mcp == Mcp::Yes));
+    let mcp = |name: &str| super::tool(name).unwrap().mcp;
+    for name in ["turning_65", "renewal_exposure", "attention_summary"] {
+        assert_eq!(mcp(name), Mcp::CountsOnly, "{name}");
+    }
+    assert_eq!(mcp("event_performance"), Mcp::No);
+    assert!(TOOLS.iter().filter(|t| t.mcp == Mcp::Yes).all(|t| t.name != "event_performance"));
+    // Phase 1 tools come with ticket 22.
+    for later in ["find", "describe", "rows", "show", "figure_set", "figure_math", "app_status"] {
+        assert!(super::tool(later).is_none(), "{later}");
+    }
 }
 
 /// A conversation, and the result of one call in it, as JSON. Handle codes count up from the start.

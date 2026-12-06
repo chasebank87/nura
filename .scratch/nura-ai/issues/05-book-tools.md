@@ -1,6 +1,6 @@
 # Book tools and the Rust turning-65 port
 
-Status: needs-triage
+Status: resolved
 Blocked by: 03, 04, 06
 Phase: 0 and 1
 Spec: `spec.md` §7, §7.1; `tools.md` §7
@@ -50,3 +50,28 @@ The §7.1 book tools run in Rust on their own projections, return the §7 envelo
 - `enrollment_calendar` is listed in §7.1 but built in ticket 06 with `compliance.rs`.
 
 ## Comments
+
+### 2026-12-05
+
+Built the phase 0 book tools in `src-tauri/src/ai/tools/book.rs`: `book_overview`, `book_breakdown`, `book_trend`, `funnel`, `retention`, `turning_65`, `renewal_exposure`, `attention_summary`, `event_performance` and `book_areas`. They read the conversation's pinned Monday copy, never the live tables or the reports' figures, and every number goes through `agg::release` with an `f_` handle. Tools that select people return an `s_` and a count. Each result also gets one `ch_` with the exact figures for the local chart.
+
+- `ai/age.rs` ports `birthdays.ts` (`nextBirthday`, `birthdays`, `turning65`). `scripts/birthdays.test.ts` writes `src-tauri/tests/ai-fixtures/birthdays.json` from 200 synthetic birth dates on six days, and the Rust tests check the port against it, including 29 February 1962 in 2027.
+- `ai/project.rs`: book projections (customers, policies, residuals, plans, plan types, events, attendees, outcomes, event links, tasks, status steps), all in the Monday copy. A projection can name `local` columns read only on the device: ids, `*_id` links and the short list in `ON_DEVICE`, each with its reason. They stay `Local` in the egress map.
+- `ai/egress.rs`: `status_history.old_status` and `new_status` are Dimension and `entered_at` is a month, for the funnel.
+- `ai/wire.rs`, `ai/agg.rs`: `Dim::Quarter`, `Dim::Event`, `Dim::Venue` and `Dim::Weekday`, so event groups release as one breakdown and secondary suppression covers them.
+- `ai/tools/mod.rs`: the ten tools in the registry with their MCP flags, `Config` (`ai.release_config`, restricted by default; `ai.commission`, on unless `0`), the refusal codes `off_in_restricted_config`, `commission_off` and the release policy's own, and envelope warnings.
+
+Tests in `ai/tools/book/tests.rs` on a synthetic book of 88 people, hand counted in the file's header: `book_overview_matches_the_hand_counts`, `book_breakdown_by_plan_category_and_snp_type`, `book_breakdown_with_no_by_returns_only_the_total`, `the_ledger_hides_a_total_that_differs_from_a_released_neighbour_by_a_small_group`, `red_team_4_a_d_snp_filter_returns_a_count_and_nothing_about_anyone`, `book_trend_counts_policies_in_force_each_month`, `funnel_counts_who_entered_and_who_became_a_client`, `retention_keeps_what_was_in_force_at_both_ends`, `turning_65_counts_by_birthday_month_and_gives_a_set`, `turning_65_selects_the_people_birthdays_ts_lists`, `renewal_exposure_says_not_found_until_the_crosswalk`, `attention_summary_counts_what_today_shows_and_pairs_the_unlinked_counts`, `event_performance_hides_a_venue_used_only_by_meetings_with_10_people`, `book_areas_lists_states_and_in_the_full_config_counties`, `the_restricted_config_rejects_county_with_one_code`, `no_output_holds_a_person_handle_or_a_vault_value`, `with_the_commission_switch_off_no_output_has_money`, `changing_only_private_data_leaves_every_output_byte_identical`, `bad_book_input_gets_a_fixed_code_and_nothing_it_sent`, `a_conversation_with_a_person_rejects_area_and_age_breakdowns`, `a_conversation_whose_copy_is_gone_is_stale`, `every_book_tool_is_covered_here`. Also `ai::age` tests, a projection test for device-only columns and the registry's MCP flags.
+
+Readings and deviations:
+
+- Every book tool reads the Monday copy, including event and plan counts that could use the day copy. One copy keeps a result's figures from one cut.
+- The ledger key has no period part, so the period goes in the key's scope (`book@<period>`). Two figures over different periods with the same predicates count as neighbours.
+- The base population for the small-base rule is the whole book when a call has no filter, and the people the filters keep otherwise. Without an `in:` set (ticket 22) there is nothing smaller.
+- The default period is the last month completed on the day of the call, read on the Monday copy.
+- `book_breakdown` measures are `customers`, `policies` (with `standing`) and `commission`. Policy dimensions don't fit `customers`. A carrier is a `by` only; a filter can't name one. `book_trend` measures are `started`, `ended`, `in_force`, `commission` and `residual`.
+- `retention` leaves out the medians from `policy_history`; `attention_summary` leaves out `soa_needs_review` and `no_contact_180`. Both need projections this ticket doesn't add.
+- `event_performance` groups by event, kind, venue or weekday. Day part, rating and attendee role wait for `event.start_time` and a role dimension. A meeting, or a venue used only by meetings, needs 11 attendees before its cells release. Cost and other money figures follow `ai.commission`.
+- `renewal_exposure` looks for the same CMS id in next year's data and is `unavailable` until that year is loaded.
+- Red-team case 4 with `find` is ticket 22. Here a D-SNP filter on `book_breakdown` returns only a total and a chart.
+- Agent-own counts paired with a linked total can come back hidden by the complement rule, which compares people. That hides more than the ledger alone would.
