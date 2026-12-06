@@ -1,3 +1,6 @@
+// The Nura assistant. Nothing outside it reads it yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod ai;
 mod app;
 mod error;
 mod lifecycle;

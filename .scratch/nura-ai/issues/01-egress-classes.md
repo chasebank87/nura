@@ -1,6 +1,6 @@
 # Give every vault column an egress class
 
-Status: needs-triage
+Status: resolved
 Phase: 0
 Spec: `spec.md` §4.2, §4.7; `tools.md` §9.1
 
@@ -53,3 +53,24 @@ Every column in the fully migrated vault schema has one egress class, and the bu
 - `ai_*` tables arrive in ticket 04, which adds them to this map as `Local`.
 
 ## Comments
+
+### 2026-12-05
+
+Built the egress class map and the assistant's off-by-default switch.
+
+- `src-tauri/src/ai/mod.rs`: `ENABLED` (`ai.enabled`, device-only) and `enabled(db)`, which is true only for `"1"`.
+- `src-tauri/src/ai/egress.rs`: `Egress` (six classes), `Form` (how a value is coarsened for a use), `Use`, and `TABLES`, with one entry per vault table. A projectable table names every column, so a new column fails the walk. An unreachable table is `Local` as a whole. `uses(table, column)` returns `LOCAL` for anything the map doesn't know. `reachable(table, column)` is false for unreachable tables and for `EXCLUDED` (`policy.allowance`, `allowance_on`). `COUNTY_FIPS` is the one constant for the county. `Form::Money` names `COMMISSION` (`ai.commission`) as its off switch. `NEVER_TOGETHER` keeps `SnpType` and `AgeBand` out of one breakdown.
+- `src-tauri/src/lib.rs`: `mod ai`, with dead code allowed outside tests because nothing reads the map yet.
+
+Tests in `ai::egress::tests`: `every_table_and_column_has_a_class`, `the_walk_reports_a_new_column_or_table`, `identifiers_and_free_text_are_local_only`, `every_free_text_column_is_local_wherever_it_appears`, `the_county_goes_through_one_constant`, `the_capacity_goes_only_as_a_band`, `no_column_is_operational_yet`, `unreachable_groups_and_the_allowance_stay_out_of_projections`, `money_is_a_measure_that_the_commission_switch_turns_off`, `the_snp_type_never_shares_a_breakdown_with_an_age_band`, `public_plan_data_is_reference`, `the_field_table_in_the_spec`. In `ai::tests`: `the_assistant_is_off_until_turned_on`, `the_switch_stays_on_this_device`.
+
+Readings where the spec left a choice:
+
+- `cms_*` tables name every column instead of a table-wide `Reference` default, so a new CMS column is `Local` until someone decides. `cms_dataset.source` (free-text rule), `files` (the user's file names) and `imported_at` are `Local`.
+- `appointment_proof.date` is Coarse as `valid | expiring_30_days | none`; `plan_type_ids` is Coarse as plan categories (what the proof covers, `soa_covers` in `tools.md` §6.1).
+- `customer_interest.plan_type_id` is Dimension as a plan category.
+- `activity.date` and `task.due_date` go as months, like the other dates, since §4.2 gives no form for them.
+- `event_outcome` counts (`attended`, `prospects`, `leads`, `clients`) are Measure; `rating` is Dimension and Measure; `kind`, `status`, `date` and `capacity` are Dimension only.
+- `folder` is unreachable as a whole, not only `folder.name`. `document_link` holds only ids, so it stays reachable with every column `Local`.
+- Fields that `tools.md` adds beyond the §4.2 table (status_set, plan_year, attribution and others) stay `Local` here. Ticket 02 can widen them when it declares the projections that need them.
+
