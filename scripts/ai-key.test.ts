@@ -51,3 +51,10 @@ test("the key field forgets the text and never shows a key", () => {
   expect(source).not.toMatch(/\bMac\b/);
   expect(read("src/lib/ai/key.ts")).not.toMatch(/\bMac\b/);
 });
+
+test("Remove key says so only when the Keychain item is gone", () => {
+  const source = read("src/lib/ai/KeyConnect.svelte");
+  const remove = source.slice(source.indexOf("async function remove"));
+  expect(remove).toMatch(/if \(await call<boolean>\("ai_key_remove"\)\)/);
+  expect(remove).toContain("couldn't remove the key");
+});

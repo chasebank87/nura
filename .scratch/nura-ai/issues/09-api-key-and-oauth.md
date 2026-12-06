@@ -73,3 +73,8 @@ Choices and deviations:
 - One save runs at a time, since Swift holds one waiting key.
 - Not run, because the workflow forbids real requests and real keys: the hand test of the OAuth exchange with a throwaway OpenRouter account. To run it: build the app, choose Get a code, sign in on openrouter.ai, paste the code, check that the status shows the key's limits, then choose Remove key and delete the key on openrouter.ai.
 - The Mac Keychain test (`the_keychain_item_is_stored_and_removed_on_this_mac`) is ignored: an unsigned test binary has no Keychain access group, so the data protection Keychain refuses it. Run it by hand from a signed build with `-- --ignored`.
+
+### 2026-12-06: review fixes
+
+- `ns_ai_key_check` kept only `is_management_key`, so the `is_provisioning_key` refusal in key.rs could never fire on a real check. Swift now passes both through, and `swift_hands_rust_every_field_the_check_reads` fails if key.rs reads a field Swift drops.
+- Remove key said the key was removed even when the Keychain refused the delete. It now checks the result and shows "Nura couldn't remove the key from the Keychain on {here}."

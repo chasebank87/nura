@@ -372,8 +372,8 @@ public func nsAiKeyExchange(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> Int32
 }
 
 /// Asks OpenRouter about the key that waits for its check, with that key. A 200 hands Rust only the key's
-/// limits and kind, as JSON with `limit`, `limit_remaining`, `limit_reset`, `expires_at` and
-/// `is_management_key`. Returns the HTTP status or an outcome; -7 when no key waits.
+/// limits and kind, as JSON with `limit`, `limit_remaining`, `limit_reset`, `expires_at`,
+/// `is_management_key` and `is_provisioning_key` (the earlier name). Returns the HTTP status or an outcome; -7 when no key waits.
 @_cdecl("ns_ai_key_check")
 public func nsAiKeyCheck(_ context: UnsafeMutableRawPointer?, _ out: AiChunk) -> Int32 {
     guard let key = aiKeyStaged() else { return noKey }
@@ -383,7 +383,9 @@ public func nsAiKeyCheck(_ context: UnsafeMutableRawPointer?, _ out: AiChunk) ->
         let data = json["data"] as? [String: Any]
     else { return malformed }
     var kept: [String: Any] = [:]
-    for name in ["limit", "limit_remaining", "limit_reset", "expires_at", "is_management_key"] {
+    for name in [
+        "limit", "limit_remaining", "limit_reset", "expires_at", "is_management_key", "is_provisioning_key",
+    ] {
         kept[name] = data[name] ?? NSNull()
     }
     guard let text = try? JSONSerialization.data(withJSONObject: kept) else { return malformed }

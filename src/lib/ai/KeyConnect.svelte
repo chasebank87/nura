@@ -63,8 +63,11 @@
   async function remove() {
     note = problem = "";
     try {
-      await call<boolean>("ai_key_remove");
-      note = `The key is removed from ${here}. It still works on openrouter.ai until you delete it there.`;
+      if (await call<boolean>("ai_key_remove")) {
+        note = `The key is removed from ${here}. It still works on openrouter.ai until you delete it there.`;
+      } else {
+        problem = `Nura couldn't remove the key from the Keychain on ${here}.`;
+      }
       await load();
     } catch (error) {
       problem = explain(asError(error));

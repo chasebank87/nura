@@ -166,6 +166,24 @@ fn a_pasted_management_key_is_refused_and_the_keychain_stays_empty() {
     assert_eq!(keys.stored(), None);
 }
 
+/// Every field `save` reads from the check passes Swift's filter, so a management key under either name
+/// reaches the refusal.
+#[test]
+fn swift_hands_rust_every_field_the_check_reads() {
+    let swift = include_str!("../../../swift/shared/AiRequest.swift");
+    let kept = swift.split("var kept").nth(1).and_then(|s| s.split("] {").next()).expect("the kept list");
+    let source = include_str!("../key.rs");
+    let read: Vec<&str> = source.split("data[\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    for name in
+        ["is_management_key", "is_provisioning_key", "limit", "limit_remaining", "limit_reset", "expires_at"]
+    {
+        assert!(read.contains(&name), "key.rs reads {name}");
+    }
+    for name in read {
+        assert!(kept.contains(&format!("\"{name}\"")), "AiRequest.swift drops {name}");
+    }
+}
+
 #[test]
 fn a_pasted_key_is_checked_then_stored_with_its_limits() {
     let keys = FakeKeys::regular();
