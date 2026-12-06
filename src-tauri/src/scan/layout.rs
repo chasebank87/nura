@@ -643,11 +643,16 @@ pub fn add_word(cell: &mut Cell, page: &str, word: &Word) {
 }
 
 /// Text with Latin letters, where the Greek or Cyrillic letters among them become the Latin ones they look like.
-/// Text without Latin letters stays as it is.
+/// So does text whose every letter looks like a Latin one, as "ОН" read for "OH". Other Greek or Cyrillic text
+/// stays as it is.
 fn latin_only(text: &str) -> String {
-    let mixed = text.chars().any(|c| c.is_ascii_alphabetic())
-        && text.chars().any(|c| ('\u{0370}'..='\u{052F}').contains(&c));
-    if mixed { text.chars().map(lookalike).collect() } else { text.to_owned() }
+    let foreign = |c: &char| ('\u{0370}'..='\u{052F}').contains(c);
+    if !text.chars().any(|c| foreign(&c)) {
+        return text.to_owned();
+    }
+    let latin = text.chars().any(|c| c.is_ascii_alphabetic());
+    let alike = text.chars().filter(foreign).all(|c| lookalike(c) != c);
+    if latin || alike { text.chars().map(lookalike).collect() } else { text.to_owned() }
 }
 
 /// The Latin letter that a Greek or Cyrillic one looks like.
@@ -1384,6 +1389,22 @@ fn hide_spot(out: &mut Vec<(String, usize)>, spot: &Spot, pages: &[Page]) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn lookalike_letters_read_as_latin_ones_only_when_they_can() {
+        // An H read as the Cyrillic one, alone or with Latin letters.
+        assert_eq!(latin_only("\u{041E}\u{041D}"), "OH");
+        assert_eq!(latin_only("O\u{041D}"), "OH");
+        // Cyrillic with letters that look like no Latin one stays as it is.
+        assert_eq!(
+            latin_only("\u{0421}\u{041E}\u{041A}\u{041E}\u{041B}"),
+            "\u{0421}\u{041E}\u{041A}\u{041E}\u{041B}"
+        );
+        let mut cell = Cell::default();
+        add_word(&mut cell, "p", &Word { t: "\u{041E}\u{041D}".into(), c: 1.0, ..Word::default() });
+        assert_eq!(cell.text, "OH");
+        assert!(cell.sure < 0.8, "the change is marked");
+    }
 
     /// A fixture: each row is a height, and pieces of text at their left edge. Letters are 0.008 wide.
     pub fn page(id: &str, rows: &[(f64, &[(f64, &str)])]) -> Page {

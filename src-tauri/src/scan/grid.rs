@@ -494,7 +494,17 @@ fn names(words: &[&Word], h: f64) -> Vec<Vec<usize>> {
             let w = words[*next];
             // The next word, which a box that is a little too wide may cover the start of.
             let after = w.x > last.x + 0.6 * last.w && w.right() > last.right() - 0.3 * w.w;
-            if after && w.x - last.right() < 2.5 * h {
+            // Never over a word between, or "Member ID ZIP Code" would make "Member ZIP Code" and lose the ID.
+            let skips = || {
+                order.iter().any(|o| {
+                    let b = words[*o];
+                    !part.contains(o)
+                        && o != next
+                        && b.x >= last.right() - 0.3 * b.w
+                        && b.right() <= w.x + 0.3 * b.w
+                })
+            };
+            if after && w.x - last.right() < 2.5 * h && !skips() {
                 open.push([&part[..], &[*next]].concat());
             }
         }
@@ -577,19 +587,24 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
             .map(|p| p.word)
             .collect()
     };
-    // The column letters, in the band above the first row.
-    let mut letters: Vec<Letter> = placed
-        .iter()
-        .filter(|p| (rows.first - 2.6..rows.first - 0.4).contains(&p.v) && !margin(&words[p.word]))
-        .filter_map(|p| {
-            let w = &words[p.word];
-            letter_number(&w.t).map(|n| (n, w.t.clone(), w.x + w.w / 2.0, p.v, p.word))
-        })
-        .collect();
-    letters.sort_by(|a, b| a.2.total_cmp(&b.2));
-    letters = rising(letters);
-    // The column names are on one of the first rows. Without them the photo goes on under the photo before.
-    let heading = (first - 1..first + 3).find_map(|row| {
+    // The column letters, in the band above a row.
+    let letters_above = |row: f64| -> Vec<Letter> {
+        let mut all: Vec<Letter> = placed
+            .iter()
+            .filter(|p| (row - 2.6..row - 0.4).contains(&p.v) && !margin(&words[p.word]))
+            .filter_map(|p| {
+                let w = &words[p.word];
+                letter_number(&w.t).map(|n| (n, w.t.clone(), w.x + w.w / 2.0, p.v, p.word))
+            })
+            .collect();
+        all.sort_by(|a, b| a.2.total_cmp(&b.2));
+        rising(all)
+    };
+    let mut letters = letters_above(rows.first);
+    // The column names are on one of the first rows. The numbers of the rows above the first one read can be cut
+    // off or too small to read, so rows above it count too, and the row with the most known names wins. Without
+    // them the photo goes on under the photo before.
+    let candidates = ((first - 12).max(0)..first + 3).filter_map(|row| {
         let all = on(row);
         let refs: Vec<&Word> = all.iter().map(|i| &words[*i]).collect();
         let parts = names(&refs, h);
@@ -598,9 +613,17 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
         (found >= 2 && found * 2 >= parts.len()).then(|| {
             let named: Vec<(String, f64, f64)> =
                 parts.iter().map(|p| (text(p), refs[p[0]].x, refs[p[0]].middle())).collect();
-            (row, named)
+            (found, row, named)
         })
     });
+    let heading = candidates
+        .max_by_key(|(found, row, _)| (*found, -(row - (first - 1)).abs()))
+        .map(|(_, row, named)| (row, named));
+    if let Some((row, _)) = &heading
+        && *row < first - 1
+    {
+        letters = letters_above(*row as f64 + 1.0);
+    }
     let lean0 = Lean { t0: gutter.k * rows.step(rows.first), t1: 0.0, from: rows.first };
     let (from, headings, mut starts) = match (&heading, before) {
         (Some((row, named)), _) => {
@@ -762,6 +785,8 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
     }
     leave(placed.iter().filter(|p| !used[p.word] && p.v >= end + 0.5).map(|p| p.word).collect(), Why::Footer);
     let typical = h;
+    // Where the first word of each cell starts, by row and column.
+    let mut lead: Vec<Vec<Option<f64>>> = vec![];
     for row in body {
         let all = on(row);
         if all.is_empty() {
@@ -772,6 +797,7 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
         let mut cells = vec![Cell::default(); starts.len()];
         let mut last: Option<(usize, f64)> = None;
         let mut ends: Vec<Option<f64>> = vec![None; starts.len()];
+        let mut firsts: Vec<Option<f64>> = vec![None; starts.len()];
         for run in runs(&refs, 0.9 * typical) {
             for (k, i) in run.iter().enumerate() {
                 let w = refs[*i];
@@ -801,9 +827,13 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
                     Some(end) if w.x - end > 1.2 * typical => cell.crosses = true,
                     _ => {}
                 }
+                if ends[at].is_none() {
+                    firsts[at] = Some(u);
+                }
                 ends[at] = Some(w.right());
                 layout::add_word(cell, &page.id, w);
-                if (v - v.round()).abs() > 0.3 || rows.spread > 0.12 {
+                // Above the first row number that was read, the rows are only drawn on from below.
+                if (v - v.round()).abs() > 0.3 || rows.spread > 0.12 || row < first {
                     cell.between = true;
                 }
                 if cut || w.h < 0.7 * typical && w.t.chars().count() > 2 {
@@ -819,10 +849,30 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
         if layout::filled(&cells) == 1 {
             doubts.push(Doubt::Alone);
         }
+        lead.push(firsts);
         if rows.spread > 0.12 {
             doubts.push(Doubt::Fit);
         }
         out.rows.push(Row { cells, doubts });
+    }
+    // Values of a column start together. When they don't, the lean of the photo was not followed well and some may
+    // be of the column beside: a column whose values spread is marked, and so is a value far from the others.
+    for c in 0..starts.len() {
+        let mut us: Vec<f64> = lead.iter().filter_map(|l| l[c]).collect();
+        if us.len() < 4 {
+            continue;
+        }
+        us.sort_by(f64::total_cmp);
+        let at = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+        let (low, middle, high) = (at(0.1), at(0.5), at(0.9));
+        let spread = high - low > 1.2 * typical;
+        for (row, l) in out.rows.iter_mut().zip(&lead) {
+            if let Some(u) = l[c]
+                && (spread || (u - middle).abs() > 1.5 * typical)
+            {
+                row.cells[c].crosses = true;
+            }
+        }
     }
     (!out.rows.is_empty()).then_some(out)
 }
@@ -1000,6 +1050,29 @@ mod tests {
         let mut page = leaning(&[]);
         page.words.retain(|w| !w.t.chars().all(|c| c.is_ascii_digit()));
         assert!(read(&page, None).is_none());
+    }
+
+    #[test]
+    fn a_name_is_never_made_over_a_word_between() {
+        let words: Vec<Word> =
+            [("Member", 0.173, 0.202), ("ID", 0.203, 0.213), ("ZIP", 0.219, 0.231), ("Code", 0.232, 0.253)]
+                .iter()
+                .map(|(t, x, right)| Word {
+                    t: (*t).into(),
+                    c: 1.0,
+                    x: *x,
+                    y: 0.1,
+                    w: right - x,
+                    h: 0.012,
+                    ..Word::default()
+                })
+                .collect();
+        let refs: Vec<&Word> = words.iter().collect();
+        let found: Vec<String> = names(&refs, 0.012)
+            .iter()
+            .map(|p| p.iter().map(|i| words[*i].t.as_str()).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(found, ["Member ID", "ZIP Code"]);
     }
 
     #[test]

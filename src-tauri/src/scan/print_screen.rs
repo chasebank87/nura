@@ -606,6 +606,36 @@ pub enum Look {
     Portrait,
     /// Scrolled down, so the row of headings is off the screen.
     Scrolled,
+    /// Apple Numbers on a Mac with the table chosen, so its row numbers and column letters show, and the format
+    /// pane on the right.
+    Numbers,
+    /// Apple Numbers with nothing chosen: no row numbers and no column letters.
+    NumbersPlain,
+}
+
+/// What else differs in a photo, for screens the reader was not tuned on. The default changes nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Twist {
+    /// Screen dots for each dot of the drawing: 0.8 is a 1080p screen, 1.6 a 4K one.
+    pub scale: f64,
+    /// The spreadsheet's zoom: 0.7 draws cells and text smaller, and more rows fit.
+    pub zoom: f64,
+    /// Turn, narrowing and side lean of the photo, in place of the random ones.
+    pub lean: Option<[f64; 3]>,
+    /// Rows filled with colours.
+    pub fills: bool,
+    /// The first column is frozen and the sheet is scrolled right, so the next two columns are out of view.
+    pub frozen: bool,
+    /// A title merged across the top, and counties merged down over two people who share one, centered.
+    pub merged: bool,
+    /// The shadow of a hand over the lower left.
+    pub shadow: bool,
+}
+
+impl Default for Twist {
+    fn default() -> Self {
+        Self { scale: 1.0, zoom: 1.0, lean: None, fills: false, frozen: false, merged: false, shadow: false }
+    }
 }
 
 type Rgb = [u8; 3];
@@ -832,6 +862,18 @@ fn columns(look: Look) -> Vec<Column> {
             "City",
             "State",
         ],
+        Look::Numbers | Look::NumbersPlain => [
+            "Last Name",
+            "First Name",
+            "Member ID",
+            "ZIP Code",
+            "County",
+            "Street Address",
+            "Address 2",
+            "Address 3",
+            "City",
+            "ST",
+        ],
         _ => [
             "MbrLastName",
             "MbrFirstName",
@@ -847,11 +889,17 @@ fn columns(look: Look) -> Vec<Column> {
     };
     // Excel lists hide the columns between, as the owner's does.
     let letters: [&str; 10] = match look {
-        Look::GoogleSheets => ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
+        Look::GoogleSheets | Look::Numbers | Look::NumbersPlain => {
+            ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
+        }
         _ => ["A", "B", "E", "S", "T", "U", "V", "W", "X", "Y"],
     };
     let widths = [290.0, 172.0, 148.0, 130.0, 184.0, 362.0, 356.0, 216.0, 258.0, 150.0];
-    (0..10).map(|i| Column { letter: letters[i], heading: heads[i], holds: i, width: widths[i] }).collect()
+    // Numbers leaves room for its format pane on the right.
+    let narrow = if matches!(look, Look::Numbers | Look::NumbersPlain) { 0.8 } else { 1.0 };
+    (0..10)
+        .map(|i| Column { letter: letters[i], heading: heads[i], holds: i, width: widths[i] * narrow })
+        .collect()
 }
 
 /// A screen drawn, and what it shows.
@@ -897,6 +945,42 @@ fn chrome(ops: &mut Ops, look: Look, t: &Theme, sw: f64) -> f64 {
     let dark: Rgb = [38, 38, 40];
     let light: Rgb = [235, 235, 235];
     match look {
+        Look::Numbers | Look::NumbersPlain => {
+            // The window's title and toolbar with labeled buttons, the sheet tabs, then the table's title.
+            ops.rect(0.0, 0.0, sw, 120.0, [236, 236, 236]);
+            for (i, c) in [[255, 95, 87], [254, 188, 46], [40, 200, 64]].iter().enumerate() {
+                ops.rect(24.0 + 30.0 * i as f64, 18.0, 18.0, 18.0, *c);
+            }
+            ops.text(sw / 2.0, 32.0, 20.0, "All Customers", [60, 60, 60], "Helvetica", 1, None);
+            let mut x = 40.0;
+            for button in [
+                "View",
+                "Zoom",
+                "Add Category",
+                "Pivot Table",
+                "Insert",
+                "Table",
+                "Chart",
+                "Text",
+                "Shape",
+                "Media",
+                "Comment",
+                "Collaborate",
+                "Format",
+                "Organize",
+            ] {
+                ops.rect(x + 20.0, 52.0, 34.0, 30.0, [150, 150, 150]);
+                ops.text(x + 37.0, 106.0, 15.0, button, [70, 70, 70], "Helvetica", 1, None);
+                x += 160.0;
+            }
+            ops.text(57.0, 76.0, 17.0, "125%", [40, 40, 40], "Helvetica", 1, None);
+            ops.rect(0.0, 120.0, sw, 44.0, [246, 246, 246]);
+            ops.rect(14.0, 124.0, 160.0, 40.0, [255, 255, 255]);
+            ops.text(94.0, 151.0, 18.0, "Sheet 1", [30, 30, 30], "Helvetica", 1, None);
+            ops.text(200.0, 151.0, 22.0, "+", [90, 90, 90], "Helvetica", 0, None);
+            ops.text(70.0, 222.0, 30.0, "Customers", [30, 30, 30], "Helvetica Neue", 0, None);
+            244.0
+        }
         Look::Portrait => {
             ops.rect(0.0, 0.0, sw, 110.0, [248, 248, 248]);
             ops.text(80.0, 70.0, 30.0, "9:41", [10, 10, 10], "Helvetica", 0, None);
@@ -1101,60 +1185,96 @@ struct Drawn {
     partial: Vec<usize>,
     /// Where the sheet tabs start.
     tabs: f64,
+    /// Rows of people whose county is in the merged cell above.
+    blanked: Vec<usize>,
 }
 
 /// Draws the screen: chrome, column letters, row numbers, gridlines, the headings when they are in view, and the
 /// rows. `first` is the number of the first row in view, from 1. Also says which rows can be read whole.
-fn draw(look: Look, rows: &[[String; 10]], first: usize, dice: &mut Dice) -> Drawn {
+fn draw(look: Look, rows: &[[String; 10]], first: usize, dice: &mut Dice, twist: &Twist) -> Drawn {
     let t = look.theme();
+    let numbers = matches!(look, Look::Numbers | Look::NumbersPlain);
+    // Numbers shows its row numbers and column letters only while the table is chosen.
+    let refs = look != Look::NumbersPlain;
+    let z = twist.zoom;
     let (sw, sh) = if look == Look::Portrait { (1170.0, 2530.0) } else { (2400.0, 1700.0) };
-    let (size, height) = if look == Look::Portrait { (27.0, 38.0) } else { (20.0, 28.0) };
+    let (size, height) = if look == Look::Portrait { (27.0 * z, 38.0 * z) } else { (20.0 * z, 28.0 * z) };
     let mut ops = Ops::default();
     ops.rect(0.0, 0.0, sw, sh, t.page);
     let top = chrome(&mut ops, look, &t, sw);
-    let gutter = if look == Look::Portrait { 56.0 } else { 62.0 };
-    let letters = top + if look == Look::Portrait { 36.0 } else { 28.0 };
+    let gutter = if numbers {
+        46.0
+    } else if look == Look::Portrait {
+        56.0 * z.max(0.8)
+    } else {
+        62.0 * z.max(0.8)
+    };
+    let letters = top
+        + if !refs {
+            0.0
+        } else if look == Look::Portrait {
+            36.0 * z.max(0.8)
+        } else {
+            28.0 * z.max(0.8)
+        };
     let grid_top = letters + 2.0;
     // The sheet tabs cover part of the last row.
     let room = sh - grid_top - if look == Look::Portrait { 220.0 } else { 100.0 };
     let whole = (room / height).floor();
     let tabs = grid_top + whole * height + some(dice, 0.3, 0.7) * height;
     let all = columns(look);
+    let scale = if look == Look::Portrait { 1.25 * z } else { z };
+    let width = |c: &Column| c.width * scale;
     let mut x = gutter;
     let mut places: Vec<(f64, &Column)> = vec![];
     for column in &all {
+        // A frozen first column, and the sheet scrolled right past the next two.
+        if twist.frozen && (1..3).contains(&column.holds) {
+            continue;
+        }
         places.push((x, column));
-        x += column.width * if look == Look::Portrait { 1.25 } else { 1.0 };
+        x += width(column);
     }
-    let width = |c: &Column| c.width * if look == Look::Portrait { 1.25 } else { 1.0 };
-    let shown: Vec<usize> = places.iter().filter(|(x, c)| x + width(c) <= sw).map(|(_, c)| c.holds).collect();
+    // Numbers' format pane covers the right of the screen.
+    let right = if numbers { sw - 440.0 } else { sw };
+    let shown: Vec<usize> =
+        places.iter().filter(|(x, c)| x + width(c) <= right).map(|(_, c)| c.holds).collect();
     let partial: Vec<usize> =
-        places.iter().filter(|(x, c)| *x < sw && x + width(c) > sw).map(|(_, c)| c.holds).collect();
+        places.iter().filter(|(x, c)| *x < right && x + width(c) > right).map(|(_, c)| c.holds).collect();
     // The chosen cell, in an empty column of a row in the middle.
     let chosen_row = 6 + dice.roll((whole as u64).saturating_sub(12).max(1)) as usize;
     let chosen_column = if look == Look::Portrait { 2 } else { 6 + dice.roll(2) as usize };
     // Column letters.
-    ops.rect(0.0, top, sw, letters - top, t.head);
-    for (x, c) in &places {
-        let w = width(c);
-        if c.holds == chosen_column {
-            ops.rect(*x, top, w, letters - top, t.lit);
-            ops.rect(*x, letters - 4.0, w, 4.0, t.accent);
+    if refs {
+        ops.rect(0.0, top, sw, letters - top, t.head);
+        for (x, c) in &places {
+            let w = width(c);
+            if c.holds == chosen_column {
+                ops.rect(*x, top, w, letters - top, t.lit);
+                ops.rect(*x, letters - 4.0, w, 4.0, t.accent);
+            }
+            ops.text(x + w / 2.0, letters - 7.0, size * 0.85, c.letter, t.head_text, t.font, 1, None);
+            ops.line(*x, top, *x, letters, t.grid, 1.0);
         }
-        ops.text(x + w / 2.0, letters - 7.0, size * 0.85, c.letter, t.head_text, t.font, 1, None);
-        ops.line(*x, top, *x, letters, t.grid, 1.0);
-    }
-    // Hidden columns leave a double line.
-    for (i, (x, c)) in places.iter().enumerate().skip(1) {
-        let (Some(a), Some(b)) = (places[i - 1].1.letter.bytes().next(), c.letter.bytes().next()) else {
-            continue;
-        };
-        if b > a + 1 {
-            ops.line(x - 3.0, top + 4.0, x - 3.0, letters - 4.0, t.head_text, 1.5);
-            ops.line(x + 2.0, top + 4.0, x + 2.0, letters - 4.0, t.head_text, 1.5);
+        // Hidden columns leave a double line.
+        for (i, (x, c)) in places.iter().enumerate().skip(1) {
+            let (Some(a), Some(b)) = (places[i - 1].1.letter.bytes().next(), c.letter.bytes().next()) else {
+                continue;
+            };
+            if b > a + 1 && !(twist.frozen && i == 1) {
+                ops.line(x - 3.0, top + 4.0, x - 3.0, letters - 4.0, t.head_text, 1.5);
+                ops.line(x + 2.0, top + 4.0, x + 2.0, letters - 4.0, t.head_text, 1.5);
+            }
         }
+        ops.rect(0.0, letters, gutter, tabs - letters, t.head);
     }
-    ops.rect(0.0, letters, gutter, tabs - letters, t.head);
+    // The row of names, after a title merged across the top.
+    let names_row = if twist.merged { 2 } else { 1 };
+    // Counties of two people in a row that are one merged cell, and the second person's county, which is empty.
+    let mut merges: Vec<(f64, f64, f64, String)> = vec![];
+    let mut blanked: Vec<usize> = vec![];
+    let fills: [Option<Rgb>; 5] =
+        [None, Some([31, 56, 100]), Some([36, 80, 50]), Some([100, 36, 36]), Some([150, 100, 20])];
     let mut bands = vec![];
     let mut kept = vec![];
     let mut r = 0usize;
@@ -1168,19 +1288,48 @@ fn draw(look: Look, rows: &[[String; 10]], first: usize, dice: &mut Dice) -> Dra
         // Gridlines and the row number.
         ops.line(0.0, y + height, sw, y + height, t.grid, 1.0);
         let lit = number == chosen_row;
-        if lit {
-            ops.rect(0.0, y, gutter, height, t.lit);
+        if refs {
+            if lit {
+                ops.rect(0.0, y, gutter, height, t.lit);
+            }
+            ops.text(gutter - 8.0, base, size * 0.85, &number.to_string(), t.head_text, t.font, 2, None);
         }
-        ops.text(gutter - 8.0, base, size * 0.85, &number.to_string(), t.head_text, t.font, 2, None);
-        let row: Option<[String; 10]> = if number == 1 {
+        let person = number.checked_sub(names_row + 1);
+        if twist.merged && number == 1 {
+            ops.rect(gutter + 1.0, y + 1.0, x - gutter - 2.0, height - 2.0, t.page);
+            ops.text(gutter + 300.0, base, size * 1.1, "All Customers 2026", t.text, t.font, 1, None);
+            r += 1;
+            continue;
+        }
+        if number > names_row
+            && twist.fills
+            && let Some(fill) = fills[dice.roll(5) as usize]
+        {
+            ops.rect(gutter, y, x - gutter, height, fill);
+        }
+        if numbers && number == names_row {
+            ops.rect(gutter, y, x - gutter, height, [232, 232, 232]);
+        }
+        let row: Option<[String; 10]> = if number == names_row {
             Some(std::array::from_fn(|i| all[i].heading.to_owned()))
         } else {
-            rows.get(number - 2).cloned()
+            person.and_then(|p| rows.get(p).cloned())
         };
         if let Some(cells) = &row {
-            let mut used_right = vec![];
             for (i, (x, c)) in places.iter().enumerate() {
-                let text = &cells[c.holds];
+                let mut text = cells[c.holds].clone();
+                if let Some(p) = person
+                    && c.holds == 4
+                {
+                    if blanked.contains(&p) {
+                        continue;
+                    }
+                    let next = rows.get(p + 1).map(|n| &n[4]);
+                    if twist.merged && !text.is_empty() && next == Some(&text) {
+                        merges.push((*x, y, width(c), std::mem::take(&mut text)));
+                        blanked.push(p + 1);
+                    }
+                }
                 if text.is_empty() {
                     continue;
                 }
@@ -1193,27 +1342,34 @@ fn draw(look: Look, rows: &[[String; 10]], first: usize, dice: &mut Dice) -> Dra
                         break;
                     }
                 }
-                used_right.push(reach);
-                ops.text(
-                    x + 6.0,
-                    base,
-                    size,
-                    text,
-                    t.text,
-                    t.font,
-                    0,
-                    Some([*x, y, reach - x - 2.0, height]),
-                );
+                let font = if numbers && number == names_row { "Helvetica-Bold" } else { t.font };
+                ops.text(x + 6.0, base, size, &text, t.text, font, 0, Some([*x, y, reach - x - 2.0, height]));
             }
-            if number > 1 {
-                bands.push([gutter, y, sw.min(x), y + height]);
-                kept.push(number - 2);
+            if let Some(p) = person {
+                bands.push([gutter, y, right.min(x), y + height]);
+                kept.push(p);
             }
         }
         r += 1;
     }
-    for (x, _) in &places {
-        ops.line(*x, letters, *x, tabs, t.grid, 1.0);
+    // A merged cell has no line inside, and its text is in its middle.
+    for (x, y, w, text) in &merges {
+        ops.rect(x + 1.0, y + 1.0, w - 2.0, 2.0 * height - 2.0, t.page);
+        ops.text(
+            x + 6.0,
+            y + height * 1.26,
+            size,
+            text,
+            t.text,
+            t.font,
+            0,
+            Some([*x, *y, w - 2.0, 2.0 * height]),
+        );
+    }
+    for (i, (x, _)) in places.iter().enumerate() {
+        let frozen = twist.frozen && i == 1;
+        let (c, w) = if frozen { ([140, 140, 140], 3.0) } else { (t.grid, 1.0) };
+        ops.line(*x, letters, *x, tabs, c, w);
     }
     if let Some((x, c)) = places.iter().find(|(_, c)| c.holds == chosen_column) {
         let y = grid_top + (chosen_row.saturating_sub(first)) as f64 * height;
@@ -1221,12 +1377,43 @@ fn draw(look: Look, rows: &[[String; 10]], first: usize, dice: &mut Dice) -> Dra
             ops.frame(x + 1.0, y + 1.0, width(c) - 2.0, height - 2.0, t.accent, 3.0);
         }
     }
+    if numbers {
+        // The bottom of the window, and the format pane.
+        ops.rect(0.0, tabs, sw, sh - tabs, [236, 236, 236]);
+        ops.rect(right, 120.0, sw - right, sh - 120.0, [246, 246, 246]);
+        ops.line(right, 120.0, right, sh, [200, 200, 200], 1.0);
+        let mut x = right + 30.0;
+        for tab in ["Table", "Cell", "Text", "Arrange"] {
+            ops.text(x, 170.0, 19.0, tab, [40, 40, 40], "Helvetica", 0, None);
+            x += 100.0;
+        }
+        let mut y = 240.0;
+        for line in [
+            "Table Styles",
+            "Table Options",
+            "Table Name",
+            "Title",
+            "Caption",
+            "Headers & Footer",
+            "1        0        0",
+            "Table Font Size",
+            "Gridlines",
+            "Alternating Row Color",
+            "Row & Column Size",
+            "Height 0.31 in",
+        ] {
+            ops.text(right + 30.0, y, 18.0, line, [60, 60, 60], "Helvetica", 0, None);
+            y += 64.0;
+        }
+        return Drawn { ops, size: [sw, sh], bands, kept, shown, partial, tabs, blanked };
+    }
     // Sheet tabs and the status bar.
     let bar: Rgb = if look == Look::Dark { [36, 36, 36] } else { [246, 246, 246] };
     let bar_text: Rgb = if look == Look::Dark { [210, 210, 210] } else { [60, 60, 60] };
     ops.rect(0.0, tabs, sw, sh - tabs, bar);
     ops.line(0.0, tabs, sw, tabs, t.grid, 1.0);
     let name = if look == Look::GoogleSheets { "Sheet1" } else { "Sheet 1" };
+    let size = size / z;
     ops.text(30.0, tabs + 36.0, size, "<   >", bar_text, t.font, 0, None);
     ops.text(170.0, tabs + 36.0, size, name, bar_text, t.font, 0, None);
     ops.rect(170.0, tabs + 44.0, 80.0, 3.0, t.accent);
@@ -1241,18 +1428,56 @@ fn draw(look: Look, rows: &[[String; 10]], first: usize, dice: &mut Dice) -> Dra
         0,
         None,
     );
-    ops.text(sw - 120.0, sh - 22.0, size * 0.85, "-   100%   +", bar_text, t.font, 2, None);
-    Drawn { ops, size: [sw, sh], bands, kept, shown, partial, tabs }
+    let zoom = format!("-   {:.0}%   +", 100.0 * z);
+    ops.text(sw - 120.0, sh - 22.0, size * 0.85, &zoom, bar_text, t.font, 2, None);
+    Drawn { ops, size: [sw, sh], bands, kept, shown, partial, tabs, blanked }
+}
+
+/// The same screen with more or fewer dots: everything drawn is `k` times as big.
+fn scaled(mut drawn: Drawn, k: f64) -> Drawn {
+    if (k - 1.0).abs() < 1e-9 {
+        return drawn;
+    }
+    for op in &mut drawn.ops.0 {
+        for key in ["r", "p", "clip"] {
+            if let Some(all) = op.get_mut(key).and_then(Value::as_array_mut) {
+                for v in all.iter_mut() {
+                    *v = json!(v.as_f64().unwrap_or(0.0) * k);
+                }
+            }
+        }
+        for key in ["x", "y", "s", "w"] {
+            if let Some(v) = op.get(key).and_then(Value::as_f64) {
+                op[key] = json!(v * k);
+            }
+        }
+    }
+    drawn.size = drawn.size.map(|s| (s * k).round());
+    for band in &mut drawn.bands {
+        *band = band.map(|v| v * k);
+    }
+    drawn.tabs *= k;
+    drawn
 }
 
 /// Photographs a drawn screen: where its corners land, and what the camera adds.
-fn shot(look: Look, drawn: Drawn, rows: &[[String; 10]], seed: u64, dice: &mut Dice) -> Screen {
+fn shot(
+    look: Look,
+    drawn: Drawn,
+    rows: &[[String; 10]],
+    seed: u64,
+    dice: &mut Dice,
+    twist: &Twist,
+) -> Screen {
     let [sw, sh] = drawn.size;
     let (pw, ph) = if look == Look::Portrait { (1500.0, 2000.0) } else { (2000.0, 1500.0) };
     // The owner's photo turns about 1.5 degrees and leans like a screen seen from below and the left.
-    let turn = some(dice, 0.5, 2.2) * if dice.roll(3) == 0 { -1.0 } else { 1.0 };
-    let narrow = some(dice, 0.0, 0.05);
-    let side = some(dice, -0.04, 0.04);
+    let mut turn = some(dice, 0.5, 2.2) * if dice.roll(3) == 0 { -1.0 } else { 1.0 };
+    let mut narrow = some(dice, 0.0, 0.05);
+    let mut side = some(dice, -0.04, 0.04);
+    if let Some([t, n, s]) = twist.lean {
+        (turn, narrow, side) = (t, n, s);
+    }
     let fill = some(dice, 0.95, 1.01);
     let (hw, hh) = if look == Look::Portrait {
         let hh = fill * ph / 2.0;
@@ -1293,17 +1518,27 @@ fn shot(look: Look, drawn: Drawn, rows: &[[String; 10]], seed: u64, dice: &mut D
                 cell.clear();
             }
         }
+        // A merged cell keeps its value in its first row only.
+        if drawn.blanked.contains(at) {
+            cells[4].clear();
+        }
         truth.rows.push(TruthRow { cells, cut: !whole });
     }
     truth.partial = drawn.partial.clone();
     let page = look.theme().page;
+    // In the order the dice rolled them before twists, so the photos of the tests stay the same.
+    let grid = some(dice, 0.08, 0.3);
+    let moire = [some(dice, 0.01, 0.045), some(dice, 9.0, 40.0), some(dice, -60.0, 60.0)];
+    let (blur, noise) = (1 + dice.roll(3), some(dice, 2.0, 8.0));
+    let mut light =
+        [some(dice, 0.0, pw), some(dice, 0.0, ph * 0.4), some(dice, 300.0, 900.0), some(dice, 0.0, 0.18)];
+    if twist.shadow {
+        light = [pw * 0.18, ph * 0.82, 700.0, -0.6];
+    }
     let spec = json!({
         "screen": [sw as i64, sh as i64], "background": page, "ops": drawn.ops.0,
         "photo": [pw as i64, ph as i64], "matrix": to_screen,
-        "grid": some(dice, 0.08, 0.3),
-        "moire": [some(dice, 0.01, 0.045), some(dice, 9.0, 40.0), some(dice, -60.0, 60.0)],
-        "blur": 1 + dice.roll(3), "noise": some(dice, 2.0, 8.0),
-        "light": [some(dice, 0.0, pw), some(dice, 0.0, ph * 0.4), some(dice, 300.0, 900.0), some(dice, 0.0, 0.18)],
+        "grid": grid, "moire": moire, "blur": blur, "noise": noise, "light": light,
         "bezel": [18.0, 18.0, 20.0], "desk": [some(dice, 30.0, 70.0), some(dice, 28.0, 60.0), some(dice, 26.0, 55.0)],
         "rim": some(dice, 40.0, 90.0), "quality": some(dice, 0.78, 0.9), "seed": seed + 1,
     });
@@ -1312,12 +1547,17 @@ fn shot(look: Look, drawn: Drawn, rows: &[[String; 10]], seed: u64, dice: &mut D
 
 /// A photo of a screen with invented people. `first` is the row at the top of the screen, from 1.
 pub fn screen_of(look: Look, rows: &[[String; 10]], first: usize, seed: u64) -> Screen {
+    twisted_of(look, rows, first, seed, &Twist::default())
+}
+
+/// The same, with a twist.
+pub fn twisted_of(look: Look, rows: &[[String; 10]], first: usize, seed: u64, twist: &Twist) -> Screen {
     let mut dice = Dice((seed ^ (look as u64) << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5C5E);
     for _ in 0..4 {
         dice.roll(2);
     }
-    let drawn = draw(look, rows, first, &mut dice);
-    shot(look, drawn, rows, seed, &mut dice)
+    let drawn = scaled(draw(look, rows, first, &mut dice, twist), twist.scale);
+    shot(look, drawn, rows, seed, &mut dice, twist)
 }
 
 /// The rows of people for a seed.
@@ -1451,6 +1691,80 @@ fn random_screens() {
             let jpeg = picture(look, *seed, &shot);
             wrong.extend(judge(look, *seed, &measure(&jpeg, &shot.truth), &["last_name", "first_name"]));
         }
+    }
+    for w in &wrong {
+        say!("  {w}");
+    }
+}
+
+/// Screens and photos that the reader was not tuned on: other seeds, Numbers, other pixel pitches, a strong lean the
+/// other way, coloured fills in the dark, a smaller zoom, a frozen column, merged cells and a hand's shadow.
+fn unseen() -> Vec<(&'static str, Look, u64, Twist)> {
+    let none = Twist::default();
+    vec![
+        ("seed", Look::ExcelWeb, 41, none),
+        ("seed", Look::ExcelWeb, 42, none),
+        ("seed", Look::GoogleSheets, 43, none),
+        ("seed", Look::DesktopExcel, 44, none),
+        ("seed", Look::Dark, 45, none),
+        ("seed", Look::Portrait, 46, none),
+        ("numbers", Look::Numbers, 50, none),
+        ("numbers", Look::Numbers, 51, none),
+        ("numbers-plain", Look::NumbersPlain, 52, none),
+        ("4k", Look::ExcelWeb, 53, Twist { scale: 1.6, ..none }),
+        ("1080p", Look::ExcelWeb, 54, Twist { scale: 0.8, ..none }),
+        ("keystone", Look::ExcelWeb, 55, Twist { lean: Some([-2.5, -0.12, 0.09]), ..none }),
+        ("keystone", Look::DesktopExcel, 56, Twist { lean: Some([-1.5, -0.1, -0.08]), ..none }),
+        ("dark-fills", Look::Dark, 57, Twist { fills: true, ..none }),
+        ("dark-fills", Look::Dark, 58, Twist { fills: true, ..none }),
+        ("zoom70", Look::ExcelWeb, 59, Twist { zoom: 0.7, ..none }),
+        ("zoom70", Look::DesktopExcel, 60, Twist { zoom: 0.7, ..none }),
+        ("frozen", Look::ExcelWeb, 61, Twist { frozen: true, ..none }),
+        ("merged", Look::ExcelWeb, 62, Twist { merged: true, ..none }),
+        ("merged", Look::ExcelWeb, 63, Twist { merged: true, ..none }),
+        ("shadow", Look::ExcelWeb, 64, Twist { shadow: true, ..none }),
+    ]
+}
+
+/// Photos that once went wrong: in Numbers "Member ID ZIP Code" read as one name and the IDs went into the zip
+/// column; with the first row numbers cut off or too small no list was found; a strong lean put cities into the
+/// empty column beside them; and a state was read in Cyrillic letters, all without a mark.
+#[test]
+fn photos_the_reader_was_not_tuned_on_have_no_silent_mistake() {
+    let mut wrong = vec![];
+    for (name, look, seed, twist) in unseen() {
+        if ![50, 56, 57, 59].contains(&seed) {
+            continue;
+        }
+        vision::test::tape::part(&format!("unseen_{name}_{look:?}_{seed}"));
+        let shot = twisted_of(look, &rows_of(seed), 1, seed, &twist);
+        let jpeg = vision::test::screen(&shot.spec);
+        wrong.extend(judge(look, seed, &measure(&jpeg, &shot.truth), &["last_name", "first_name"]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Measures the unseen screens: SCAN_TWISTS=numbers,4k picks some.
+#[test]
+#[ignore = "reads many pages, to measure"]
+fn unseen_screens() {
+    let pick = std::env::var("SCAN_TWISTS").ok();
+    let mut wrong = vec![];
+    for (name, look, seed, twist) in unseen() {
+        if pick.as_ref().is_some_and(|p| !p.split(',').any(|n| n == name)) {
+            continue;
+        }
+        vision::test::tape::part(&format!("unseen_{name}_{look:?}_{seed}"));
+        let rows = rows_of(seed);
+        let shot = twisted_of(look, &rows, 1, seed, &twist);
+        let jpeg = vision::test::screen(&shot.spec);
+        if let Ok(dir) = std::env::var("SCAN_SCREEN_SAVE") {
+            std::fs::write(format!("{dir}/unseen-{name}-{look:?}-{seed}.jpg"), &jpeg).unwrap();
+        }
+        say!("== {name}");
+        let fields: &[&str] =
+            if twist.frozen { &["last_name", "zip", "city"] } else { &["last_name", "first_name"] };
+        wrong.extend(judge(look, seed, &measure(&jpeg, &shot.truth), fields));
     }
     for w in &wrong {
         say!("  {w}");
