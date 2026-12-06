@@ -76,8 +76,8 @@ pub(super) enum Arg {
 pub(super) enum Move {
     /// A call with arguments made up for the tool's schema.
     Make(&'static str, Arg),
-    /// A call with these arguments as written. `{s}`, `{f}`, `{p}` and `{e}` become the latest handle of that
-    /// kind in the request, as a model echoes them.
+    /// A call with these arguments as written. A prefix in braces, such as `{s}` or `{pt}`, becomes the latest
+    /// handle of that kind in the request, as a model echoes it.
     Call(&'static str, String),
     /// An answer, which ends the turn.
     Answer(String),
@@ -156,13 +156,10 @@ impl Model {
             None => vec![event(json!({ "content": "Done." }), "stop")],
             Some(Move::Answer(text)) => vec![event(json!({ "content": text }), "stop")],
             Some(Move::Call(tool, args)) => {
-                let mut args = args;
-                for prefix in ["s", "f", "p", "e"] {
-                    let slot = format!("{{{prefix}}}");
-                    if args.contains(&slot) {
-                        args = args.replace(&slot, &latest(&request, prefix).unwrap_or_default());
-                    }
-                }
+                static SLOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([a-z]{1,3})\}").unwrap());
+                let args = SLOT
+                    .replace_all(&args, |c: &regex::Captures| latest(&request, &c[1]).unwrap_or_default())
+                    .into_owned();
                 let fits = registry()
                     .iter()
                     .find(|t| t.name == tool)
@@ -710,6 +707,11 @@ pub(super) struct Swept {
     pub last4s: Vec<String>,
 }
 
+/// Each filter of `find` with every value it takes, for the plain kinds and the app-state ones.
+pub(super) fn filter_samples() -> Vec<(&'static str, &'static str, Value)> {
+    [tools::kinds::filter_samples(), tools::app::filter_samples()].concat()
+}
+
 /// Arguments each tool accepts, so every tool runs at least once past its checks whatever the generator
 /// draws. A new tool needs one here.
 fn example(tool: &str) -> &'static str {
@@ -820,6 +822,17 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
         let round = n * 2 / SWEPT.len();
         let chip = (round % 2 == 1).then(|| CHIPPED[n % CHIPPED.len()]);
         converse(&model, chip, chunk, n);
+    }
+    // Every filter with every value it takes, once without a person and once about one.
+    let filtered: Vec<Move> = filter_samples()
+        .into_iter()
+        .map(|(kind, name, value)| {
+            Move::Call("find", json!({ "kind": kind, "where": [{ name: value }] }).to_string())
+        })
+        .collect();
+    for (n, chunk) in filtered.chunks(3).enumerate() {
+        converse(&model, None, chunk, n);
+        converse(&model, Some(CHIPPED[n % CHIPPED.len()]), chunk, n);
     }
     Swept { chats: model.bodies(), others, calls, ends, last4s }
 }
@@ -933,6 +946,16 @@ fn check(swept: &Swept, v: Variant, restricted: bool) {
         {
             accepted.insert(c.made.tool);
         }
+    }
+    // Every filter value written out in full, not as a handle slot, is one `find` reads past its checks.
+    for (kind, name, value) in filter_samples() {
+        let args = json!({ "kind": kind, "where": [{ name: value }] }).to_string();
+        if args.contains("\"{") {
+            continue;
+        }
+        let read =
+            swept.calls.iter().any(|c| c.made.args == args && c.result["error"] != json!("invalid_input"));
+        assert!(read, "find never read {args}");
     }
     for tool in SWEPT {
         let tried: Vec<String> = swept

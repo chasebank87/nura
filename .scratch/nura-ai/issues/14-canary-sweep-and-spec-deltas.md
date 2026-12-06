@@ -82,3 +82,11 @@ Deviations and readings:
 - Each sweep takes about 9 seconds in a debug build. The two vaults are swept on two threads at once.
 - `transport::cancel_all` takes a test-only write lock, `CANCELS`, and each sweep turn holds the read side. Without it, another test that turns the assistant off cancels sweep turns when the whole suite runs in parallel. Builds outside tests are unchanged.
 - Results: 1145 passed and 9 ignored in the full lib suite. clippy with `-D warnings` and `cargo fmt --check` are clean. The frontend wasn't touched.
+
+### 2026-12-06: review fixes
+
+An OCR review of eff6f50 found three Medium issues. All three are fixed:
+
+- The byte-identical check couldn't catch a request ordered by a Local value, because the two vaults numbered their values the same way and so sorted the same. Vault B now numbers its names, phones, emails, ids, sealed values and free text downward, so any sort by them comes out reversed. Both sweeps still send identical bytes. `the_two_vaults_sort_their_values_in_opposite_orders` checks the reversal.
+- The argument generator didn't reach "every filter value". Its loose values often missed the closed vocabularies (`D-SNP` against `d_snp`, for example), so most filters ended at `invalid_input`. `kinds::filter_samples` and `app::filter_samples` (tests only) now list each filter with every value it takes. The sweep runs each one through `find`, once without a person and once about one. A check confirms that each value written out in full gets past `find`'s input checks. A handle value is a `{prefix}` slot that the scripted model fills from the conversation, the same way `{s}` already worked.
+- `proposal.md` listed AI as out of scope next to the new bullet that adds the assistant. It now says "AI beyond the assistant".

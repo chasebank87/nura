@@ -1245,6 +1245,41 @@ impl Records {
     }
 }
 
+/// Each filter of the closed set with every value it takes, as `(kind, name, value)`, for the canary sweep.
+/// A handle is written `{prefix}`, such as `{pt}`, for the sweep to fill from the conversation.
+#[cfg(test)]
+pub(in crate::ai) fn filter_samples() -> Vec<(&'static str, &'static str, Value)> {
+    let words = |all: &[&str]| all.iter().map(|w| json!(w)).collect::<Vec<_>>();
+    let handle = |p: Prefix| json!(format!("{{{}}}", p.text()));
+    let mut out = vec![];
+    for def in DEFS {
+        let values: Vec<Value> = match def.arg {
+            Arg::Words(all) => words(all),
+            Arg::Handle(prefixes) => prefixes.iter().map(|p| handle(*p)).collect(),
+            Arg::When => {
+                words(&["today", "yesterday", "last_7_days", "last_30_days", "2026-11", "ytd", "py2026"])
+            }
+            Arg::Period => words(&["2026-11", "2026-q4", "ytd", "py2026"]),
+            Arg::Flag => vec![json!(true), json!(false)],
+            Arg::Year => vec![json!(2026), json!(2027)],
+            Arg::County => words(&["39165", "39061", "unknown"]),
+            Arg::State => words(&["OH"]),
+            Arg::Zip3 => words(&["450"]),
+            Arg::T65 => vec![json!({ "within_months": 1 }), json!({ "within_months": 12 }), json!("2027-01")],
+            Arg::Days(all) => all.iter().map(|n| json!(n)).collect(),
+            Arg::Plan => vec![json!("H0001-002-000"), handle(Prefix::Plan)],
+            Arg::Interest => [words(CATS), vec![handle(Prefix::PlanType)]].concat(),
+            Arg::EventWhen => {
+                words(&["today", "this_week", "next_14_days", "next_90_days", "last_30_days", "2026-11"])
+            }
+        };
+        for kind in def.kinds {
+            out.extend(values.iter().map(|v| (kind.name(), def.name, v.clone())));
+        }
+    }
+    out
+}
+
 /// The where-schema: one filter per item, `{name: value}`, each name of the closed set. The schema names
 /// the filters only, to keep every request small; `parse_filter` checks each value against its filter's
 /// closed form and refuses anything else with `invalid_input`.

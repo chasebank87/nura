@@ -17,7 +17,7 @@ The app must not erase Social Security numbers or Medicare IDs on edit, show mad
 - Use a dark mauve look built with shadcn-svelte, as a soft, playful interface with a companion character, Nura. Nura is the mascot and also an assistant that reports figures the app computed. Avoid stacked modals and alert boxes.
 - Leave out voice, admin, session, health-check and debug screens. The assistant's chat and web research are the only features that use the network, under the egress boundary in `.scratch/nura-ai/adr-privacy-boundary.md`.
 
-Out of scope: importing from an online service, other platforms, sync, multiple users, mobile, AI, payment and chargeback records, calendar sync, recurring tasks, and sending email or messages.
+Out of scope: importing from an online service, other platforms, sync, multiple users, mobile, AI beyond the assistant, payment and chargeback records, calendar sync, recurring tasks, and sending email or messages.
 
 An earlier version of this change had an online importer. It was removed before any real vault existed. It was the only feature that connected, so without it the app never uses the network and needs no HTTP or TLS client. Records are added by hand or from a customer CSV file. A later change adds printout scanning.
 

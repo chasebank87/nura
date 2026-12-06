@@ -1635,6 +1635,23 @@ const FILTERS: &[(AppKind, &str, Takes)] = &[
     (AppKind::Recent, "which", Takes::Words(&["pins", "recent"])),
 ];
 
+/// Each filter of the app-state kinds with every value it takes, as `(kind, name, value)`, for the canary
+/// sweep.
+#[cfg(test)]
+pub(in crate::ai) fn filter_samples() -> Vec<(&'static str, &'static str, Value)> {
+    let mut out = vec![];
+    for (kind, name, takes) in FILTERS {
+        let values: Vec<Value> = match takes {
+            Takes::Words(all) => all.iter().map(|w| json!(w)).collect(),
+            Takes::Flag => vec![json!(true), json!(false)],
+            Takes::When => ["today", "last_7_days", "2026-11", "ytd"].map(|w| json!(w)).to_vec(),
+            Takes::Days(all) => all.iter().map(|n| json!(n)).collect(),
+        };
+        out.extend(values.into_iter().map(|v| (kind.name(), *name, v)));
+    }
+    out
+}
+
 /// Every filter name of the app-state kinds, for the `where` schema.
 pub fn filter_names() -> impl Iterator<Item = &'static str> {
     FILTERS.iter().map(|(_, name, _)| *name)
