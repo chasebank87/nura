@@ -117,6 +117,9 @@ impl Read {
     }
 }
 
+/// Names of columns for the town and the state of an address.
+const PLACES: [(&str, &[&str]); 2] = [("city", &["city", "town"]), ("state", &["state", "st"])];
+
 /// Suggests a field for each column. Secret columns get none.
 pub fn guess(group: &Group) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = vec![None; group.headings.len()];
@@ -146,6 +149,23 @@ pub fn guess(group: &Group) -> Vec<Option<String>> {
                 .filter(|f| !secret && used.insert(*f))
                 .map(str::to_owned);
         }
+        // A spreadsheet print has no role for where people live, so those columns take the names an import knows.
+        let csv = csv::guess(&group.headings);
+        for (at, field) in out.iter_mut().enumerate() {
+            if field.is_some()
+                || group.secret[at]
+                || sheet::role(&group.headings[at]).is_some_and(|r| r != Role::Other)
+            {
+                continue;
+            }
+            let heading = plain(&group.headings[at]);
+            let named = ["zip", "address"].into_iter().find(|f| csv.get(*f) == Some(&at)).or_else(|| {
+                PLACES.iter().find(|(_, names)| names.contains(&heading.as_str())).map(|(f, _)| *f)
+            });
+            if let Some(found) = named.filter(|f| used.insert(*f)) {
+                *field = Some(found.to_owned());
+            }
+        }
         return out;
     }
     if group.kind == Kind::Manual && group.headings.iter().all(|h| h.starts_with("Column ")) {
@@ -157,8 +177,8 @@ pub fn guess(group: &Group) -> Vec<Option<String>> {
         ("name", &["member", "membername", "insured", "insuredname", "policyholder", "beneficiary"]),
         ("phone", &["phoneno", "cellphone", "homephone", "primaryphone", "tel", "phone1"]),
         ("address", &["addr", "address1", "homeaddress"]),
-        ("city", &["city", "town"]),
-        ("state", &["state", "st"]),
+        PLACES[0],
+        PLACES[1],
         ("birth_date", &["birth", "bdate", "dateofbirthdob"]),
     ];
     let mut used = BTreeSet::new();
@@ -986,6 +1006,27 @@ mod tests {
         let cells = [cell("Ann Lee", 1.0), cell(text, 1.0)];
         let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
         all.into_iter().find(|r| r.field == field).unwrap()
+    }
+
+    /// Invented headings of a spreadsheet print. Where people live has no sheet role, so the import names count.
+    #[test]
+    fn a_spreadsheet_print_guesses_zip_and_address_columns() {
+        let sheet = |headings: &[&str], secret: Vec<bool>| Group {
+            kind: Kind::Sheet,
+            headings: headings.iter().map(|h| (*h).to_owned()).collect(),
+            secret,
+        };
+        let group = sheet(&["Last Name", "First Name", "Zip Code", "City"], vec![false; 4]);
+        let found: Vec<Option<String>> = guess(&group);
+        assert_eq!(
+            found.iter().map(|m| m.as_deref()).collect::<Vec<_>>(),
+            [Some("last_name"), Some("first_name"), Some("zip"), Some("city")]
+        );
+        let group = sheet(&["Member Name", "Street Address", "ST", "Zip"], vec![false, false, false, true]);
+        assert_eq!(
+            guess(&group).iter().map(|m| m.as_deref()).collect::<Vec<_>>(),
+            [Some("name"), Some("address"), Some("state"), None]
+        );
     }
 
     /// Invented people. The page shows where the first name ends, and an edit leaves it to the saving rules.
