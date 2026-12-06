@@ -19,7 +19,7 @@ use tauri::{Manager, test::MockRuntime};
 
 use super::classes::{self, Class, Key, PURGED, register};
 use crate::{
-    ai::{insights, transport},
+    ai::{self, insights, transport},
     app::Shared,
     error::Result,
     records::{
@@ -101,6 +101,14 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("scan_devices_close", "needs scanner hardware; no vault write"),
     ("scan_scanner_start", "needs scanner hardware; writes device-only scan tables"),
     ("scan_camera", "needs a camera; writes device-only scan tables"),
+    ("ai_key_connect", "opens the system browser; keeps a verifier in Swift's memory only; no vault access"),
+    (
+        "ai_key_save",
+        "asks openrouter.ai and writes this device's Keychain; ai::key::tests run `key::save` on a fake; no \
+         vault write",
+    ),
+    ("ai_key_status", "asks openrouter.ai; reads the Keychain only; no vault access"),
+    ("ai_key_remove", "deletes a Keychain item; no vault access"),
 ];
 
 const PHRASE: &str = "orchard teacup sunday";
@@ -695,6 +703,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.write("insights_set", insights::insights_set(st(), false));
     run.write("insights_set", insights::insights_set(st(), true));
     run.ok("ai_turn", transport::ai_turn(st(), "no-turn".into()));
+    run.ok("ai_enabled_set", ai::ai_enabled_set(st(), false));
     let week = week.current.map(|w| w.week).unwrap_or_default();
     run.any("insights_members", insights::insights_members(st(), week, "turning_sixty_five".into()));
     run.ok("search", commands::search(st(), "Ann".into()));

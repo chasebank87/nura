@@ -4,7 +4,7 @@ import Security
 // The assistant's network code. It reaches one host, on five fixed routes, and only for bodies that
 // src/ai/transport.rs hands it, which only src/ai/outbound.rs can build. Swift moves bytes: it adds the
 // key from this device's Keychain and the title header, and returns what came back. No cookies, no
-// cache, no stored credentials, no redirects.
+// cache, no stored credentials, no redirects. The key itself lives in AiKey.swift.
 
 private let host = "openrouter.ai"
 private let scheme = "https"
@@ -26,8 +26,9 @@ private let bodyTooLarge: Int32 = -6
 private let noKey: Int32 = -7
 private let cancelled: Int32 = -8
 
-// The routes that may be asked for. These match `Route` in transport.rs. The code exchange carries
-// no key; ticket 09 calls it from Swift. Only the model list has a query, and only this fixed one.
+// The routes that may be asked for. These match `Route` in transport.rs, apart from the code exchange,
+// which carries no key and which this file runs itself (`ns_ai_key_exchange`). Only the model list has a
+// query, and only this fixed one.
 private let chat = "/api/v1/chat/completions"
 private let exchange = "/api/v1/auth/keys"
 private let modelsQuery = "supported_parameters=tools,structured_outputs&zdr=true"
@@ -67,33 +68,6 @@ private func address(_ method: String, _ target: String) -> URL? {
     parts.percentEncodedQuery = query
     guard let url = parts.url, allowed(method, url) else { return nil }
     return url
-}
-
-// MARK: the key
-
-// The key lives in this device's Keychain, never in iCloud Keychain, the vault or Rust. Ticket 09's
-// AiKey.swift writes the item; this file only reads it, at the moment a request needs it.
-
-private let keyService = "com.chasebank87.nura.openrouter"
-private let keyAccount = "key"
-
-private func storedKey() -> String? {
-    var query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: keyService,
-        kSecAttrAccount as String: keyAccount,
-        kSecAttrSynchronizable as String: false,
-        kSecReturnData as String: true,
-        kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    #if os(macOS)
-    query[kSecUseDataProtectionKeychain as String] = true
-    #endif
-    var found: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data,
-        let key = String(data: data, encoding: .utf8), !key.isEmpty
-    else { return nil }
-    return key
 }
 
 // MARK: the transfer
@@ -260,6 +234,56 @@ public func nsAiRedirectOutcome() -> Int32 {
 
 // MARK: the request
 
+/// What one request ended with: the HTTP status or a negative outcome above, the Retry-After seconds or
+/// -1, and up to 64 KB of a failed reply's body.
+private struct Ended {
+    var status: Int32
+    var retryAfter: Int32 = -1
+    var error = Data()
+}
+
+/// Sends one request and blocks until it ends. `bearer` is the key to send, if any. `id` names it for
+/// `ns_ai_cancel`. A 200 reply's bytes go to `chunk` as they arrive.
+private func send(
+    _ id: UInt64, _ method: String, _ url: URL, _ body: Data?, bearer: String?, _ context: UnsafeMutableRawPointer?,
+    _ chunk: @escaping AiChunk
+) -> Ended {
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.httpShouldHandleCookies = false
+    request.setValue("Nura", forHTTPHeaderField: "User-Agent")
+    request.setValue("Nura", forHTTPHeaderField: "X-OpenRouter-Title")
+    if let bearer {
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+    }
+    if let body, !body.isEmpty {
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let transfer = Transfer(method: method, context: context, chunk: chunk)
+    let open = session(transfer)
+    let task = open.dataTask(with: request)
+    runningLock.lock()
+    let early = cancelledEarly.remove(id) != nil
+    if !early { running[id] = (transfer, task) }
+    runningLock.unlock()
+    if early {
+        open.invalidateAndCancel()
+        return Ended(status: cancelled)
+    }
+    task.resume()
+    transfer.done.wait()
+    runningLock.lock()
+    running[id] = nil
+    runningLock.unlock()
+    open.invalidateAndCancel()
+    transfer.lock.lock()
+    defer { transfer.lock.unlock() }
+    guard transfer.outcome == 0 else { return Ended(status: transfer.outcome, retryAfter: transfer.retryAfter) }
+    let status = transfer.status == 0 ? failed : transfer.status
+    return Ended(status: status, retryAfter: transfer.retryAfter, error: status == 200 ? Data() : transfer.error)
+}
+
 /// Sends one request and blocks until it ends, for up to 180 seconds. `id` names it for `ns_ai_cancel`.
 /// `target` is a listed path, with the model list's fixed query.
 /// A 200 reply's bytes go to `chunk` as they arrive. Any other status keeps up to 64 KB of its body,
@@ -276,60 +300,93 @@ public func nsAiRequest(
     errorLen.pointee = 0
     let method = String(cString: method)
     let target = String(cString: target)
-    guard let url = address(method, target) else { return nil }
+    // The code exchange runs only through `ns_ai_key_exchange`, which never hands the key to Rust.
+    guard let url = address(method, target), url.path != exchange else { return nil }
     // A POST carries a body and a GET none.
     guard (method == "POST") == (bodyLen > 0), bodyLen >= 0, bodyLen == 0 || body != nil else { return nil }
     guard bodyLen <= limitOut else {
         status.pointee = bodyTooLarge
         return nil
     }
-    var request = URLRequest(url: url)
-    request.httpMethod = method
-    request.httpShouldHandleCookies = false
-    request.setValue("Nura", forHTTPHeaderField: "User-Agent")
-    request.setValue("Nura", forHTTPHeaderField: "X-OpenRouter-Title")
-    if url.path != exchange {
-        guard let key = storedKey() else {
-            status.pointee = noKey
-            return nil
-        }
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-    }
-    if let body, bodyLen > 0 {
-        request.httpBody = Data(bytes: body, count: bodyLen)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    }
-    let transfer = Transfer(method: method, context: context, chunk: chunk)
-    let open = session(transfer)
-    let task = open.dataTask(with: request)
-    runningLock.lock()
-    let early = cancelledEarly.remove(id) != nil
-    if !early { running[id] = (transfer, task) }
-    runningLock.unlock()
-    if early {
-        open.invalidateAndCancel()
-        status.pointee = cancelled
+    guard let key = aiKeyRead() else {
+        status.pointee = noKey
         return nil
     }
-    task.resume()
-    transfer.done.wait()
-    runningLock.lock()
-    running[id] = nil
-    runningLock.unlock()
-    open.invalidateAndCancel()
-    transfer.lock.lock()
-    defer { transfer.lock.unlock() }
-    retryAfter.pointee = transfer.retryAfter
-    guard transfer.outcome == 0 else {
-        status.pointee = transfer.outcome
-        return nil
-    }
-    status.pointee = transfer.status == 0 ? failed : transfer.status
-    let error = transfer.error
-    guard transfer.status != 200, !error.isEmpty,
-        let out = malloc(error.count)?.assumingMemoryBound(to: UInt8.self)
+    let data = body.map { Data(bytes: $0, count: bodyLen) }
+    let ended = send(id, method, url, data, bearer: key, context, chunk)
+    status.pointee = ended.status
+    retryAfter.pointee = ended.retryAfter
+    guard ended.status > 0, ended.status != 200, !ended.error.isEmpty,
+        let out = malloc(ended.error.count)?.assumingMemoryBound(to: UInt8.self)
     else { return nil }
-    error.copyBytes(to: out, count: error.count)
-    errorLen.pointee = error.count
+    ended.error.copyBytes(to: out, count: ended.error.count)
+    errorLen.pointee = ended.error.count
     return out
+}
+
+// MARK: connecting a key
+
+// The code exchange and the check of a new key. Their replies hold a key, so they stay here: the exchange
+// keeps its key in AiKey.swift's memory, and the check hands Rust only the key's limits.
+
+private let noVerifier: Int32 = -9
+private let malformed: Int32 = -10
+
+/// Collects a reply's bytes in Swift.
+private final class Collected {
+    var data = Data()
+}
+
+private let collect: AiChunk = { context, bytes, len in
+    guard let context, let bytes, len > 0 else { return }
+    let box = Unmanaged<Collected>.fromOpaque(context).takeUnretainedValue()
+    if box.data.count + len <= Int(limitIn) { box.data.append(bytes, count: len) }
+}
+
+/// A one-off request whose whole reply stays in Swift.
+private func fetch(_ method: String, _ target: String, _ body: Data?, bearer: String?) -> (Int32, Data) {
+    guard let url = address(method, target) else { return (refusedRoute, Data()) }
+    let box = Collected()
+    let context = Unmanaged.passUnretained(box).toOpaque()
+    let ended = withExtendedLifetime(box) { send(0, method, url, body, bearer: bearer, context, collect) }
+    return (ended.status, ended.status == 200 ? box.data : Data())
+}
+
+/// Trades the code the user pasted for a key, with the verifier of the sign-in this device started. The
+/// key waits in memory for its check; it never reaches Rust. Returns 200 when a key waits, the HTTP status
+/// of a refused code, -9 when no sign-in was started, -10 for a reply with no key, or another outcome.
+@_cdecl("ns_ai_key_exchange")
+public func nsAiKeyExchange(_ bytes: UnsafePointer<UInt8>?, _ len: Int) -> Int32 {
+    guard let bytes, len > 0, let code = String(bytes: UnsafeBufferPointer(start: bytes, count: len), encoding: .utf8)
+    else { return malformed }
+    guard let verifier = aiKeyVerifier() else { return noVerifier }
+    let request: [String: String] = ["code": code, "code_verifier": verifier, "code_challenge_method": "S256"]
+    guard let body = try? JSONSerialization.data(withJSONObject: request) else { return malformed }
+    let (status, reply) = fetch("POST", exchange, body, bearer: nil)
+    guard status == 200 else { return status }
+    guard let json = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
+        let key = json["key"] as? String, !key.isEmpty
+    else { return malformed }
+    aiKeyStage(key, exchanged: true)
+    return 200
+}
+
+/// Asks OpenRouter about the key that waits for its check, with that key. A 200 hands Rust only the key's
+/// limits and kind, as JSON with `limit`, `limit_remaining`, `limit_reset`, `expires_at` and
+/// `is_management_key`. Returns the HTTP status or an outcome; -7 when no key waits.
+@_cdecl("ns_ai_key_check")
+public func nsAiKeyCheck(_ context: UnsafeMutableRawPointer?, _ out: AiChunk) -> Int32 {
+    guard let key = aiKeyStaged() else { return noKey }
+    let (status, reply) = fetch("GET", "/api/v1/key", nil, bearer: key)
+    guard status == 200 else { return status }
+    guard let json = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
+        let data = json["data"] as? [String: Any]
+    else { return malformed }
+    var kept: [String: Any] = [:]
+    for name in ["limit", "limit_remaining", "limit_reset", "expires_at", "is_management_key"] {
+        kept[name] = data[name] ?? NSNull()
+    }
+    guard let text = try? JSONSerialization.data(withJSONObject: kept) else { return malformed }
+    text.withUnsafeBytes { raw in out(context, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
+    return 200
 }

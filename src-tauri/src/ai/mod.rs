@@ -10,6 +10,7 @@
 //! - `insights` builds the weekly digest on the device, with the assistant on or off.
 //! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back. Nothing calls
 //!   it yet; the agent loop will.
+//! - `key` connects this device's OpenRouter key, which lives only in its Keychain.
 
 pub mod age;
 pub mod agg;
@@ -17,6 +18,7 @@ pub mod compliance;
 pub mod egress;
 pub mod handles;
 pub mod insights;
+pub mod key;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;
@@ -30,7 +32,11 @@ pub mod wire;
 
 use rusqlite::Connection;
 
-use crate::{error::Result, records::settings};
+use crate::{
+    app::{App, write},
+    error::Result,
+    records::settings,
+};
 
 /// The setting that turns the assistant on. It stays on this device, so each device opts in on its own.
 pub const ENABLED: &str = "ai.enabled";
@@ -38,6 +44,26 @@ pub const ENABLED: &str = "ai.enabled";
 /// Whether the user turned the assistant on for this device. A missing or unknown value means off.
 pub fn enabled(db: &Connection) -> Result<bool> {
     Ok(settings::get(db, ENABLED)?.as_deref() == Some("1"))
+}
+
+/// Turns the assistant on or off for this device. Off cancels running turns, and keeps the key and every
+/// conversation and insight.
+pub fn turn(db: &Connection, on: bool) -> Result<()> {
+    settings::set(db, ENABLED, if on { "1" } else { "0" })?;
+    if !on {
+        transport::cancel_all();
+    }
+    Ok(())
+}
+
+/// The assistant's switch. The page asks for consent before it turns it on.
+#[tauri::command]
+pub async fn ai_enabled_set(shared: App<'_>, on: bool) -> Result<bool> {
+    write(&shared, move |db| {
+        turn(db, on)?;
+        enabled(db)
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -250,6 +250,72 @@ fn a_host_outside_the_table_fails_the_check() {
     assert_eq!(wrong_hosts(&[cms]), [("swift/shared/AiRequest.swift", set(&[]))], "a missing file fails");
 }
 
+/// The Rust file that connects the OpenRouter key, and the Swift files behind it.
+const AI_KEY: &str = "src/ai/key.rs";
+const AI_KEY_SWIFT: &str = "swift/shared/AiKey.swift";
+
+/// Each file other than the key module and its Swift files that names the key bridge.
+fn reaches_the_key_bridge(files: &[(String, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, _)| path != AI_KEY && path != AI_KEY_SWIFT && path != AI_REQUEST)
+        .filter(|(_, text)| text.contains("ns_ai_key_"))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn only_the_key_module_reaches_the_keychain_item() {
+    let all = all();
+    assert!(all.iter().any(|(path, text)| path == AI_KEY && text.contains("fn ns_ai_key_commit(")));
+    assert_eq!(reaches_the_key_bridge(&all), Vec::<String>::new());
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files =
+        [file(AI_KEY, "ns_ai_key_check"), file("src/ai/agent.rs", "unsafe { ns_ai_key_check(c, f) }")];
+    assert_eq!(reaches_the_key_bridge(&files), ["src/ai/agent.rs"]);
+    // AiKey.swift opens the sign-in page in the browser and makes no request, so it isn't in `NETWORK`.
+    let (_, swift) = all.iter().find(|(path, _)| path == AI_KEY_SWIFT).expect("the key file is checked");
+    assert!(!is_network_file(AI_KEY_SWIFT));
+    assert_eq!(hosts(swift), BTreeSet::from(["openrouter.ai".to_owned()]));
+    assert!(swift.contains("kSecAttrAccessibleWhenUnlockedThisDeviceOnly"));
+    assert!(swift.contains("kSecAttrSynchronizable as String: false"));
+    assert!(swift.contains("kSecUseDataProtectionKeychain"));
+}
+
+/// The words of an HTTP credential header. Written in halves so this file doesn't hold them.
+fn header_words() -> [String; 2] {
+    [format!("{}{}", "Author", "ization"), format!("{}{}", "Bea", "rer")]
+}
+
+/// Each Rust file that names a credential header. Swift adds the key; Rust never sees it.
+fn credential_headers(files: &[(String, String)]) -> Vec<(String, String)> {
+    let words = header_words();
+    let mut out = vec![];
+    for (path, text) in files.iter().filter(|(path, _)| path.starts_with("src/")) {
+        out.extend(words.iter().filter(|w| text.contains(w.as_str())).map(|w| (path.clone(), w.clone())));
+    }
+    out
+}
+
+#[test]
+fn no_rust_file_names_a_credential_header() {
+    assert_eq!(credential_headers(&all()), []);
+    let [auth, bearer] = header_words();
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file("src/ai/transport.rs", &format!("headers.insert(\"{auth}\", key)")),
+        file("src/ai/agent.rs", &format!("let h = \"{bearer} \";")),
+        file(
+            "swift/shared/AiRequest.swift",
+            &format!("\"{bearer} \\(key)\", forHTTPHeaderField: \"{auth}\""),
+        ),
+    ];
+    assert_eq!(
+        credential_headers(&files),
+        [("src/ai/transport.rs".to_owned(), auth), ("src/ai/agent.rs".to_owned(), bearer)]
+    );
+}
+
 /// Network crates in the tree, with why each one can't be left out. Everything else is refused.
 const UNAVOIDABLE: &[(&str, &str)] = &[
     (

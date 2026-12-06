@@ -486,6 +486,30 @@ pub fn memory() -> Connection {
     db
 }
 
+/// Every text and blob value in every table, with its table, for tests that a value is stored nowhere.
+#[cfg(test)]
+pub fn every_value(db: &Connection) -> Vec<(String, Vec<u8>)> {
+    use rusqlite::types::Value;
+    let mut tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
+    let names: Vec<String> = tables.query_map([], |r| r.get(0)).unwrap().map(|t| t.unwrap()).collect();
+    let mut out = vec![];
+    for table in names {
+        let mut query = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let width = query.column_count();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for at in 0..width {
+                match row.get::<_, Value>(at).unwrap() {
+                    Value::Text(text) => out.push((table.clone(), text.into_bytes())),
+                    Value::Blob(blob) => out.push((table.clone(), blob)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A closed vault at the schema before sync, with one customer, for migration tests.
 #[cfg(test)]
 pub fn make_previous(path: &Path, key: &Key) {

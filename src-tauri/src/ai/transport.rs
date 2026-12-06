@@ -225,18 +225,7 @@ impl Transport for OpenRouter {
             unsafe { ns_ai_free(error) };
             out
         };
-        let failure = match status {
-            -2 => Some(Failure::Redirect),
-            -3 => Some(Failure::ResponseTooLarge),
-            -4 => Some(Failure::Timeout),
-            -5 => Some(Failure::Refused),
-            -6 => Some(Failure::BodyTooLarge),
-            -7 => Some(Failure::NoKey),
-            -8 => Some(Failure::Cancelled),
-            s if s <= 0 || s > i32::from(u16::MAX) => Some(Failure::Offline),
-            _ => None,
-        };
-        if let Some(failure) = failure {
+        if let Some(failure) = swift_failure(status) {
             return Err(failure);
         }
         Ok(Reply { status: status as u16, retry_after: u32::try_from(retry_after).ok(), error })
@@ -248,9 +237,25 @@ impl Transport for OpenRouter {
     }
 }
 
+/// The failure for one of AiRequest.swift's own outcomes, or `None` for an HTTP status.
+pub(super) fn swift_failure(status: i32) -> Option<Failure> {
+    match status {
+        -2 => Some(Failure::Redirect),
+        -3 => Some(Failure::ResponseTooLarge),
+        -4 => Some(Failure::Timeout),
+        -5 => Some(Failure::Refused),
+        -6 => Some(Failure::BodyTooLarge),
+        -7 => Some(Failure::NoKey),
+        -8 => Some(Failure::Cancelled),
+        -10 => Some(Failure::Malformed),
+        s if s <= 0 || s > i32::from(u16::MAX) => Some(Failure::Offline),
+        _ => None,
+    }
+}
+
 /// The fixed code for a reply that isn't a 200, from its status and the code in its error body. The body
 /// is read here and nowhere else.
-fn status_failure(status: u16, error: &[u8]) -> Failure {
+pub(super) fn status_failure(status: u16, error: &[u8]) -> Failure {
     let body: Value = serde_json::from_slice(error).unwrap_or(Value::Null);
     let error = &body["error"];
     let code_is = |want: &str| error["code"].as_str() == Some(want);
