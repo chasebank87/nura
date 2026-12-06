@@ -14,29 +14,29 @@
 /** Tests whose names contain one of these read with Vision and take turns. */
 export const VISION = ["scan::tests::", "scan::print::", "scan::print_random::", "scan::print_screen::"];
 
-/** Seconds that a test took on a macos-15 CI runner, two processes at once. The split only needs them roughly right. */
+/** Seconds that a test took on a CI runner, the slower of macos-15 and macos-15-intel, three processes at once
+ * (CI run 47632780531). The split only needs them roughly right. */
 export const COST: Record<string, number> = {
-  "scan::print_screen::photos_the_reader_was_not_tuned_on_have_no_silent_mistake": 300,
-  "scan::print_screen::a_photo_of_a_dark_screen_reads_like_paper": 300,
-  "scan::print::tests::a_hard_spreadsheet_print_is_read_without_a_silent_mistake": 265,
-  "scan::print_screen::a_scrolled_photo_goes_on_under_the_headings_of_the_one_before": 260,
-  "scan::print_screen::a_photo_of_excel_on_the_web_reads_like_paper": 200,
-  "scan::print::tests::lines_that_the_reader_missed_are_listed_and_wait_for_a_decision": 200,
-  "scan::print_screen::a_photo_of_desktop_excel_reads_like_paper": 180,
-  "scan::print_screen::a_photo_of_google_sheets_reads_like_paper": 150,
-  "scan::print_random::a_random_print_has_no_silent_mistake": 150,
-  "scan::tests::nothing_readable_is_on_disk_and_a_lock_keeps_the_scan": 80,
-  "scan::print_screen::an_upright_iphone_photo_with_fewer_columns_reads_like_paper": 60,
-  "scan::tests::a_kept_page_has_protected_numbers_painted_over": 60,
-  "scan::tests::a_pdf_is_read_like_paper_and_the_same_layout_is_remembered": 60,
-  "scan::tests::hostile_files_are_refused_and_never_crash": 50,
-  "scan::tests::imported_customers_get_their_zips_from_a_printed_list": 50,
-  "scan::tests::a_printed_book_becomes_customers": 40,
-  "scan::tests::a_labeled_form_and_a_page_without_structure": 40,
-  "scan::tests::a_carrier_export_fills_zips_and_counties_by_member_id_and_street": 40,
+  "scan::print_screen::photos_the_reader_was_not_tuned_on_have_no_silent_mistake": 1129,
+  "scan::print_screen::a_photo_of_a_dark_screen_reads_like_paper": 854,
+  "scan::print_screen::a_photo_of_excel_on_the_web_reads_like_paper": 489,
+  "scan::print_screen::a_photo_of_desktop_excel_reads_like_paper": 417,
+  "scan::print_screen::a_photo_of_google_sheets_reads_like_paper": 415,
+  "scan::print::tests::a_hard_spreadsheet_print_is_read_without_a_silent_mistake": 372,
+  "scan::print_screen::a_scrolled_photo_goes_on_under_the_headings_of_the_one_before": 230,
+  "scan::print_random::a_random_print_has_no_silent_mistake": 196,
+  "scan::print_screen::an_upright_iphone_photo_with_fewer_columns_reads_like_paper": 141,
+  "scan::tests::nothing_readable_is_on_disk_and_a_lock_keeps_the_scan": 111,
+  "scan::print::tests::lines_that_the_reader_missed_are_listed_and_wait_for_a_decision": 108,
+  "scan::tests::a_pdf_is_read_like_paper_and_the_same_layout_is_remembered": 88,
+  "scan::tests::hostile_files_are_refused_and_never_crash": 42,
+  "scan::tests::a_printed_book_becomes_customers": 42,
+  "scan::tests::imported_customers_get_their_zips_from_a_printed_list": 40,
+  "scan::tests::a_carrier_export_fills_zips_and_counties_by_member_id_and_street": 36,
+  "scan::tests::a_kept_page_has_protected_numbers_painted_over": 31,
 };
 /** A Vision test that is not in COST. Most of those read one small page or none. */
-const UNKNOWN = 20;
+const UNKNOWN = 15;
 
 export type Plan = { parts: number; procs: number };
 
