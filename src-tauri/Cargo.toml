@@ -48,6 +48,8 @@ libc = "0.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 # Draws the pairing QR code as a grid. No image or file features.
 qrcode = { version = "0.14", default-features = false }
+# NFKC for the assistant's redactor and tripwire, so a name in another Unicode form still matches.
+unicode-normalization = "0.1"
 
 # On macOS a desktop dependency turns on flate2's default backend. Nothing does on iOS.
 [target.'cfg(target_os = "ios")'.dependencies]

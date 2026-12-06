@@ -725,12 +725,13 @@ fn no_file_joins_a_reference_snp_type_to_the_book() {
 }
 
 /// What `src/ai/` may name in `records`: the batch and row types, the assistant's own tables (`assistant`,
-/// and `ai_sent` for what was sent and spent), settings,
+/// and `ai_sent` for what was sent and spent), settings, `ai_index` for the redactor's and tripwire's indexes,
 /// public CMS and county data, and helpers that work on rows the projections already read. Modules that
 /// read whole records with names, such as `customers` or `reports`, are not here.
 const RECORD_ITEMS: &[&str] = &[
     "Batch",
     "Row",
+    "ai_index",
     "ai_sent",
     "assistant",
     "cms",
@@ -755,11 +756,15 @@ const RECORD_READS: &[(&str, &str)] = &[
     ("matching", "match_plan"),
     ("cms", "find"),
     ("assistant", "labels"),
+    ("ai_index", "entries"),
 ];
 
 /// The one file that may call each read above: the Insights page lists a finding's records by name on the
 /// device, and nothing it returns goes out.
-const RECORD_READERS: &[(&str, &str)] = &[("src/ai/insights.rs", "labels")];
+/// The redactor's and tripwire's indexes read the vault's names and notes, only to compare outgoing text
+/// with them.
+const RECORD_READERS: &[(&str, &str)] =
+    &[("src/ai/insights.rs", "labels"), ("src/ai/vault_index.rs", "entries")];
 
 /// The items named right after `records::`, with each item of a `records::{…}` group.
 fn record_items(text: &str) -> BTreeSet<String> {

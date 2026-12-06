@@ -50,6 +50,12 @@ pub fn of_state(abbr: &str) -> Option<&'static [(String, String)]> {
     DATA.iter().find(|s| s.1 == abbr).map(|s| s.3.as_slice())
 }
 
+/// Every state and county name, such as "Ohio" and "Hamilton County". The assistant's redactor doesn't ask
+/// about a word that is part of a place's name.
+pub fn place_names() -> impl Iterator<Item = &'static str> {
+    DATA.iter().flat_map(|s| std::iter::once(s.2.as_str()).chain(s.3.iter().map(|(_, name)| name.as_str())))
+}
+
 /// The counties with this name, in one state or in all of them. The name is matched as `normalize` writes
 /// it, so "St. Clair" finds "Saint Clair County".
 pub fn named(county: &str, state: Option<&str>) -> Vec<&'static str> {

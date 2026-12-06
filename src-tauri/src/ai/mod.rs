@@ -13,6 +13,8 @@
 //! - `key` connects this device's OpenRouter key, which lives only in its Keychain.
 //! - `sent` writes the `ai_egress` row of each attempt before its bytes go to Swift, and `budget` holds the
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
+//! - `vault_index` holds `VaultIndex` and `redact::FreeTextIndex`, built at unlock and dropped at lock.
+//!   `redact` applies the rules to what the user types, and `tripwire` scans every finished body.
 
 pub mod age;
 pub mod agg;
@@ -26,11 +28,14 @@ pub mod key;
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;
 pub mod project;
+pub mod redact;
 pub mod sent;
 pub mod tools;
 // The agent loop calls the real transport and emits the event; tests here use the fake.
 #[cfg_attr(test, allow(dead_code))]
 pub mod transport;
+pub mod tripwire;
+pub mod vault_index;
 #[cfg_attr(test, allow(dead_code))]
 pub mod wire;
 
@@ -51,13 +56,29 @@ pub fn enabled(db: &Connection) -> Result<bool> {
 }
 
 /// Turns the assistant on or off for this device. Off cancels running turns, and keeps the key and every
-/// conversation and insight.
+/// conversation and insight. On builds the indexes the redactor and tripwire read, as an unlock does.
 pub fn turn(db: &Connection, on: bool) -> Result<()> {
     settings::set(db, ENABLED, if on { "1" } else { "0" })?;
-    if !on {
+    if on {
+        vault_index::build(db)?;
+    } else {
         transport::cancel_all();
+        vault_index::forget();
     }
     Ok(())
+}
+
+/// At unlock: builds the indexes when the assistant is on. With it off nothing is sent, so none are kept.
+pub fn unlocked(db: &Connection) -> Result<()> {
+    if enabled(db)? {
+        vault_index::build(db)?;
+    }
+    Ok(())
+}
+
+/// At lock: drops the indexes.
+pub fn locked() {
+    vault_index::forget();
 }
 
 /// The assistant's switch. The page asks for consent before it turns it on.

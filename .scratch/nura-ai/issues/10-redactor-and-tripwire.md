@@ -1,6 +1,6 @@
 # Redact the user's text and scan every request
 
-Status: needs-triage
+Status: resolved
 Blocked by: 02, 04, 11
 Phase: 1
 Spec: `spec.md` §4.6, §4.8, §12.3
@@ -54,3 +54,31 @@ The user's typed text leaves only after the redaction rules, including rule 2b, 
 - Phase 5 reuses `tripwire::scan` on MCP results (ticket 21).
 
 ## Comments
+
+### 2026-12-06: built
+
+What was built:
+
+- `src-tauri/src/ai/vault_index.rs` has `VaultIndex`, the folded form shared by the redactor and the tripwire (NFKC with accents removed, lower case, zero-width and bidi characters dropped, and a byte map back to the typed text), and the in-memory slot for both indexes. `build` runs at unlock (`records/trash.rs` calls `ai::unlocked`) and when the assistant is turned on. `forget` runs first thing in `Vault::lock` and when the assistant is turned off. `refresh` rebuilds when a record the indexes read has changed (`records::ai_index::stamp`). The agent loop (ticket 12) should call it before it redacts or builds a body.
+- `VaultIndex` holds full names in several forms: as stored, first plus last, the first word of the first name plus the last, "Last First", and "Mr./Mrs./Ms. Last" when the last name is unique. It also holds attendee names, 10-digit phones, emails, member IDs and policy numbers (letters and digits only), birth dates as digits (YYYYMMDD, MMDDYYYY and without leading zeros), street lines of addresses, record names, and each word of first and last names for rule 3. It stores the folded values only and never writes them anywhere.
+- `src-tauri/src/ai/redact.rs` has `FreeTextIndex`, which keeps only hashes of 8-word shingles, and `run(text, &VaultIndex, &FreeTextIndex, &Chat)`. `Chat` holds `has_person` and `public_only`. The result is `Redaction::Blocked { why, copy }` or `Redaction::Ready(Draft)` with chips, prompts, an optional warning, `has_person` and counts by kind for `ai_egress.redactions`. Both serialize for the composer (ticket 13). `Draft::finish(mint)` takes a handle for each chip and is the only maker of `UserText`. `redact::log` writes the `blocked` / `health_with_person` row through `sent::block`.
+- `src-tauri/src/ai/tripwire.rs` has `scan(bytes, &VaultIndex, &FreeTextIndex)`, `check` for one string (ticket 21 can reuse it), and the SSN and MBI patterns (`identifier`, `mbi`). It reads only string values. Phones and birth dates are matched on digit runs joined across separators, and IDs on letter-and-digit runs. Text spelled one letter at a time is matched against names written with no spaces, and emails with spaces removed.
+- `outbound.rs`: `Outbound::build` ends with the scan. A hit is `Blocked::Tripwire(Match)`. New codes are `unindexed` (no indexes held, so nothing is built) and `health_with_person`. `UserText::redacted` is for `redact` only.
+- `src-tauri/src/records/ai_index.rs` holds the SQL that reads the values (one `UNION ALL` over live rows), the sync members' device names from the keyring, and the stamp. `privacy.rs` lets `src/ai/` name `records::ai_index`, and only `vault_index.rs` may call `ai_index::entries`. `records/counties.rs` gained `place_names()`.
+- Data files: `src-tauri/src/ai/health_terms.txt` and `src-tauri/src/ai/common_words.txt`. One-word state and county names from `counties.json` join the common-word list.
+- New dependency: `unicode-normalization` 0.1, for NFKC and NFD. It is not an HTTP or TLS crate.
+
+Tests (full lib suite: 1011 passed, 9 ignored): 23 in `ai::redact`, 9 in `ai::tripwire`, 2 in `records::ai_index`, and 1 in `vault` (`the_assistants_indexes_are_built_at_unlock_and_dropped_at_lock`). They cover every §12.3 case this ticket owns, red-team cases 7, 8, 9, 22 and 23, the 7-word fragment, every leak kind in plain, JSON-escaped, NFD, zero-width and spaced variants, JSON numbers and keys skipped, the kind-only block row, empty indexes after lock, and a note shingle in a tool result's `RefText`. Copy provenance (the rendered-phone and short-fragment cases) is ticket 22's.
+
+Choices and deviations:
+
+- `VaultIndex` lives in `ai/vault_index.rs`, not `ai/mod.rs`, so `mod.rs` stays short. The vault reads are in `records/ai_index.rs` rather than a projection. `project.rs` refuses `Local` values, and folders, documents and sync devices are unreachable, so a projection would have meant loosening those checks. The values only decide what is blocked or swapped, and none can enter a body.
+- `tripwire::scan` also takes the `FreeTextIndex`, as the scope's last bullet requires.
+- The tripwire does not look for catalog plan, plan type, activity type or carrier names. They are the agent's catalog, they often equal a public CMS plan or carrier name, and the block copy says "a customer's details". The redactor still swaps them to `pl_`, `pt_`, `at_` and `ca_` chips. Event, venue, folder, document, batch task and device names are checked by both.
+- A record name made only of common words or words of 1 or 2 letters is left out, for example the built-in "Medicare Advantage" and "Call". Otherwise every "call" typed would become a chip.
+- Names with no chip are masked: an attendee with no client is `[name]`, a batch task title is `[task]`, a device name is `[device]`, and a member ID that belongs to no client is `[id]`. A digit run next to a phone or ID word (within three words) is `[number]`. A vault address becomes the person's `p_` chip, like a phone or email. A client's birth date is masked as `[date]` in any conversation. Ages become `[age 70-74]`.
+- When two customers share a name, the chip carries both records and the composer has the user pick. An error from `finish`'s `mint` stops the message.
+- In a `public_only` conversation, a person, policy number or person-bearing record name (event, venue, folder, document, batch task, device) blocks with the public-only copy. Catalog names stay as typed, since that conversation takes no chips, and no rule 3 prompts are shown. ZIPs still become `z_` handles.
+- A one-word name such as "Cher" isn't a full name and isn't matched. Rule 3 can still ask about it.
+- In tests each thread keeps its own indexes, and a thread that built none checks against empty ones. In the app, `current()` is `None` until an unlock with the assistant on, and `Outbound::build` then refuses with `unindexed`.
+- The "spaced" variant in the tripwire tests puts a space after every character. For the free-text shingle, which is matched on words, the variant splits the words with runs of spaces and line breaks.

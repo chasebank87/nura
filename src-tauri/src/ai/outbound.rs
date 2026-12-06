@@ -4,7 +4,11 @@
 
 use serde::Serialize;
 
-use super::wire::{CarrierId, Cell, Dim, Fips, Handle, RefText, Usps, Wire, Year, wire_types};
+use super::{
+    tripwire::{self, Scan},
+    vault_index::{self, Indexes},
+    wire::{CarrierId, Cell, Dim, Fips, Handle, RefText, Usps, Wire, Year, wire_types},
+};
 
 /// The one request a call sends.
 pub enum Request<'a> {
@@ -41,8 +45,19 @@ pub enum Part {
 }
 
 /// What the user typed, after the redactor. Only the redactor makes one.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct UserText(String);
+
+impl UserText {
+    /// Only `redact::Draft::finish` calls this.
+    pub(super) fn redacted(text: String) -> Self {
+        UserText(text)
+    }
+
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
 
 /// The model's earlier reply in token form, as stored. Only the agent loop makes one.
 #[derive(Serialize)]
@@ -140,6 +155,10 @@ pub enum Blocked {
     Unencodable,
     /// The tripwire found a customer's details in the finished body. Only the kind is kept.
     Tripwire(Match),
+    /// The vault's indexes weren't built, so the body couldn't be checked.
+    Unindexed,
+    /// The user's message held a health detail in a conversation about a client (spec §4.6 rule 6).
+    HealthWithPerson,
 }
 
 impl Blocked {
@@ -149,6 +168,8 @@ impl Blocked {
             Blocked::ToolsNotAllowed => "tools_not_allowed",
             Blocked::Unencodable => "unencodable",
             Blocked::Tripwire(kind) => kind.code(),
+            Blocked::Unindexed => "unindexed",
+            Blocked::HealthWithPerson => "health_with_person",
         }
     }
 }
@@ -216,7 +237,8 @@ impl Outbound {
             Request::WebResearch(research) => Body::WebResearch { research },
         };
         let bytes = serde_json::to_vec(&body).map_err(|_| Blocked::Unencodable)?;
-        tripwire(&bytes)?;
+        let indexes = vault_index::current().ok_or(Blocked::Unindexed)?;
+        check(&bytes, &indexes)?;
         Ok(Outbound { bytes })
     }
 
@@ -239,9 +261,12 @@ pub(crate) fn test_body() -> Outbound {
     chat_saying("How many clients turn 65 next month?")
 }
 
-/// The last check on a finished body. It lets everything through until the tripwire scan is added.
-fn tripwire(_bytes: &[u8]) -> Result<(), Blocked> {
-    Ok(())
+/// The last check on a finished body: the tripwire scan against the vault's indexes.
+fn check(bytes: &[u8], indexes: &Indexes) -> Result<(), Blocked> {
+    tripwire::scan(bytes, &indexes.vault, &indexes.free).map_err(|scan| match scan {
+        Scan::Hit(found) => Blocked::Tripwire(found),
+        Scan::Unreadable => Blocked::Unencodable,
+    })
 }
 
 #[cfg(test)]
