@@ -51,7 +51,7 @@ All outbound content is built in Rust from a closed set of wire types, and the b
 
 **Send identifiers only after a per-request confirmation.** Rejected. It moves the decision to the moment the user is least likely to weigh it, and handles already cover the "ask about one person" case.
 
-**Keep book aggregates on the device too (GPT Sol's council proposal).** Under this design the model would see only public reference data and news, Rust would match public changes to the book locally, and no statistic about the agent's book would leave. It is the strictest option and needs no counsel review. Rejected as the default because the owner's main use is pattern-finding in the book, and a model that cannot see any book figure cannot explain or rank them. It survives as open question Q6, a "Keep book figures on this device" switch, which costs little because every insight card already works with AI off.
+**Keep book aggregates on the device too (GPT Sol's council proposal).** Under this design the model would see only public reference data and news, Rust would match public changes to the book locally, and no statistic about the agent's book would leave. It is the strictest option and needs no counsel review. Rejected as the default because the owner's main use is pattern-finding in the book, and a model that cannot see any book figure cannot explain or rank them. A "Keep book figures on this device" switch was offered as Q6; the owner declined it on 2026-12-05 (spec D5).
 
 **Rust HTTP client (reqwest or ureq).** Rejected. It breaks `no_http_or_tls_crate_is_in_the_tree` and `a_macos_build_has_no_http_or_tls_client` and adds a second TLS stack. The Swift pattern in `CmsDownload.swift` already works on both platforms.
 

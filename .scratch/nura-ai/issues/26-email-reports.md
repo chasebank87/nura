@@ -57,6 +57,6 @@ The user can email any report as a PDF through their own mail app, from the Repo
 - Files: `src-tauri/swift/shared/MailCompose.swift`, `src-tauri/src/records/reports/pdf.rs`, `src-tauri/src/ai/tools/actions.rs`, `src-tauri/src/lib.rs`, `src/routes/reports/+page.svelte`, `src/routes/reports/retirement/[id]/+page.svelte`.
 - The existing retirement picker (`src/routes/reports/retirement/[id]/+page.svelte:21-24`) preselects phone and email. The email dialog starts with no client list instead.
 - Only desktop `lock` (`lib.rs:52`) and mobile `begin_lock` (`lib.rs:102`) call `documents::dropped`. `finish_lock` (`lib.rs:115`) doesn't, so it isn't a hook. Deleting in `begin_lock` covers iOS.
-- Q12 in spec §16 keeps the client list behind "Include client list".
+- Spec D5 (Q12) keeps the client list behind "Include client list".
 
 ## Comments

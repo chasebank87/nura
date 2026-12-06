@@ -350,7 +350,7 @@ Coarse sources: LIST (customers.rs:581), `consent::decide` (consent.rs:93), `tim
 | SOA and records | soa (`valid \| expiring_30_days \| expired \| date_unknown \| none`), soa_covers [Cat, LTC as Other], soa_document, needs_review, review_fields, possible_duplicate, documents (bucket), missing_fields |
 | Child sets (describe only) | `policies: s_`, `timeline: s_`, each with a bucketed count |
 
-Never on a person: county, ZIP, age band, birth month, SNP, cms_id, interests, dates, money, ids_on_file (off until Q8).
+Never on a person: county, ZIP, age band, birth month, SNP, cms_id, interests, dates, money, ids_on_file (off, spec D5 on Q8).
 
 Sort keys for `find` (display order): last_name, last_contact, follow_up, status_since, next_birthday, turns_65_on.
 
@@ -484,7 +484,7 @@ A projection over `change` without before and after (schema.sql:3-13; `record_hi
 | sync_issue | `kind: NoticeKind \| ParkedReason` (repair.rs:25-45); `record_kind` | kind, record_kind, at (Age) | Unless `record_kind` pins a kind that never links (§5.2) |
 | egress | `when: Window \| Period`; `status` | status, tools, bytes_kb, cost | No |
 | saved_view | `list` | list | No (names are Local; `show` only) |
-| export | `when`; `kind` | kind, list, columns | Needs `export_log` (Q9) |
+| export | `when`; `kind` | kind, list, columns | Not kept (spec D5 on Q9: no `export_log`) |
 | recent | `which: pins \| recent` (visits.rs:18-26) | none | Always. Returns a count and an `s_` for `show()` only; never mints a handle, never rows. |
 
 ## 7. Aggregate tools
@@ -814,7 +814,7 @@ In the restricted config, a `describe(p_)` or a person-scoped `rows` step is rep
 | 145 | Scanned records with problems | `find(scan_record, doubt: ...)`; button to the scan screen |
 | 146 | Scan found existing customers | `find(scan_record, has_twins)`; `app_status(scan).people` |
 | 147 | Pages that couldn't be read | `find(scan_page, state: unclear)`, `state: unread` |
-| 148 | Customers my last scan added or updated | **Not answerable after the scan finishes** (`forget()`, scan/mod.rs:498, deletes the rows). During a scan: `app_status(scan)`. Answerable if Q9 adds `scan_run`. |
+| 148 | Customers my last scan added or updated | **Not answerable after the scan finishes** (`forget()`, scan/mod.rs:498, deletes the rows). During a scan: `app_status(scan)`. Spec D5 on Q9: no `scan_run` table, so it stays not answerable. |
 
 ### 11.5 Reports and CMS (#149 to #182)
 
@@ -884,7 +884,7 @@ In the restricted config, a `describe(p_)` or a person-scoped `rows` step is rep
 | 208, 210 | CMS download state; loaded years and releases | `data_freshness` |
 | 209 | What a pending release would drop | `data_freshness.download.pending_reviews` |
 | 211 | Who in this set I can mail and why not | `book_breakdown(customers, in: s_, by: ConsentWhy(mail))`; `show(s_, columns: [name, mail_verdict])` |
-| 212 | Last mailing or CSV export | **Not answerable** until Q9 adds `export_log` |
+| 212 | Last mailing or CSV export | **Not answerable**. Spec D5 on Q9: no `export_log` table. |
 | 213 | Plan types and activity types; unused ones | `find(plan_type)`, `find(activity_type)` then `rows` |
 | 214 | OpenRouter spend; yesterday's requests | `app_status(nura)`; `find(egress, when: yesterday)` then `rows` |
 | 215 | Pinned customers; saved views | `find(recent, which: pins)` then `show(s_)`; `find(saved_view)` then `show(s_)` |
@@ -894,8 +894,8 @@ In the restricted config, a `describe(p_)` or a person-scoped `rows` step is rep
 ### 11.7 Totals
 
 - 217 questions covered.
-- Wholly or partly not answerable: 7 (#3, #46, #109 moved part, #142, #148, #204 old value, #212). Two of these (#148, #212) become answerable if Q9 adds the tables.
-- Display only until Q8: #4 (the model can't count missing IDs).
+- Wholly or partly not answerable: 7 (#3, #46, #109 moved part, #142, #148, #204 old value, #212). #148 and #212 stay not answerable because spec D5 declined the tables.
+- Display only (spec D5 on Q8): #4. The model can't count missing IDs.
 - Changed by the privacy rules but still answered: #29 (aggregates instead of rows), #104 and #215 (Recents give a count and a list, never a handle).
 
 ## 12. Privacy deltas and mitigations
@@ -959,6 +959,6 @@ What remains: a note retyped in other words, or a fragment shorter than 8 words 
 
 ## 13. Owner decisions raised
 
-All owner questions, Q1 to Q13, are in spec §16. This file raises no others.
+Spec §3 D5 records the owner's answers to Q3 to Q6, Q8, Q9 and Q11 to Q13. Q1, Q2, Q7 and Q10 stay open in spec §16. This file raises no others.
 
 The SOA expiry question is decided, not open: a Scope of Appointment is valid 12 months from its date (42 CFR 422.2264(c)(3)), so SOA buckets are `valid`, `expiring_30_days`, `expired`, `date_unknown` and `none`.

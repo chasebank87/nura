@@ -55,6 +55,6 @@ Nura fetches CMS news, Federal Register documents and CMS market files from a fi
 - Files: `swift/shared/PublicFetch.swift`, `src-tauri/src/ai/news/*`, `src-tauri/src/ai/tools/news.rs`, `src-tauri/src/privacy.rs`.
 - Sources and URLs: §8.1.
 - Add a check that the cache tables are `Reference` (ticket 01 note).
-- Phase 6 trade-press feeds wait for Q4.
+- No trade-press feeds. Spec D5 keeps government and carrier sources only.
 
 ## Comments

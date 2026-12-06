@@ -1,6 +1,6 @@
 # Nura assistant: book insights and Medicare market news through OpenRouter
 
-Status: draft for owner review, revision 4 (after the revision 3 review)
+Status: draft, revision 5 (owner approved the recommendations; counsel questions Q1, Q2 and Q10 open)
 Branch: `nura-ai-spec` (from `main` at 4f3d1ab)
 Architecture decision: `adr-privacy-boundary.md` in this folder
 Tool catalogue: `tools.md` in this folder. It is authoritative for every tool, handle, token and release rule it defines (§7).
@@ -49,10 +49,11 @@ Fixed inputs, answered on 2026-12-05:
 | D2 | External MCP clients (Claude Desktop, Claude Code) | **In-app first, MCP later.** The MVP's tools are in-process. A stdio MCP helper bundled in Nura.app follows in phase 5. It is off by default, works only while the vault is unlocked, needs approval for each client, and uses the same Rust filter. |
 | D3 | News and web lookups | **Curated feeds plus OpenRouter search.** Rust fetches a fixed list of public feeds and CMS data files. Open questions use OpenRouter's `openrouter:web_search` tool in a separate call that holds no book data, limited to allowed domains. One vendor and one key. |
 | D4 | Conversation and digest sync | **Sync, encrypted.** Conversations, handles, charts, saved insights and digests sync like other vault records through the end-to-end encrypted iCloud sync. The "what was sent" log and spend records stay on the device that sent them. |
+| D5 | Recommendations and open questions | **Approved as recommended** (2026-12-05). Every recommendation in §17 (R1 to R12) stands, and these questions take the recommended default:<br>Q3: carrier agreements are assumed to allow tools that receive no PHI.<br>Q4: news and web research use government and carrier sources only; no trade press.<br>Q5: the first device where AI was turned on narrates the digest.<br>Q6: no "Keep book figures on this device" switch.<br>Q8: protected-ID presence stays off; the masked token shows "Not on file" on screen.<br>Q9: no `scan_run` or `export_log` tables; Nura says it doesn't keep that record.<br>Q11: field origins and device last-seen are built, display-only.<br>Q12: the retirement report email defaults to a summary; the client list needs "Include client list" with the field preview and consent warning.<br>Q13: every sales plan is reviewed; Nura never adds tasks on its own. |
 
 The owner's brief listed "name, phone number, zip, address" as public information. D1 narrows that: those values appear on screen but are never sent. The reasons are in `adr-privacy-boundary.md`. In short, a federal court treats a beneficiary's name, address and phone collected for plan enrollment as protected health information, and the agent has no business associate agreement with OpenRouter.
 
-The remaining decisions are recommendations in §17. Q1, Q2 and Q10 in §16 gate the release on a real book (§13).
+Q1, Q2 and Q10 stay open for counsel and gate the full release config on a real book (§13). Q7 stays open.
 
 ## 4. Privacy model
 
@@ -688,7 +689,7 @@ Phase 3 ships government sources only. They need no licence review and carry the
 | Star Ratings data tables | https://www.cms.gov/medicare/health-drug-plans/part-c-d-performance-data | Annual, October | Measure-level data and low-performing flags for `star_ratings`. |
 | Landscape and PBP files | already downloaded by `records/cms/download.rs` | Annual, with re-issues | `landscape_changes`, `renewal_exposure` |
 
-Phase 6 (opt-in, headline and link only, after Q4): KFF Medicare (https://www.kff.org/topic/medicare/feed/), Fierce Healthcare payers (https://www.fiercehealthcare.com/rss/payers/xml), Becker's Payer (https://www.beckerspayer.com/feed/), Healthcare Dive (https://www.healthcaredive.com/feeds/news/), PR Newswire health insurance (https://www.prnewswire.com/rss/health-latest-news/health-insurance-list.rss), MedPAC (https://www.medpac.gov/feed/), SHIPhelp (https://www.shiphelp.org/feed). KFF content is CC BY-NC-ND 4.0 and Nura is commercial software, so KFF items are never summarized by the model.
+Phase 6 (not planned; D5 keeps government and carrier sources only, so this list is for a later change): KFF Medicare (https://www.kff.org/topic/medicare/feed/), Fierce Healthcare payers (https://www.fiercehealthcare.com/rss/payers/xml), Becker's Payer (https://www.beckerspayer.com/feed/), Healthcare Dive (https://www.healthcaredive.com/feeds/news/), PR Newswire health insurance (https://www.prnewswire.com/rss/health-latest-news/health-insurance-list.rss), MedPAC (https://www.medpac.gov/feed/), SHIPhelp (https://www.shiphelp.org/feed). KFF content is CC BY-NC-ND 4.0 and Nura is commercial software, so KFF items are never summarized by the model.
 
 Not used: Google Custom Search (closed to new customers, shuts down 2027-01-01), Bing Search API (retired 2025-08-11), NewsAPI (cost and terms), Google News RSS (terms), carrier IR feeds (mostly blocked). There is no public Medicare Plan Finder API.
 
@@ -707,7 +708,7 @@ Not used: Google Custom Search (closed to new customers, shuts down 2027-01-01),
 - The model calls `web_research` with structured arguments. Nura doesn't run it. It shows a dialog: "Search the web for carrier entries and exits in Ohio, for Humana? Exa, the search engine, will see these words." The scope fields are editable pickers. Buttons: Cancel, Search.
 - After Search, Rust sends a separate request with a fresh `session_id`. Its messages are a compiled-in research prompt plus the confirmed topic, state, county name, carrier and year as text. Nothing from the book or the chat is in it.
 - The request attaches `{type: "openrouter:web_search", parameters: {engine: "exa", max_results: 5, max_uses: 3, max_total_results: 15, allowed_domains: [...]}}`. https://openrouter.ai/docs/guides/features/server-tools/web-search
-- Allowed domains until Q4 is answered: cms.gov, medicare.gov, federalregister.gov, regulations.gov, hhs.gov, oig.hhs.gov, medpac.gov, macpac.gov, gao.gov, cbo.gov, shiphelp.org, naic.org, sec.gov, the major MA carrier domains (uhc.com, unitedhealthgroup.com, humana.com, aetna.com, cvshealth.com, elevancehealth.com, anthem.com, centene.com, wellcare.com, molinahealthcare.com, devoted.com, alignmenthealth.com, scanhealthplan.com, hcsc.com, cigna.com), and the insurance department domain of each state the user adds under Settings › Market news (Nura ships a table of state insurance department domains). Trade press joins with the phase 6 answer. kff.org is never on the list.
+- Allowed domains (D5: government and carrier sources only): cms.gov, medicare.gov, federalregister.gov, regulations.gov, hhs.gov, oig.hhs.gov, medpac.gov, macpac.gov, gao.gov, cbo.gov, shiphelp.org, naic.org, sec.gov, the major MA carrier domains (uhc.com, unitedhealthgroup.com, humana.com, aetna.com, cvshealth.com, elevancehealth.com, anthem.com, centene.com, wellcare.com, molinahealthcare.com, devoted.com, alignmenthealth.com, scanhealthplan.com, hcsc.com, cigna.com), and the insurance department domain of each state the user adds under Settings › Market news (Nura ships a table of state insurance department domains). Trade press joins with the phase 6 answer. kff.org is never on the list.
 - ZDR covers inference only. Exa sees the search queries under its own retention policy (https://openrouter.ai/docs/guides/features/zdr). The query holds only what the user confirmed.
 - Cost: up to 3 Exa searches at $0.007 plus tokens, reserved against the budget before the call.
 - Results come back with `url_citation` annotations. Rust keeps only citations on allowed domains (§4.10 source chips) and passes their text through `sanitize()`.
@@ -1053,7 +1054,7 @@ Measured in ticket 20 on the synthetic book. Planning estimate at Haiku 5.5 pric
 | 3. Market data | `PublicFetch.swift`, CMS newsroom and Federal Register, SCC enrollment and penetration (fills `market_stats` and detectors 10 and 11), crosswalk (lets `renewal_exposure` confirm terminations), Star Ratings data tables, news quarantine, digest narration, `web_research` | www.cms.gov (existing), www.federalregister.gov | 17-19 |
 | 4. Evaluation and release | golden and red-team evals, model choice, cost measurement, counsel review of Q1, Q2 and Q10 | none | 20 |
 | 5. External MCP | `nura-mcp` stdio relay, signer-based pairing, subset | none (local socket) | 21 |
-| 6. Optional | trade-press feeds headline-only after Q4, on-device free-text research spike | chosen feed hosts | later |
+| 6. Optional | trade-press feeds headline-only if D5 changes, on-device free-text research spike | chosen feed hosts | later |
 
 The MVP is phases 0 and 1. Phase 0 is useful alone and needs no network.
 
@@ -1092,27 +1093,22 @@ The MVP is phases 0 and 1. Phase 0 is useful alone and needs no network.
 | Compliance drift (CMS rules change yearly) | Lint rules and disclaimer wording versioned by contract year with citations; a yearly review after each final rule. |
 | rmcp API churn | Pin an exact version; phase 5 only. |
 
-## 16. Open questions for the owner
+## 16. Open questions
 
-| # | Question | Default until answered |
+On 2026-12-05 the owner approved the recommended default for every question that was theirs to answer (D5 in §3). These stay open:
+
+| # | Question | Until answered |
 |---|---|---|
 | Q1 | Will counsel confirm that county-level counts under the §4.3 rules are not individually identifiable? | Restricted release config (§13). |
 | Q2 | Same for `describe(p_)`'s buckets under a random handle. | `describe(p_)` off in the restricted config. |
-| Q3 | Do your carrier agent agreements say anything about AI tools or subcontractors? | Assume they allow tools that receive no PHI. |
-| Q4 | Do you want trade-press headlines and trade-press web results (Fierce, Becker's, Healthcare Dive), given the publishers' terms and KFF's non-commercial licence? | Government and carrier sources only. |
-| Q5 | Which device should narrate the digest if you use more than one? | The first device where AI was turned on. |
-| Q6 | Do you want a "Keep book figures on this device" switch, so only public plan data and news ever go to OpenRouter? This was the GPT Sol council's default. | Not built; easy to add because insight cards don't need the model. |
-| Q7 | How big is your book today? It decides how often county breakdowns will be suppressed. | Assume a few hundred people. |
-| Q8 | May "is an SSN or Medicare number on file" become a countable dimension, so Nura can say how many clients are missing a Medicare number? Counsel should confirm. | Off. The masked token still shows "Not on file" on screen. |
-| Q9 | Add device-only `scan_run` and `export_log` tables, so Nura can answer "what did my last scan add" and "when did I last export"? | Not added. Nura says it doesn't keep that record. |
+| Q7 | How big is the book today? It decides how often county breakdowns will be suppressed. | Assume a few hundred people. |
 | Q10 | Extends Q2: may `describe` and rows about one record the user introduced (a client, policy, task or activity) send Coarse buckets in the full release config? | Off in the restricted config, and part of the gate to `full` (§13). Tokens and `show()` answer the same questions on screen. |
-| Q11 | Show "which device changed this field" and each device's last-seen time from sync clocks, on screen only? | Built as display-only. Say no to drop it. |
-| Q12 | May `email_report` attach the plan retirement report with its client list? | The default attachment is a summary without clients. The client list needs "Include client list" in the dialog, with the field preview and the consent warning (§7.7). |
-| Q13 | Should Nura's plan ever create tasks without review, for example service tasks like birthday cards? | No. Every plan is reviewed. |
 
-## 17. Recommendations made without asking
+Q1, Q2 and Q10 are for counsel, not the owner. Q3 to Q6, Q8, Q9 and Q11 to Q13 are decided (§3, D5).
 
-These are decided in this spec. Change any of them in review.
+## 17. Recommendations
+
+The owner approved all of these on 2026-12-05 (D5).
 
 | # | Decision | Recommendation |
 |---|---|---|
