@@ -2,7 +2,7 @@
   import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { onMount, tick, type Snippet } from "svelte";
-  import { BarChart3, CalendarDays, Check, ChevronLeft, Ellipsis, FileText, House, Lock, MessageCircle, MessageCirclePlus, Package, Search, Settings, ShieldCheck, Users } from "@lucide/svelte";
+  import { BarChart3, CalendarDays, Check, ChevronLeft, Ellipsis, FileText, House, Lightbulb, Lock, MessageCircle, MessageCirclePlus, Package, Search, Settings, ShieldCheck, Users } from "@lucide/svelte";
   import { toast } from "svelte-sonner";
   import { Toaster } from "$lib/components/ui/sonner";
   import { cmsDownload } from "$lib/plans/api";
@@ -31,7 +31,7 @@
   // The page shows once the last view is known, so Today doesn't flash first.
   let ready = $state(false);
 
-  const icons = { Today: House, Customers: Users, Policies: ShieldCheck, Plans: Package, Activities: MessageCircle, Tasks: Check, Events: CalendarDays, Documents: FileText, Reports: BarChart3, Settings };
+  const icons = { Today: House, Customers: Users, Policies: ShieldCheck, Plans: Package, Activities: MessageCircle, Tasks: Check, Events: CalendarDays, Insights: Lightbulb, Documents: FileText, Reports: BarChart3, Settings };
   const here = $derived(sectionOf(page.url.pathname));
   const current = $derived(here.known ? here.name : "");
   // A phone has no back button of its own. Pages below a section get one. Settings pages are siblings with their own menu, so they don't.
@@ -192,7 +192,7 @@
   // The menu in groups, with one pill that slides to the open section.
   type Place = (typeof places)[number][0];
   const groups: [string, Place[]][] = [
-    ["Work", ["Today", "Tasks", "Activities", "Events"]],
+    ["Work", ["Today", "Tasks", "Activities", "Events", "Insights"]],
     ["Book", ["Customers", "Policies", "Plans"]],
     ["Files", ["Documents", "Reports"]],
     ["Vault", ["Settings"]],

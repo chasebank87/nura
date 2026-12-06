@@ -131,13 +131,13 @@ fn snp_of(text: Option<&str>) -> Snp {
 }
 
 /// A customer as the book tools see them.
-struct Person {
-    id: String,
-    county: Option<Fips>,
+pub(in crate::ai) struct Person {
+    pub(in crate::ai) id: String,
+    pub(in crate::ai) county: Option<Fips>,
     state: Option<Usps>,
     zip3: Option<Zip3>,
-    birth: Option<String>,
-    status: Option<Status>,
+    pub(in crate::ai) birth: Option<String>,
+    pub(in crate::ai) status: Option<Status>,
     review: bool,
 }
 
@@ -159,14 +159,16 @@ impl Person {
 }
 
 /// A policy as the book tools see it: the money facts and what it can be grouped by.
-struct Held {
-    money: Policy,
-    customer: Option<String>,
+pub(in crate::ai) struct Held {
+    pub(in crate::ai) money: Policy,
+    pub(in crate::ai) customer: Option<String>,
     cat: Cat,
-    carrier: CarrierId,
-    cms: Option<ContractPlanId>,
+    pub(in crate::ai) carrier: CarrierId,
+    /// The carrier as the agent typed it, trimmed. It stays on the device.
+    pub(in crate::ai) label: String,
+    pub(in crate::ai) cms: Option<ContractPlanId>,
     snp: Option<Snp>,
-    plan_year: Option<u16>,
+    pub(in crate::ai) plan_year: Option<u16>,
     sale: Option<NaiveDate>,
     review: bool,
 }
@@ -192,26 +194,26 @@ struct Attendee {
     attended: bool,
 }
 
-struct Event {
-    id: String,
+pub(in crate::ai) struct Event {
+    pub(in crate::ai) id: String,
     kind: Option<EventKind>,
-    status: String,
-    date: Option<NaiveDate>,
-    cost: i64,
+    pub(in crate::ai) status: String,
+    pub(in crate::ai) date: Option<NaiveDate>,
+    pub(in crate::ai) cost: i64,
     venue: Option<String>,
     review: bool,
     attendees: Vec<Attendee>,
     /// The newest outcome's typed counts: attended and prospects.
     outcome: Option<(Option<i64>, Option<i64>)>,
     /// Linked policies, by index into the book's policies, with the link kind and whether it is primary.
-    links: Vec<(usize, String, bool)>,
+    pub(in crate::ai) links: Vec<(usize, String, bool)>,
 }
 
-struct Task {
-    id: String,
-    row: Row,
+pub(in crate::ai) struct Task {
+    pub(in crate::ai) id: String,
+    pub(in crate::ai) row: Row,
     /// The customer it is about, directly or through a policy.
-    customer: Option<String>,
+    pub(in crate::ai) customer: Option<String>,
     completed: Option<NaiveDate>,
     follow_up: bool,
 }
@@ -223,11 +225,11 @@ struct Step {
 }
 
 /// The book in the pinned copy.
-struct Book {
-    people: Vec<Person>,
-    policies: Vec<Held>,
-    events: Vec<Event>,
-    tasks: Vec<Task>,
+pub(in crate::ai) struct Book {
+    pub(in crate::ai) people: Vec<Person>,
+    pub(in crate::ai) policies: Vec<Held>,
+    pub(in crate::ai) events: Vec<Event>,
+    pub(in crate::ai) tasks: Vec<Task>,
     steps: Vec<Step>,
     plans_to_review: Vec<String>,
 }
@@ -280,7 +282,7 @@ fn cms_carriers(db: &rusqlite::Connection) -> Result<BTreeMap<String, String>> {
 }
 
 impl Book {
-    fn read(db: &rusqlite::Connection, copy: &Snapshot) -> Result<Self> {
+    pub(in crate::ai) fn read(db: &rusqlite::Connection, copy: &Snapshot) -> Result<Self> {
         let people = copy
             .rows(&CUSTOMERS)
             .iter()
@@ -381,15 +383,15 @@ impl Book {
                 (Some(cms_id), Some(year)) => cms_plan(db, cms_id, year)?,
                 _ => None,
             };
-            let carrier = match carriers
-                .get(&text(r, &POLICIES, "carrier").unwrap_or_default().trim().to_lowercase())
-            {
+            let label = text(r, &POLICIES, "carrier").unwrap_or_default().trim().to_owned();
+            let carrier = match carriers.get(&label.to_lowercase()) {
                 Some(name) => CarrierId::Cms(sanitize(Public::Name, name)),
                 None => CarrierId::Other,
             };
             policies.push(Held {
                 cat: category(plan_type, cms.map(|c| c.2)),
                 carrier,
+                label,
                 cms: cms.map(|c| c.0),
                 snp: cms.map(|c| c.1),
                 customer: text(r, &POLICIES, "customer_id").map(str::to_owned),

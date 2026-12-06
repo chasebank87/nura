@@ -19,6 +19,7 @@ use tauri::{Manager, test::MockRuntime};
 
 use super::classes::{self, Class, Key, PURGED, register};
 use crate::{
+    ai::insights,
     app::Shared,
     error::Result,
     records::{
@@ -690,6 +691,11 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("customer_related", timeline::customer_related(st(), ann.clone()));
     run.ok("customer_timeline", timeline::customer_timeline(st(), ann.clone()));
     run.ok("today_get", today::today_get(st()));
+    let week = run.ok("insights_get", insights::insights_get(st()));
+    run.write("insights_set", insights::insights_set(st(), false));
+    run.write("insights_set", insights::insights_set(st(), true));
+    let week = week.current.map(|w| w.week).unwrap_or_default();
+    run.any("insights_members", insights::insights_members(st(), week, "turning_sixty_five".into()));
     run.ok("search", commands::search(st(), "Ann".into()));
 
     // Documents.

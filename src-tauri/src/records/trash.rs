@@ -708,6 +708,8 @@ impl crate::vault::Vault {
         if crate::ai::enabled(db).unwrap_or(false) {
             let _ = crate::ai::agg::keep_copies(db, super::today());
         }
+        // This week's insights, with the assistant on or off. Another device may have built them already.
+        let _ = crate::ai::insights::ensure(db, super::today());
         if !vault_db::snapshots(&dir).iter().any(|s| s.replaced) {
             // Purges that fail now stay recorded, so the next unlock finishes them.
             let _ = purge_expired(db, now() as i64);

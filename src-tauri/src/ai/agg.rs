@@ -964,6 +964,16 @@ pub fn pin(batch: &Batch, conversation: &str, today: NaiveDate) -> Result<Pin> {
     parse_pin(pinned)
 }
 
+/// This device's own Monday copy for a cut, whatever its watermark. The weekly digest reads it: it has no
+/// conversation, so nothing is pinned.
+pub fn own_copy(db: &Connection, week: NaiveDate) -> Result<Option<Snapshot>> {
+    let Some((_, projections)) = assistant::snapshot(db, &week.to_string(), Link::Person.kind())? else {
+        return Ok(None);
+    };
+    let tables = serde_json::from_str(&projections).map_err(|_| AppError::Storage)?;
+    Ok(Some(Snapshot { tables }))
+}
+
 /// This device's copy of the projections at a cut.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {

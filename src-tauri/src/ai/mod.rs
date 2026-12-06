@@ -7,6 +7,7 @@
 //! - `handles` mints, stores and resolves the handles of each conversation.
 //! - `agg` is the release policy for aggregates and the only maker of a `Cell`. `age` works out birthdays.
 //! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
+//! - `insights` builds the weekly digest on the device, with the assistant on or off.
 //!
 //! Nothing sends a request yet.
 
@@ -15,6 +16,7 @@ pub mod agg;
 pub mod compliance;
 pub mod egress;
 pub mod handles;
+pub mod insights;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;

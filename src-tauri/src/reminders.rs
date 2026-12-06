@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use chrono::{Days, Duration, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,7 @@ unsafe extern "C" {
 const TITLE: &str = "Nura";
 const TIMED: &str = "Something on your list is coming up.";
 const DAILY: &str = "Your list for today is ready.";
+const INSIGHTS: &str = crate::ai::insights::READY;
 /// macOS and iOS keep at most 64 for each app. The rest leaves room for snoozed ones.
 const MAX_TIMED: usize = 44;
 const DAILY_DAYS: u64 = 14;
@@ -141,6 +142,21 @@ fn plan(db: &Connection, prefs: &Prefs, now: NaiveDateTime) -> Result<Plan> {
             if day.and_time(time) > now {
                 out.notices.push(Notice { id: id.clone(), at: stamp(day.and_time(time)), body: DAILY });
             }
+            out.valid.insert(id);
+        }
+    }
+    // The week's insights, once, a minute after the digest was written, when the user has reminders on.
+    if (prefs.tasks || prefs.events || prefs.daily)
+        && let Some((week, made)) = crate::ai::insights::ready(db, now.date())?
+        && let Some(made) = DateTime::from_timestamp(made, 0)
+    {
+        let made = made.with_timezone(&Local).naive_local();
+        let at = made.with_second(0).unwrap_or(made) + Duration::minutes(1);
+        let id = format!("insights-{week}");
+        if at > now {
+            out.notices.push(Notice { id: id.clone(), at: stamp(at), body: INSIGHTS });
+        }
+        if at > now - Duration::days(7) {
             out.valid.insert(id);
         }
     }
@@ -311,9 +327,32 @@ mod tests {
         let id = timed(&mut db, "2026-12-03", Some("14:00"));
         let text = serde_json::to_string(&plan(&db, &all(), at(NOW)).unwrap()).unwrap();
         assert!(!text.contains("Wilhelmina") && !text.contains(&id));
-        for body in [TITLE, TIMED, DAILY] {
+        for body in [TITLE, TIMED, DAILY, INSIGHTS] {
             assert!(!body.chars().any(|c| c.is_ascii_digit()));
         }
+    }
+
+    #[test]
+    fn the_weekly_insights_notice_has_fixed_text_and_only_comes_with_reminders_on() {
+        assert_eq!(INSIGHTS, "Nura's weekly insights are ready.");
+        let mut db = memory();
+        let today = tasks::local_now().date();
+        let week = crate::ai::insights::week_of(crate::ai::agg::week_cut(today));
+        let before = tasks::local_now() - Duration::hours(1);
+        let insights = |db: &Connection, prefs: &Prefs| -> Vec<String> {
+            let plan = plan(db, prefs, before).unwrap();
+            plan.notices.iter().filter(|n| n.body == INSIGHTS).map(|n| n.id.clone()).collect()
+        };
+        let finding = serde_json::json!([{ "id": "turning_sixty_five", "text": "Wilhelmina Quill" }]);
+        let batch = Batch::begin(&mut db, "Nura's week").unwrap();
+        crate::records::assistant::add_digest(&batch, &week, &finding).unwrap();
+        batch.commit(None).unwrap();
+        assert_eq!(insights(&db, &all()), [format!("insights-{week}")]);
+        let text = serde_json::to_string(&plan(&db, &all(), before).unwrap()).unwrap();
+        assert!(!text.contains("Wilhelmina"));
+        assert!(insights(&db, &Prefs::default()).is_empty(), "reminders off");
+        crate::ai::insights::set_on(&db, false).unwrap();
+        assert!(insights(&db, &all()).is_empty(), "insights off");
     }
 
     #[test]

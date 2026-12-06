@@ -56,6 +56,7 @@ pub const ON_DEVICE: &[(&str, &str, &str)] = &[
     ("event_policy", "is_primary", "to total commission from the event a policy counts for"),
     ("event_outcome", "created_at", "to find an event's newest outcome"),
     ("status_history", "created_at", "to put steps entered at the same time in order"),
+    ("appointment_proof", "date", "whether a Scope of Appointment expires within 30 days, for the digest"),
 ];
 
 /// Whether a `Local` column may be read for use on the device: a record id, a link to one, or a column in
@@ -64,10 +65,11 @@ fn on_device(table: &str, column: &str) -> bool {
     column == "id" || column.ends_with("_id") || ON_DEVICE.iter().any(|(t, c, _)| (*t, *c) == (table, column))
 }
 
-/// Customers for book aggregates: where they live, their age band and their status.
+/// Customers for book aggregates: where they live, their age band, their status and whether they may be
+/// contacted.
 pub const CUSTOMERS: Projection = Projection {
     table: "customer",
-    columns: &["county_fips", "birth_date", "status", "zip"],
+    columns: &["county_fips", "birth_date", "status", "zip", "permission", "do_not_contact"],
     use_: Purpose::Aggregate,
     local: &["id", "review"],
 };
@@ -162,7 +164,23 @@ pub const STATUS_STEPS: Projection = Projection {
     local: &["customer_id", "created_at"],
 };
 
-/// What the book tools read, in the Monday copy.
+/// Activities: the day of each contact and who it was with, for the digest's follow-up backlog.
+pub const ACTIVITIES: Projection = Projection {
+    table: "activity",
+    columns: &["date"],
+    use_: Purpose::Aggregate,
+    local: &["customer_id", "policy_id"],
+};
+
+/// Each customer's Scopes of Appointment, for the digest. Only the date is read, on the device.
+pub const PROOFS: Projection = Projection {
+    table: "appointment_proof",
+    columns: &[],
+    use_: Purpose::Aggregate,
+    local: &["customer_id", "date"],
+};
+
+/// What the book tools and the digest read, in the Monday copy.
 pub const BOOK: &[Projection] = &[
     CUSTOMERS,
     POLICIES,
@@ -175,6 +193,8 @@ pub const BOOK: &[Projection] = &[
     EVENT_POLICIES,
     TASKS,
     STATUS_STEPS,
+    ACTIVITIES,
+    PROOFS,
 ];
 
 /// Public CMS plans.
@@ -242,6 +262,8 @@ pub const ALL: &[Projection] = &[
     EVENT_POLICIES,
     TASKS,
     STATUS_STEPS,
+    ACTIVITIES,
+    PROOFS,
     CMS_PLANS,
     CMS_AREAS,
     CMS_DETAILS,
@@ -461,8 +483,8 @@ mod tests {
     fn the_query_reads_only_live_rows_of_the_named_columns() {
         assert_eq!(
             CUSTOMERS.sql(),
-            "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"id\", \"review\" FROM \"customer\" \
-             WHERE deleted_at IS NULL"
+            "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"permission\", \"do_not_contact\", \
+             \"id\", \"review\" FROM \"customer\" WHERE deleted_at IS NULL"
         );
         assert!(!CMS_PLANS.sql().contains("WHERE"));
         let db = memory();
@@ -477,7 +499,16 @@ mod tests {
         let text = |v: &str| Value::Text(v.to_owned());
         assert_eq!(
             rows,
-            [vec![text("39049"), text("1958-03-01"), text("client"), Value::Null, text("c1"), text("[]")]]
+            [vec![
+                text("39049"),
+                text("1958-03-01"),
+                text("client"),
+                Value::Null,
+                text("unknown"),
+                Value::Integer(0),
+                text("c1"),
+                text("[]")
+            ]]
         );
     }
 
@@ -490,8 +521,8 @@ mod tests {
         );
         assert_eq!(
             CUSTOMERS.sql_where(&["status"]).unwrap(),
-            "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"id\", \"review\" \
-             FROM \"customer\" WHERE \"status\" = ?1 AND deleted_at IS NULL"
+            "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"permission\", \"do_not_contact\", \
+             \"id\", \"review\" FROM \"customer\" WHERE \"status\" = ?1 AND deleted_at IS NULL"
         );
         assert_eq!(CMS_DATASETS.sql_where(&["source"]), None);
         assert!(CMS_DATASETS.distinct(&memory(), "files", &[]).is_err());

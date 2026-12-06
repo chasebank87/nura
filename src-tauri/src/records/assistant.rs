@@ -153,16 +153,22 @@ pub enum Ledger<'a> {
     Digest(&'a str),
 }
 
-/// Records a released cell under its key.
+/// Records a released cell under its key. A digest's cell has an id made from its week and key, so two
+/// devices that build the same week write the same row.
 pub fn release(batch: &Batch, ledger: Ledger, key: &str, value: &Value) -> Result<String> {
-    let (conversation, week) = match ledger {
-        Ledger::Conversation(id) => (Some(id), None),
-        Ledger::Digest(week) => (None, Some(week)),
-    };
-    batch.create(
-        RELEASE,
-        row! { "conversation_id" => conversation, "digest_week" => week, "cell_key" => key, "value" => value.to_string() },
-    )
+    match ledger {
+        Ledger::Conversation(id) => batch.create(
+            RELEASE,
+            row! { "conversation_id" => id, "cell_key" => key, "value" => value.to_string() },
+        ),
+        Ledger::Digest(week) => {
+            let id = super::automatic_id(&["ai-release", week, key]);
+            let row =
+                row! { "id" => id, "digest_week" => week, "cell_key" => key, "value" => value.to_string() };
+            super::create_automatic(batch, RELEASE, row)?;
+            Ok(id)
+        }
+    }
 }
 
 /// The live cells of a ledger as (key, value) text, oldest first.
@@ -358,6 +364,86 @@ pub fn insight_charts(db: &Connection, insight: &str) -> Result<Value> {
 /// merge field by field and the later one wins.
 pub fn digest_id(week: &str) -> String {
     super::automatic_id(&["ai-digest", week])
+}
+
+pub const DIGEST: &str = "ai_digest";
+
+/// Whether a live digest exists for a week.
+pub fn has_digest(db: &Connection, week: &str) -> Result<bool> {
+    is_live(db, DIGEST, &digest_id(week))
+}
+
+/// Writes a week's digest under its id. A row that is already there stays as it is.
+pub fn add_digest(batch: &Batch, week: &str, findings: &Value) -> Result<String> {
+    let id = digest_id(week);
+    let row = row! { "id" => id, "week" => week, "findings" => findings.to_string() };
+    super::create_automatic(batch, DIGEST, row)?;
+    Ok(id)
+}
+
+/// A stored digest: its week, findings and when it was written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Week {
+    pub week: String,
+    pub findings: Value,
+    pub created_at: i64,
+}
+
+/// The live digests, newest week first, at most `limit`.
+pub fn digests(db: &Connection, limit: i64) -> Result<Vec<Week>> {
+    let found = rows(
+        db,
+        "SELECT week, findings, created_at FROM ai_digest WHERE deleted_at IS NULL ORDER BY week DESC LIMIT ?1",
+        [limit],
+    )?;
+    found.into_iter().map(week_of).collect()
+}
+
+fn week_of(r: Row) -> Result<Week> {
+    Ok(Week {
+        week: r["week"].as_str().unwrap_or_default().to_owned(),
+        findings: serde_json::from_str(r["findings"].as_str().unwrap_or("[]"))
+            .map_err(|_| AppError::Storage)?,
+        created_at: r["created_at"].as_i64().unwrap_or(0),
+    })
+}
+
+/// The live digest of one week.
+pub fn digest(db: &Connection, week: &str) -> Result<Option<Week>> {
+    let sql = "SELECT week, findings, created_at FROM ai_digest WHERE id = ?1 AND deleted_at IS NULL";
+    rows(db, sql, [digest_id(week)])?.into_iter().next().map(week_of).transpose()
+}
+
+/// The saved insights, newest first: id, title, body, refs, charts and when each was saved.
+pub fn insights(db: &Connection) -> Result<Vec<Row>> {
+    rows(
+        db,
+        "SELECT id, title, body, refs, charts, created_at FROM ai_insight WHERE deleted_at IS NULL
+         ORDER BY created_at DESC, id",
+        [],
+    )
+}
+
+/// The live records of a kind among `ids`, as (id, label), in the order given. A kind is `customer`,
+/// `policy`, `task` or `event`. This is for the user's own screen: the label is the record's name.
+pub fn labels(db: &Connection, kind: &str, ids: &[String]) -> Result<Vec<(String, String)>> {
+    let sql = match kind {
+        "customer" => "SELECT name AS label FROM customer WHERE id = ?1 AND deleted_at IS NULL",
+        "policy" => {
+            "SELECT p.plan_name || ', ' || c.name AS label FROM policy p JOIN customer c ON c.id = p.customer_id
+             WHERE p.id = ?1 AND p.deleted_at IS NULL"
+        }
+        "task" => "SELECT title AS label FROM task WHERE id = ?1 AND deleted_at IS NULL",
+        "event" => "SELECT name AS label FROM event WHERE id = ?1 AND deleted_at IS NULL",
+        _ => return invalid("kind", Reason::NotAllowed),
+    };
+    let mut out = vec![];
+    for id in ids {
+        if let Some(row) = rows(db, sql, [id])?.into_iter().next() {
+            out.push((id.clone(), row["label"].as_str().unwrap_or_default().to_owned()));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
