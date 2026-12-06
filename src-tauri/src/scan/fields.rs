@@ -183,6 +183,13 @@ const NOT_CARRIERS: &[&str] = &[
     "medicaid",
     "mbi",
     "hicn",
+    "hic",
+    "beneficiary",
+    "bene",
+    "rrb",
+    "ssa",
+    "tin",
+    "itin",
     "ssn",
     "social",
     "patient",
@@ -1243,6 +1250,8 @@ mod tests {
             ("Customer ID", None),
             ("Medicaid ID", None),
             ("Patient ID", None),
+            ("Beneficiary ID", None),
+            ("HIC ID", None),
         ] {
             assert_eq!(one(heading).as_deref(), field, "{heading}");
         }

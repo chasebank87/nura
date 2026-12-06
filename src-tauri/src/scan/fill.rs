@@ -487,6 +487,7 @@ fn could_be(c: &Candidate) -> bool {
 /// suffix or middle name, makes it a question, even one who has no details in Nura to compare. A member ID or
 /// Medicare ID that agrees for only one of them settles it, as those belong to one person. A member ID that two
 /// customers share, or that belongs to a customer by another name, settles nothing, and the row is always asked.
+/// So does one that agrees for a customer whose birth date or Medicare ID says it isn't them.
 pub fn classify(
     paper: &Row,
     tag: Option<&[u8]>,
@@ -542,6 +543,9 @@ pub fn classify(
             (_, [one]) => Some(**one),
             _ => None,
         };
+        // An ID that agrees for anyone else, also one whose birth date says otherwise, leaves it to the user.
+        let sure =
+            sure.filter(|s| candidates.iter().filter(|c| c.agree.iter().any(unique)).all(|c| c.id == s.id));
         if let Some(one) = sure.filter(|c| c.fit == NameFit::Same) {
             return Class::Match(one.id.clone());
         }
@@ -594,9 +598,8 @@ pub fn same(field: &str, now: &str, paper: &str) -> bool {
                     && (street_only(now) || street_only(paper) || a.starts_with(&b) || b.starts_with(&a)))
         }
         "member_id" => {
-            let key = |s: &str| {
-                s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_uppercase()
-            };
+            let key =
+                |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_uppercase();
             key(now) == key(paper)
         }
         _ => now.trim() == paper.trim(),
@@ -1156,6 +1159,7 @@ pub fn plan(db: &Connection) -> Result<Plan> {
         records.iter().map(|r| (r.id.clone(), r.fields.clone())).collect();
     let (_, conflicts) = assign(&decided, &known, &prior);
     let mut first_of: HashMap<&str, usize> = HashMap::new();
+    let mut nothing_of: HashMap<&str, usize> = HashMap::new();
     for record in open_leads(&records) {
         let how = known.how.get(&record.id).copied();
         let reads = |field: &str| record.reads.iter().find(|r| r.field == field);
@@ -1223,9 +1227,14 @@ pub fn plan(db: &Connection) -> Result<Plan> {
                     first_of.insert(t, entries.len());
                 } else if entry.fills.iter().any(|f| !f.ready()) {
                     entry.kind = Kind::Check;
+                } else if let Some(at) = nothing_of.get(t) {
+                    // A customer printed twice who has everything is one customer.
+                    merge(&mut entries[*at], entry, record);
+                    continue;
                 } else {
                     entry.kind = Kind::Nothing;
                     summary.nothing += 1;
+                    nothing_of.insert(t, entries.len());
                 }
             }
             (None, _) => match known.class(record, &records) {
@@ -1722,6 +1731,63 @@ mod tests {
         let milo = customer("m", "Milo Reyes", row! { "member_id" => "XH40000001" });
         let other = row! { "name" => "MOSS, FLORA", "member_id" => "XH40000001", "phone" => "555-555-0110" };
         assert!(matches!(class(other, &[flora, milo]), Class::Question(_)));
+    }
+
+    /// Verification: rows that try to fill the wrong person by member ID. Every person and ID is invented.
+    #[test]
+    fn a_member_id_never_fills_the_wrong_person() {
+        let paper = |more: Row| {
+            let mut row = row! { "name" => "FINCH, HAROLD" };
+            row.extend(more);
+            row
+        };
+        // The member ID is one Harold's, the birth date says it isn't him, and the other Harold has the phone.
+        // Neither is sure, so it is asked, and the ID is never filled onto the other Harold.
+        let owner = customer(
+            "h1",
+            "Harold Finch",
+            row! { "member_id" => "XH50000001", "birth_date" => "1950-01-01" },
+        );
+        let phone = customer("h2", "Harold Finch", row! { "phone" => "555-555-0107" });
+        let printed = paper(row! {
+            "member_id" => "XH50000001", "birth_date" => "1980-02-02", "phone" => "555-555-0107"
+        });
+        assert!(matches!(class(printed.clone(), &[owner.clone(), phone.clone()]), Class::Question(_)));
+        // The same when the Medicare ID of the first Harold agrees.
+        let tagged: HashMap<String, Vec<u8>> = [("h1".to_owned(), vec![7u8; 32])].into();
+        let by_tag = paper(row! { "birth_date" => "1980-02-02", "phone" => "555-555-0107" });
+        let both =
+            names(&[customer("h1", "Harold Finch", row! { "birth_date" => "1950-01-01" }), phone.clone()]);
+        assert!(matches!(classify(&by_tag, Some(&[7u8; 32]), &both, &tagged), Class::Question(_)));
+        // One Harold alone: the member ID agrees and the birth date differs.
+        assert!(matches!(class(printed, std::slice::from_ref(&owner)), Class::Question(_)));
+
+        // Father and son, one name. The son's member ID is on paper, the father has none: the son, for sure.
+        let father =
+            customer("f", "Harold Finch", row! { "phone" => "555-555-0107", "address" => "9 Oak Ave" });
+        let son =
+            customer("s", "Harold Finch", row! { "phone" => "555-555-0107", "member_id" => "XH50000002" });
+        let sons =
+            paper(row! { "member_id" => "XH50000002", "phone" => "555-555-0107", "address" => "9 Oak Ave" });
+        assert_eq!(class(sons.clone(), &[father.clone(), son.clone()]), Class::Match("s".into()));
+        // The son with a Jr in Nura is only near the printed name, so it is asked.
+        let junior = customer("s", "Harold Finch Jr", row! { "member_id" => "XH50000002" });
+        assert!(matches!(class(sons, &[father.clone(), junior]), Class::Question(_)));
+        // The father's row prints no ID and fits both: asked.
+        let fathers = paper(row! { "phone" => "555-555-0107" });
+        assert!(matches!(class(fathers, &[father, son]), Class::Question(_)));
+
+        // Spaces, dashes and dots don't make two IDs, and a different ID is listed, not filled.
+        let ruth = customer("r", "Ruth Alvarez", row! { "member_id" => "xh 5000-0003" });
+        for printed in ["XH50000003", "XH-5000-0003", "xh 500 000 03", "XH.5000.0003"] {
+            assert_eq!(
+                class(row! { "name" => "Ruth Alvarez", "member_id" => printed }, std::slice::from_ref(&ruth)),
+                Class::Match("r".into()),
+                "{printed}"
+            );
+            assert!(same("member_id", "xh 5000-0003", printed), "{printed}");
+        }
+        assert!(!same("member_id", "XH50000003", "XH50000004"));
     }
 
     #[test]

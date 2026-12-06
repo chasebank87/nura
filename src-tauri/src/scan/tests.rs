@@ -1653,6 +1653,73 @@ fn a_carrier_export_fills_zips_and_counties_by_member_id_and_street() {
     }
 }
 
+/// Verification: a "Humana ID" column where some rows print a Medicare ID. Such a value is never kept as a member
+/// ID or as text anywhere, and it still finds its person by the match tag. Every person and ID is invented.
+#[test]
+fn a_medicare_id_in_a_carrier_id_column_is_never_kept() {
+    let bench = Bench::new();
+    let sealer = bench.shared.vault().sealer().unwrap();
+    let nina = bench.customer(row! { "name" => "Nina Cole" });
+    let omar = bench.customer(row! { "name" => "Omar Diaz" });
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "member_id" => "XH10000001" });
+    let gus = bench.customer(row! { "name" => "Gus Tran", "member_id" => "XH10000007" });
+    let ivy = bench.customer(row! { "name" => "Ivy Chen", "member_id" => "XH10000008" });
+    bench
+        .db(|db| protected::save(db, &sealer, &nina, protected::Field::MedicareId, Some("1EG4-TE5-MK73")))
+        .unwrap();
+    let print = carrier_export(&[
+        ["ALVAREZ", "RUTH", "XH10000001", "45040", "Warren", "12 Elm St", "", "", "Mason", "OH"],
+        ["COLE", "NINA", "1EG4-TE5-MK73", "45040", "Warren", "6 Ash Ln", "", "", "Mason", "OH"],
+        ["DIAZ", "OMAR", "2EG4TE5MK73", "45040", "Warren", "7 Ash Ln", "", "", "Mason", "OH"],
+        ["TRAN", "GUS", "XH10000007", "45040", "Warren", "5 Ash Ln", "", "", "Mason", "OH"],
+        ["CHEN", "IVY", "XH10000008", "45040", "Warren", "2 Fir Way", "", "", "Mason", "OH"],
+    ]);
+    bench.fill(&[print]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let found = entry(&plan, "NINA COLE");
+    assert_eq!(
+        (found.kind, found.customer.as_ref().map(|c| c.id.as_str())),
+        (Kind::Ready, Some(nina.as_str()))
+    );
+    assert!(found.fills.iter().all(|f| f.field != "member_id"), "{found:#?}");
+    assert_eq!(
+        entry(&plan, "OMAR DIAZ").kind,
+        Kind::Question,
+        "only the name, and a Medicare ID Nura doesn't have"
+    );
+    let shown = serde_json::to_string(&plan).unwrap().to_uppercase();
+    for id in ["1EG4TE5MK73", "2EG4TE5MK73"] {
+        let runs: Vec<String> = (0..=id.len() - 4).map(|i| id[i..i + 4].to_owned()).collect();
+        let stored: Vec<String> = bench.db(|db| {
+            rows(
+                db,
+                "SELECT coalesce(words, '[]') AS kept FROM scan_page UNION ALL SELECT cells FROM scan_record",
+                [],
+            )
+            .unwrap()
+            .iter()
+            .flat_map(|r| texts(&serde_json::from_str(r["kept"].as_str().unwrap()).unwrap()))
+            .collect()
+        });
+        let plain: Vec<String> = stored.iter().map(|t| t.replace(['-', ' '], "").to_uppercase()).collect();
+        assert!(plain.iter().all(|t| runs.iter().all(|r| !t.contains(r.as_str()))), "{stored:?}");
+        assert!(!shown.replace('-', "").contains(id));
+    }
+    bench.fill_decide(&entry(&plan, "OMAR DIAZ").id, Some(&omar), "approved", &[]).unwrap();
+    let ready = bench.review().summary.customers;
+    bench.apply(ready).unwrap();
+    for id in [&nina, &omar] {
+        let row = bench.row(id);
+        assert!(row["member_id"].is_null(), "{row:?}");
+        assert_eq!(row["zip"], "45040");
+    }
+    for (id, member) in [(&ruth, "XH10000001"), (&gus, "XH10000007"), (&ivy, "XH10000008")] {
+        assert_eq!(bench.row(id)["member_id"], member);
+    }
+}
+
 /// A fill scan of a printed list whose words are given, without Vision, for tests outside this module. Each
 /// row is a name, a birth date, a phone and an address. Returns the plan after the review.
 pub fn fill_typed(db: &mut Connection, people: &[[&str; 4]]) -> Plan {
@@ -1707,6 +1774,31 @@ fn a_typed_list_fills_without_vision() {
     assert_eq!(plan.summary.customers, 1, "{plan:#?}");
     fill_typed_apply(&mut db, 1);
     assert_eq!(live(&db, "customer", &ruth).unwrap()["zip"], "45040");
+}
+
+/// A customer printed twice who already has everything is one customer in the review, not two. Invented.
+#[test]
+fn a_customer_printed_twice_with_nothing_to_fill_counts_once() {
+    let mut db = crate::vault::db::memory();
+    let ruth = customers::save(
+        &mut db,
+        None,
+        row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12", "phone" => "555-555-0142",
+        "address" => "12 Elm St, Mason OH 45040", "zip" => "45040" },
+        None,
+        None,
+    )
+    .unwrap()
+    .id
+    .unwrap();
+    let row = ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040"];
+    let plan = fill_typed(&mut db, &[row, row]);
+    let nothing: Vec<&Entry> = plan.entries.iter().filter(|e| e.kind == Kind::Nothing).collect();
+    assert_eq!((plan.summary.nothing, nothing.len()), (1, 1), "{plan:#?}");
+    assert_eq!(
+        (nothing[0].customer.as_ref().unwrap().id.as_str(), nothing[0].rows.len()),
+        (ruth.as_str(), 1)
+    );
 }
 
 #[path = "fill_data_review_tests.rs"]
