@@ -84,3 +84,15 @@ Deviations and simplest readings:
 - The app namespace has one token that §3.5 doesn't list, `⟦app.sync.unknown⟧`, which row #217 needs.
 - `scan.people` has no matching `find` kind, so its ledger key is `app_status`/customers/`scan=people`.
 - `bk_`, `sn_`, `rv_`, `eg_` and `tb_` token rendering isn't built. The model answers those rows through `rows()`.
+
+### 2026-12-06: review fixes
+
+An OCR review of `ed0fb9a` covered 27 of 27 reviewable files. It found no Critical or High issues. These were fixed:
+
+- Medium: `Live` read folder sizes and asked macOS whether reminders are allowed only when a tool asked. That happened inside `run_tool`'s write batch, and `ns_notify_state` can wait up to 5 seconds, so the vault could stay held that long. `Device` now has `usage()` and `kept()`, both cached once per turn, and `warm(Needs)`. `run_tool` calls `warm` with `Needs::of(tool, args)` before it takes the vault.
+- Medium: `ai_render_token` built `Live` on the async command thread, which locks the vault mutex and reads the keys. It now builds `Live` and warms it inside `blocking`, before the vault is taken.
+- Low: `APP_SETTINGS` is now `egress::OPERATIONAL_SETTINGS`, so there is one list. `⟦app.passphrase.due_on⟧` uses `settings::CONFIRM_DAYS` in place of a copied 30.
+
+Still open:
+
+- `scan.people` reads the live scan and not the Monday copy. Scan tables aren't in the copies. The count is still ledger-keyed and hides 1 to 10.

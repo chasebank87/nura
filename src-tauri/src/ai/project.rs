@@ -472,20 +472,8 @@ pub struct SettingsRead {
     pub keys: &'static [&'static str],
 }
 
-/// The settings `app_status` reads for its appearance and security topics.
-pub const APP_SETTINGS: SettingsRead = SettingsRead {
-    keys: &[
-        "theme",
-        "show_nura",
-        "celebrations",
-        "motion",
-        "cards",
-        "idle_minutes",
-        "lock_grace",
-        "passphrase_confirmed",
-        "backup.schedule",
-    ],
-};
+/// The settings `app_status` reads for its appearance and security topics: the Operational list itself.
+pub const APP_SETTINGS: SettingsRead = SettingsRead { keys: egress::OPERATIONAL_SETTINGS };
 
 /// Every declared settings read. The walk checks each one.
 pub const ALL_SETTINGS: &[SettingsRead] = &[APP_SETTINGS];

@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{Age, DEVICE_TOOLS, Fake, Files, Kept, Until, Usage, batch_kind, noon};
+use super::{Age, DEVICE_TOOLS, Fake, Files, Kept, Needs, Until, Usage, batch_kind, noon};
 use crate::{
     ai::tools::{
         Ctx, call,
@@ -491,6 +491,27 @@ fn the_last_verified_backup_renders_on_the_device_that_asked_and_says_so_on_anot
 }
 
 #[test]
+fn each_call_names_what_it_reads_from_the_device() {
+    let status = |topic: &str| Needs::of("app_status", &json!({ "topic": topic }));
+    assert_eq!(status("storage"), Needs { usage: true, kept: true, reminders: false });
+    assert_eq!(status("snapshots"), Needs { usage: false, kept: true, reminders: false });
+    for topic in ["reminders", "setup"] {
+        assert_eq!(status(topic), Needs { usage: false, kept: false, reminders: true }, "{topic}");
+    }
+    for topic in ["backup", "sync", "devices", "security", "appearance", "nura", "scan"] {
+        assert_eq!(status(topic), Needs::default(), "{topic}");
+    }
+    let kept = Needs { usage: false, kept: true, reminders: false };
+    assert_eq!(Needs::of("find", &json!({ "kind": "snapshot" })), kept);
+    assert_eq!(Needs::of("find", &json!({ "kind": "replaced" })), kept);
+    assert_eq!(Needs::of("find", &json!({ "kind": "trash" })), Needs::default());
+    assert_eq!(Needs::of("rows", &json!({ "set": "s_aaaaaa" })), kept);
+    assert_eq!(Needs::of("describe", &json!({})), Needs::default());
+    assert_eq!(Needs::of_token("storage"), Needs { usage: true, kept: false, reminders: false });
+    assert_eq!(Needs::of_token("backup"), Needs::default());
+}
+
+#[test]
 fn every_topic_fits_its_schema_on_an_empty_vault() {
     let mut db = memory();
     let talk = conversation(&mut db);
@@ -525,7 +546,7 @@ mod turns {
                 End,
                 tests::{Play, Room, Scripted, play},
             },
-            tools::app::{Fake, Files, Kept, Usage},
+            tools::app::{Fake, Files, Kept, Needs, Usage},
         },
         records::{render_token, settings},
         sync::commands::testing as synced,
@@ -809,5 +830,37 @@ mod turns {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn a_turn_reads_the_disk_and_asks_the_system_before_it_takes_the_vault() {
+        let room = room();
+        let log = room.device.lock().unwrap().log.clone();
+        let t: Arc<Scripted> = Scripted::new(vec![
+            play("zdr"),
+            play("models"),
+            calls("app_status", json!({ "topic": "reminders" })),
+            calls("app_status", json!({ "topic": "storage" })),
+            calls("find", json!({ "kind": "snapshot" })),
+            calls("app_status", json!({ "topic": "appearance" })),
+            says("Done."),
+        ]);
+        log.lock().unwrap().clear();
+        let (_, end) = room.ask(&t, None, "A question about the app.");
+        assert_eq!(end, End::Answered);
+        let warm = |usage, kept, reminders| format!("warm {:?}", Needs { usage, kept, reminders });
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                warm(false, false, true),
+                "reminders".to_owned(),
+                warm(true, true, false),
+                "usage".to_owned(),
+                "kept".to_owned(),
+                warm(false, true, false),
+                "kept".to_owned(),
+                warm(false, false, false),
+            ]
+        );
     }
 }

@@ -716,6 +716,8 @@ fn run_tool<D: Db>(
     args: &Sent,
     current: &dyn Fn() -> bool,
 ) -> Result<Sent> {
+    // Folder sizes and the system's answers are read before the vault is taken, so it never waits on them.
+    env.device.warm(tools::app::Needs::of(tool.name, args.value()));
     env.db.write(|db| {
         // The lock can come while the turn waits for the vault: a tool that ran then would store its
         // figures and handles after the lock.

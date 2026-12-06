@@ -15,7 +15,7 @@
 //! - **Device values stay on the device.** Exact times, the folder path, queue sizes and file counts
 //!   render through `⟦app.topic.field⟧` on the device that asked (`records/render_token.rs`).
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -83,11 +83,51 @@ pub struct Biometrics {
     pub face: bool,
 }
 
+/// What a call reads from the device, so a turn can read it before it takes the vault. Folder sizes walk
+/// the disk, and the system can take seconds to say whether reminders are allowed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// The folder's sizes and the free space.
+    pub usage: bool,
+    /// The snapshots and the replaced vaults.
+    pub kept: bool,
+    /// Whether the system lets Nura post reminders.
+    pub reminders: bool,
+}
+
+impl Needs {
+    const USAGE: Needs = Needs { usage: true, kept: false, reminders: false };
+    const KEPT: Needs = Needs { usage: false, kept: true, reminders: false };
+    const REMINDERS: Needs = Needs { usage: false, kept: false, reminders: true };
+
+    /// What a tool call with this input reads. `rows` can't tell its set's kind before it reads the
+    /// vault, so it reads the snapshot and replaced lists, which are short.
+    pub fn of(tool: &str, input: &Value) -> Needs {
+        match (tool, input["topic"].as_str(), input["kind"].as_str()) {
+            ("app_status", Some("storage"), _) => Needs { usage: true, kept: true, reminders: false },
+            ("app_status", Some("snapshots"), _) => Needs::KEPT,
+            ("app_status", Some("reminders" | "setup"), _) => Needs::REMINDERS,
+            ("find", _, Some("snapshot" | "replaced")) | ("rows", _, _) => Needs::KEPT,
+            _ => Needs::default(),
+        }
+    }
+
+    /// What an `⟦app.topic.field⟧` token reads.
+    pub fn of_token(topic: &str) -> Needs {
+        if topic == "storage" { Needs::USAGE } else { Needs::default() }
+    }
+}
+
 /// What only the running app knows: files on disk and the system's answers. The vault says the rest.
 /// Tests pass a fake; a turn passes `Live`.
 pub trait Device: Sync {
-    fn files(&self) -> Files {
-        Files::default()
+    fn usage(&self) -> Option<Usage> {
+        None
+    }
+
+    /// The snapshots and the replaced vaults.
+    fn kept(&self) -> (Vec<Kept>, Vec<Kept>) {
+        (vec![], vec![])
     }
 
     fn biometrics(&self) -> Biometrics {
@@ -103,6 +143,10 @@ pub trait Device: Sync {
     fn ios(&self) -> bool {
         cfg!(target_os = "ios")
     }
+
+    /// Reads now what a call will need, before the caller takes the vault. Later reads in the turn see the
+    /// same answers.
+    fn warm(&self, _needs: Needs) {}
 }
 
 /// A device that knows nothing beyond the vault.
@@ -121,12 +165,27 @@ pub struct Fake {
     /// `None` reads as `unavailable`.
     pub reminders: Option<&'static str>,
     pub ios: bool,
+    /// Each `warm` and each read of the disk or the system, in order.
+    pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(test)]
+impl Fake {
+    fn note(&self, what: &str) {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).push(what.to_owned());
+    }
 }
 
 #[cfg(test)]
 impl Device for Fake {
-    fn files(&self) -> Files {
-        self.files.clone()
+    fn usage(&self) -> Option<Usage> {
+        self.note("usage");
+        self.files.usage.clone()
+    }
+
+    fn kept(&self) -> (Vec<Kept>, Vec<Kept>) {
+        self.note("kept");
+        (self.files.snapshots.clone(), self.files.replaced.clone())
     }
 
     fn biometrics(&self) -> Biometrics {
@@ -134,7 +193,12 @@ impl Device for Fake {
     }
 
     fn reminders(&self) -> &'static str {
+        self.note("reminders");
         self.reminders.unwrap_or("unavailable")
+    }
+
+    fn warm(&self, needs: Needs) {
+        self.note(&format!("warm {needs:?}"));
     }
 
     fn ios(&self) -> bool {
@@ -142,13 +206,18 @@ impl Device for Fake {
     }
 }
 
-/// The device a turn runs on. Made before the turn takes the vault, so reading files never waits on it.
+/// The device a turn or a render runs on. Made before the caller takes the vault, and `warm` reads the
+/// disk and asks the system before it too, so the vault never waits on either. Each answer is read once.
 pub struct Live {
     root: PathBuf,
     biometrics: Biometrics,
+    usage: OnceLock<Option<Usage>>,
+    kept: OnceLock<(Vec<Kept>, Vec<Kept>)>,
+    reminders: OnceLock<&'static str>,
 }
 
 impl Live {
+    /// Takes the vault's lock for a moment, so callers on an async thread make it in blocking work.
     pub fn of(shared: &crate::app::Shared) -> Self {
         let vault = shared.vault();
         let status = vault.status();
@@ -160,20 +229,24 @@ impl Live {
                 stale: status.touch_stale,
                 face: status.biometry == "Face ID",
             },
+            usage: OnceLock::new(),
+            kept: OnceLock::new(),
+            reminders: OnceLock::new(),
         }
     }
-}
 
-impl Device for Live {
-    fn files(&self) -> Files {
-        let as_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let usage = backup::commands::usage(&self.root).ok().map(|u| Usage {
+    fn read_usage(&self) -> Option<Usage> {
+        backup::commands::usage(&self.root).ok().map(|u| Usage {
             records: u.records,
             documents: u.documents,
             replaced: u.replaced,
             other: u.other,
             free: u.free,
-        });
+        })
+    }
+
+    fn read_kept(&self) -> (Vec<Kept>, Vec<Kept>) {
+        let as_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let snapshots = crate::vault::db::snapshots(&self.root.join("vault"))
             .into_iter()
             .map(|s| Kept {
@@ -188,7 +261,17 @@ impl Device for Live {
             .into_iter()
             .map(|r| Kept { id: r.id, at: as_i64(r.at), until: as_i64(r.delete_after), size: r.size })
             .collect();
-        Files { usage, snapshots, replaced }
+        (snapshots, replaced)
+    }
+}
+
+impl Device for Live {
+    fn usage(&self) -> Option<Usage> {
+        self.usage.get_or_init(|| self.read_usage()).clone()
+    }
+
+    fn kept(&self) -> (Vec<Kept>, Vec<Kept>) {
+        self.kept.get_or_init(|| self.read_kept()).clone()
     }
 
     fn biometrics(&self) -> Biometrics {
@@ -196,7 +279,19 @@ impl Device for Live {
     }
 
     fn reminders(&self) -> &'static str {
-        crate::reminders::permission()
+        self.reminders.get_or_init(crate::reminders::permission)
+    }
+
+    fn warm(&self, needs: Needs) {
+        if needs.usage {
+            self.usage();
+        }
+        if needs.kept {
+            self.kept();
+        }
+        if needs.reminders {
+            self.reminders();
+        }
     }
 }
 
@@ -908,7 +1003,7 @@ fn backup(ctx: &Ctx) -> Result<Backup> {
 }
 
 fn snapshots(ctx: &Ctx) -> Snapshots {
-    let kept = ctx.device.files().snapshots;
+    let (kept, _) = ctx.device.kept();
     Snapshots {
         topic: Topic::Snapshots,
         count: exact(kept.len() as u64),
@@ -919,8 +1014,9 @@ fn snapshots(ctx: &Ctx) -> Snapshots {
 }
 
 fn storage(ctx: &Ctx) -> Result<Storage> {
-    let files = ctx.device.files();
-    let usage = files.usage.as_ref();
+    let usage = ctx.device.usage();
+    let usage = usage.as_ref();
+    let (_, replaced) = ctx.device.kept();
     let pin = agg::pin(ctx.batch, &ctx.conversation, ctx.today)?;
     let document_files = match agg::read(ctx.db(), &pin, Link::Person)? {
         Some(copy) => {
@@ -941,9 +1037,9 @@ fn storage(ctx: &Ctx) -> Result<Storage> {
         free_gb: usage.map(|u| exact(two_figures(u.free / 1_000_000_000))),
         document_files,
         replaced: ReplacedVaults {
-            count: exact(files.replaced.len() as u64),
-            total_mb: rounded_mb(files.replaced.iter().map(|r| r.size).sum()),
-            next_delete: Until::of(files.replaced.iter().map(|r| r.until).min(), ctx.now),
+            count: exact(replaced.len() as u64),
+            total_mb: rounded_mb(replaced.iter().map(|r| r.size).sum()),
+            next_delete: Until::of(replaced.iter().map(|r| r.until).min(), ctx.now),
         },
     })
 }
@@ -1794,8 +1890,8 @@ fn items(ctx: &Ctx, kind: AppKind) -> Result<Vec<Item>> {
             })
             .collect(),
         AppKind::Snapshot | AppKind::Replaced => {
-            let files = ctx.device.files();
-            let kept = if kind == AppKind::Snapshot { files.snapshots } else { files.replaced };
+            let (snapshots, replaced) = ctx.device.kept();
+            let kept = if kind == AppKind::Snapshot { snapshots } else { replaced };
             kept.into_iter()
                 .map(|k| Item {
                     line: vec![
@@ -2014,7 +2110,7 @@ pub fn display(
     let never = || "Never".to_owned();
     let mb = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1_000_000.0);
     let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1_000_000_000.0);
-    let usage = || device.files().usage;
+    let usage = || device.usage();
     Ok(match (topic, field) {
         ("backup", "last_verified") => {
             let status = schedule::status(db, crate::vault::attempts::now())?;
@@ -2035,7 +2131,8 @@ pub fn display(
         ("passphrase", "due_on") => {
             let read = APP_SETTINGS.read(db)?;
             let confirmed = read.get("passphrase_confirmed").and_then(|v| v.parse::<i64>().ok());
-            Some(match confirmed.and_then(|at| local_day(at + 30 * 86_400)) {
+            let every = as_i64(crate::records::settings::CONFIRM_DAYS * 86_400);
+            Some(match confirmed.and_then(|at| local_day(at + every)) {
                 Some(day) => day.format("%B %-d, %Y").to_string(),
                 None => "At the next unlock".to_owned(),
             })

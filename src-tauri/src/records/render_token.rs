@@ -32,7 +32,7 @@ use crate::{
         tools::{app, kinds},
         wire::{Prefix, RowRef},
     },
-    app::{App, read},
+    app::{App, blocking, read},
     error::Result,
 };
 
@@ -1021,8 +1021,13 @@ pub async fn ai_render_token(
     reveal: Option<bool>,
 ) -> Result<Rendered> {
     if token.starts_with("app.") {
-        let device = app::Live::of(&shared);
-        return read(&shared, move |db| app_token(db, &conversation, &token, &device)).await;
+        // The device is read in blocking work, and the disk before the vault is taken.
+        return blocking(&shared, move |s, _| {
+            let device = app::Live::of(s);
+            app::Device::warm(&device, app::Needs::of_token(token.split('.').nth(1).unwrap_or_default()));
+            app_token(s.vault().require_open()?, &conversation, &token, &device)
+        })
+        .await;
     }
     read(&shared, move |db| render_with(db, &conversation, &token, reveal.unwrap_or(false))).await
 }

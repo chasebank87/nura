@@ -23,7 +23,7 @@ const DEFAULT_IDLE: u64 = 5;
 /// It stays on this device. iOS suspends the app after about 30 seconds, and the vault locks then anyway.
 const GRACES: &[u64] = &[0, 30, 60];
 const DEFAULT_GRACE: u64 = 60;
-const CONFIRM_DAYS: u64 = 30;
+pub const CONFIRM_DAYS: u64 = 30;
 
 /// The idle limit of the open vault. The lock timer reads it every second.
 static IDLE_MINUTES: AtomicU64 = AtomicU64::new(DEFAULT_IDLE);
