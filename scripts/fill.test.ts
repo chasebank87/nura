@@ -1,7 +1,7 @@
 // The words of "Fill in missing info". Every person here is invented.
 import { expect, test } from "bun:test";
 import type { Candidate, Entry, Fill, Plan } from "../src/lib/scan/api";
-import { applyDetail, candidateLine, differLine, fieldLine, fillLine, headline, nuraLine, openItems, parts, questionLabel, replaced, replaceLine, skippedLine, title, toggled, unreadLine, usedOf } from "../src/lib/scan/fill";
+import { applyDetail, candidateLine, differLine, fieldLine, fillLine, headline, lookLine, nuraLine, openItems, parts, picked, questionLabel, replaced, replaceLine, rowLine, skippedLine, title, toggled, unreadLine, usedOf, viewOf } from "../src/lib/scan/fill";
 
 const summary = (more: Partial<Plan["summary"]> = {}): Plan["summary"] => ({
   customers: 3, values: 7, by_field: [["zip", 3], ["county_fips", 3], ["phone", 1]], questions: 2, checks: 1, changed: 0, nothing: 0,
@@ -95,4 +95,49 @@ test("the parts of the review, and what a row takes from paper", () => {
 
 test("a date that fills reads as a day", () => {
   expect(fillLine(fill({ field: "birth_date", value: "1958-04-12" }))).toBe(`Birth date ${new Date(1958, 3, 12).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}`);
+});
+
+test("a list row says what fills in one line, and what needs a look", () => {
+  const diff = (field: string, used: boolean) => ({ row: "r1", field, now: "1", paper: "2", used, open: false, spots: [] });
+  const ruth = entry({ fills: [fill({}), fill({ field: "county_fips", value: "39165", shown: "Warren County, OH", from: "zip" })] });
+  expect(rowLine(ruth)).toBe("ZIP 45040 · Warren County");
+  expect(lookLine(ruth)).toBe("");
+  // A value still to check is not in the line yet, and a paper value the user chose is.
+  const harold = entry({ fills: [fill({}), fill({ field: "phone", value: "(555) 555-0107", marks: ["low_confidence"] })], differences: [diff("phone", true), diff("email", false), diff("address", false)] });
+  expect(rowLine(harold)).toBe("ZIP 45040 · Phone from paper");
+  expect(lookLine(harold)).toBe("1 value to check · 2 values differ");
+  const joan = entry({ conflicts: [{ field: "zip", values: [["a", "45040"], ["b", "45036"]], chosen: null }, { field: "phone", values: [["a", "1"], ["b", "2"]], chosen: "a" }] });
+  expect(lookLine(joan)).toBe("Choose a ZIP");
+});
+
+test("the list is the view for a long review, unless this device chose", () => {
+  expect(viewOf(null, 8)).toBe("cards");
+  expect(viewOf(null, 9)).toBe("list");
+  expect(viewOf("cards", 40)).toBe("cards");
+  expect(viewOf("list", 2)).toBe("list");
+  expect(viewOf("table", 40)).toBe("list");
+});
+
+test("unticked rows are skipped in one call, and the count leaves them out", () => {
+  const plan: Plan = {
+    summary: summary({ customers: 4 }),
+    entries: [
+      entry({ id: "a", customer: { id: "c1", name: "Ruth Alvarez" }, rows: ["a2"], differences: [{ row: "a", field: "phone", now: "1", paper: "2", used: true, open: false, spots: [] }] }),
+      entry({ id: "b", customer: { id: "c2", name: "Harold Finch" } }),
+      entry({ id: "c", customer: { id: "c3", name: "Flora Moss" }, differences: [{ row: "c", field: "phone", now: "1", paper: "2", used: true, open: false, spots: [] }] }),
+      entry({ id: "d", customer: { id: "c4", name: "Nina Cole" } }),
+      entry({ id: "q", kind: "question" }),
+    ],
+  };
+  expect(picked(plan, new Set())).toEqual({ customers: 4, replacing: 2, steps: [] });
+  const some = picked(plan, new Set(["a", "d", "q"]));
+  expect(some.customers).toBe(2);
+  expect(some.replacing).toBe(1);
+  // Every row of a person, and nothing for an entry that isn't ready.
+  expect(some.steps).toEqual([
+    { id: "a", target: null, state: "skipped" },
+    { id: "a2", target: null, state: "skipped" },
+    { id: "d", target: null, state: "skipped" },
+  ]);
+  expect(picked(plan, new Set(["a", "b", "c", "d"])).customers).toBe(0);
 });

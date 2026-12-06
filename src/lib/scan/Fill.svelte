@@ -1,8 +1,9 @@
 <script lang="ts">
   import { ChevronDown } from "@lucide/svelte";
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import Ask from "$lib/app/Ask.svelte";
-  import { asError, changed, offerUndo } from "$lib/app/call";
+  import { asError, call, changed, offerUndo } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import { plural } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
@@ -11,7 +12,7 @@
   import Nura from "$lib/nura/Nura.svelte";
   import { explainScan, scan, type Diff, type Entry, type Fill, type Outcome, type Plan, type Spot, type Status } from "./api";
   import Crop from "./Crop.svelte";
-  import { applyDetail, candidateLine, checkedAs, differLine, fieldLine, fieldName, fillLine, headline, nuraLine, openItems, parts, questionLabel, ready, replaced, replaceLine, skippedLine, title, toggled, unreadLine, usedOf } from "./fill";
+  import { applyDetail, candidateLine, checkedAs, differLine, fieldLine, fieldName, fillLine, headline, lookLine, nuraLine, openItems, parts, picked, questionLabel, ready, replaceLine, rowLine, skippedLine, title, toggled, unreadLine, usedOf, viewOf, type View } from "./fill";
   import { Pictures } from "./pictures.svelte";
   import { markText } from "./words";
 
@@ -32,11 +33,29 @@
   let keep = $state(false);
   let drafts = $state<Record<string, string>>({});
   let root = $state<HTMLElement>();
+  // Cards or the list, as chosen on this device. The webview keeps no storage between launches, so the choice is
+  // a draft, which stays on the device like the last view of a list. Without a choice, the view the review
+  // opened with stays.
+  const VIEW = "view:fill-review";
+  let kept = $state<string | null>(null);
+  let asked = false;
+  let first = $state<View>();
+  // The ready customers the user unticked in the list. They are skipped in one call when filling.
+  const off = new SvelteSet<string>();
+  const opened = new SvelteSet<string>();
+  const folded = new SvelteSet<string>();
+  const wide = new MediaQuery("min-width: 900px");
 
   const p = $derived(plan ? parts(plan) : undefined);
   const s = $derived(plan?.summary);
   const left = $derived(s ? s.questions + s.checks + s.changed : 0);
   const finishing = $derived(left === 0 || rest === "end");
+  const view = $derived(kept === "cards" || kept === "list" ? kept : (first ?? "cards"));
+  // On a wide Mac window the list reads as a table.
+  const table = $derived(view === "list" && wide.current && !phone);
+  const pick = $derived(plan ? picked(plan, off) : undefined);
+  const count = $derived(pick?.customers ?? 0);
+  const ticked = $derived(p ? p.ready.filter((e) => !off.has(e.id)).length : 0);
   /** The whole printed name: a name in two cells, such as last and first, is one picture. Only cells on the line
    * of the first one count. */
   function around(spots: Spot[]): Spot | undefined {
@@ -64,10 +83,41 @@
   });
 
   onMount(() => { void load(); });
+  // Rows unticked and never filled stay skipped when the user leaves, as a Skip would.
+  onDestroy(() => {
+    const steps = plan ? picked(plan, off).steps : [];
+    if (steps.length) void scan.fillDecide(steps).catch(() => {});
+  });
+
+  function showAs(next: View) {
+    if (next === "cards") skipUnticked();
+    kept = next;
+    // Without the saved choice, the review opens as before.
+    void call("draft_save", { key: VIEW, body: next }).catch(() => {});
+  }
+
+  /** Skips the unticked rows now, in one call. Cards have no ticks. */
+  function skipUnticked() {
+    const steps = plan ? picked(plan, off).steps : [];
+    if (!steps.length || busy) return;
+    const n = off.size;
+    off.clear();
+    void act(() => scan.fillDecide(steps), `${plural(n, "customer")} skipped.`);
+  }
+
+  const flip = (set: SvelteSet<string>, key: string) => (set.has(key) ? set.delete(key) : set.add(key));
 
   async function load() {
     try {
-      plan = await scan.fillReview();
+      // The saved view comes with the first plan, so the review doesn't open in one view and turn into the other.
+      const saved = asked ? null : call<string | null>("draft_load", { key: VIEW }).catch(() => null);
+      asked = true;
+      const next = await scan.fillReview();
+      if (saved && kept === null) kept = await saved;
+      plan = next;
+      // Questions answered later add to the ready list, so they count toward the view it opens with.
+      const now = parts(plan);
+      first ??= viewOf(null, now.ready.length + now.questions.length);
     } catch (error) {
       problem = explainScan(error);
     }
@@ -148,6 +198,8 @@
 
   async function jump(key: string) {
     await tick();
+    folded.delete(key);
+    await tick();
     const part = document.getElementById(`${uid}-${key}`);
     part?.scrollIntoView({ behavior: "smooth", block: "start" });
     part?.querySelector<HTMLElement>("button, input")?.focus({ preventScroll: true });
@@ -157,8 +209,19 @@
     if (!plan || busy) return false;
     busy = true;
     problem = "";
-    const summary = plan.summary;
+    const { steps, customers } = picked(plan, off);
+    let summary = plan.summary;
     try {
+      // Unticked rows are skipped in one call first. A count that differs then means the list changed meanwhile.
+      if (steps.length) {
+        plan = await scan.fillDecide(steps);
+        off.clear();
+        summary = plan.summary;
+        if (summary.customers !== customers) {
+          problem = "The list changed. Look at it again. Nothing was filled.";
+          return true;
+        }
+      }
       const outcome = await scan.fillApply(summary.customers, finishing && keep, finishing);
       if (outcome.reopened) {
         problem = `${plural(outcome.reopened, "customer")} changed since you checked. Look at ${outcome.reopened === 1 ? "it" : "them"} again. Nothing was filled.`;
@@ -212,6 +275,29 @@
   {#if spot && page}{@const url = pictures.get(page)}{#if url}<Crop {page} {spot} {url} {label} height={40} />{/if}{/if}
 {/snippet}
 
+<!-- A part of the review that folds away. Its body has the id `${uid}-${key}-body`. -->
+{#snippet head(key: string, text: string)}
+  <h2 id="{uid}-{key}-head" class="part"><button type="button" class="fold" aria-expanded={!folded.has(key)} aria-controls="{uid}-{key}-body" onclick={() => flip(folded, key)}><ChevronDown size={18} aria-hidden="true" />{text}</button></h2>
+{/snippet}
+
+<!-- What a ready customer gets, on a card and in an opened row of the list. -->
+{#snippet readyBody(e: Entry, list: boolean)}
+  <ul class="lines">{#each e.fills.filter(ready) as f (`${f.row}:${f.field}`)}<li>{fillLine(f)}</li>{/each}
+    {#each e.differences.filter((d) => d.used) as d (`${d.row}:${d.field}`)}<li class="replace">{replaceLine(d)}</li>{/each}</ul>
+  {#each e.conflicts as c (c.field)}
+    <div class="grid gap-1.5"><span id="{uid}-x-{e.id}-{c.field}" class="text-sm font-semibold">{fieldName(c.field)}: two rows print it differently. Choose one, or leave it.</span>
+      <!-- One of two, or neither: a tap on the chosen one leaves the field as it is. -->
+      <div class="flex flex-wrap gap-2" role="radiogroup" aria-labelledby="{uid}-x-{e.id}-{c.field}">{#each c.values as [row, value] (row)}<Button variant={c.chosen === row ? "default" : "secondary"} role="radio" aria-checked={c.chosen === row} class="min-w-0 max-w-full whitespace-normal break-words" disabled={busy} onclick={() => choose(e, c.field, row, c.chosen)}>{value}</Button>{/each}</div></div>
+  {/each}
+  {@render differences(e, list)}
+{/snippet}
+
+{#snippet tickBox(e: Entry, name: string)}
+  <label class="hit"><input type="checkbox" class="tick" checked={!off.has(e.id)} onchange={(event) => (event.currentTarget.checked ? off.delete(e.id) : off.add(e.id))} /><span class="sr-only">Fill {name}</span></label>
+{/snippet}
+
+{#snippet dot(i: number)}<span class="dot" style:border-radius="var(--pebble-{(i % 4) + 1})" aria-hidden="true"></span>{/snippet}
+
 <p class="sr-only" role="status">{said}</p>
 <div class="fill" bind:this={root}>
   {#if !plan || !s || !p}
@@ -231,9 +317,16 @@
       </div>
     </section>
     {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
+    {#if p.ready.length > 1}
+      <div class="segment" role="group" aria-label="Show ready customers as">
+        <button type="button" class="pill" aria-pressed={view === "cards"} disabled={busy} onclick={() => showAs("cards")}>Cards</button>
+        <button type="button" class="pill" aria-pressed={view === "list"} disabled={busy} onclick={() => showAs("list")}>List</button>
+      </div>
+    {/if}
 
-    <div class="columns">
+    <div class={["columns", { list: view === "list" }]}>
       <div class="grid content-start gap-4">
+        <!-- Questions stay first and open. -->
         {#if p.questions.length}
           <section id="{uid}-questions" class="grid gap-3" aria-labelledby="{uid}-questions-head">
             <h2 id="{uid}-questions-head" class="part">Is this the same person?</h2>
@@ -265,73 +358,125 @@
 
         {#if p.checks.length}
           <section id="{uid}-checks" class="grid gap-3" aria-labelledby="{uid}-checks-head">
-            <h2 id="{uid}-checks-head" class="part">Check these values</h2>
-            {#each p.checks as e (e.id)}
-              {#each e.fills.filter((f) => !ready(f)) as f (`${f.row}:${f.field}`)}
-                {@const key = `${f.row}:${f.field}`}
-                <article class="card check">
-                  <div class="min-w-0"><b>{fieldName(f.field)}</b> <span class="text-muted-foreground">for {e.customer?.name ?? title(e.paper_name)}</span>
-                    {#if f.from === "address"}<span class="text-muted-foreground block text-sm">From the end of the address</span>{/if}
-                    <span class="text-muted-foreground block text-sm">{f.marks.map((m) => markText(m, f.field)).join(" ")}</span></div>
-                  {@render crop(f.spots[0], fieldName(f.field))}
-                  <label class="grid gap-1 text-sm font-semibold" for="{uid}-v-{key}">What it says
-                    <Input id="{uid}-v-{key}" class="value" value={drafts[key] ?? f.value ?? f.printed} autocomplete="off" oninput={(event) => (drafts[key] = event.currentTarget.value)} /></label>
-                  <div class="actions">
-                    {#if drafts[key] !== undefined && drafts[key] !== (f.value ?? f.printed)}<Button disabled={busy} onclick={() => fix(f)}>Save</Button>
-                    {:else}<Button disabled={busy || f.value === null} onclick={() => looksRight(f)}>Looks right</Button>{/if}
-                    <Button variant="secondary" disabled={busy} onclick={() => document.getElementById(`${uid}-v-${key}`)?.focus()}>Fix</Button>
-                    <Button variant="ghost" disabled={busy} onclick={() => leaveEmpty(f)}>Leave it empty</Button>
-                  </div>
-                </article>
+            {@render head("checks", "Check these values")}
+            <div id="{uid}-checks-body" class="grid gap-3" hidden={folded.has("checks")}>
+              {#each p.checks as e (e.id)}
+                {#each e.fills.filter((f) => !ready(f)) as f (`${f.row}:${f.field}`)}
+                  {@const key = `${f.row}:${f.field}`}
+                  <article class="card check">
+                    <div class="min-w-0"><b>{fieldName(f.field)}</b> <span class="text-muted-foreground">for {e.customer?.name ?? title(e.paper_name)}</span>
+                      {#if f.from === "address"}<span class="text-muted-foreground block text-sm">From the end of the address</span>{/if}
+                      <span class="text-muted-foreground block text-sm">{f.marks.map((m) => markText(m, f.field)).join(" ")}</span></div>
+                    {@render crop(f.spots[0], fieldName(f.field))}
+                    <label class="grid gap-1 text-sm font-semibold" for="{uid}-v-{key}">What it says
+                      <Input id="{uid}-v-{key}" class="value" value={drafts[key] ?? f.value ?? f.printed} autocomplete="off" oninput={(event) => (drafts[key] = event.currentTarget.value)} /></label>
+                    <div class="actions">
+                      {#if drafts[key] !== undefined && drafts[key] !== (f.value ?? f.printed)}<Button disabled={busy} onclick={() => fix(f)}>Save</Button>
+                      {:else}<Button disabled={busy || f.value === null} onclick={() => looksRight(f)}>Looks right</Button>{/if}
+                      <Button variant="secondary" disabled={busy} onclick={() => document.getElementById(`${uid}-v-${key}`)?.focus()}>Fix</Button>
+                      <Button variant="ghost" disabled={busy} onclick={() => leaveEmpty(f)}>Leave it empty</Button>
+                    </div>
+                  </article>
+                {/each}
+                {#if e.differences.length}<div class="card">{@render differences(e)}</div>{/if}
               {/each}
-              {#if e.differences.length}<div class="card">{@render differences(e)}</div>{/if}
-            {/each}
+            </div>
           </section>
         {/if}
 
         {#if p.changed.length}
           <section id="{uid}-changed" class="grid gap-3" aria-labelledby="{uid}-changed-head">
-            <h2 id="{uid}-changed-head" class="part">Changed since you scanned</h2>
-            {#each p.changed as e (e.id)}
-              <article class="card grid gap-2">
-                <b>{e.customer?.name ?? title(e.paper_name)}</b>
-                {#if e.kind === "gone"}
-                  <p class="text-sm">{e.customer?.name ?? "This customer"} is in Trash now. Restore them to fill them.</p>
-                  <div class="actions"><Button variant="secondary" disabled={busy} onclick={() => skip(e)}>Skip</Button></div>
-                {:else}
-                  <p class="text-sm">Changed in Nura since you scanned. Check it again.</p>
-                  {#if e.fills.some(ready)}<ul class="lines">{#each e.fills.filter(ready) as f (f.field)}<li>{fillLine(f)}</li>{/each}</ul>
-                  {:else}<p class="text-muted-foreground text-sm">Nothing is empty that this list fills now.</p>{/if}
-                  {@render differences(e)}
-                  <div class="actions">
-                    {#if e.customer && e.fills.some(ready)}<Button disabled={busy} onclick={() => same(e, e.customer!.id, e.customer!.name, e.version)}>Fill this one</Button>{/if}
-                    <Button variant="secondary" disabled={busy} onclick={() => skip(e)}>Skip</Button>
-                  </div>
-                {/if}
-              </article>
-            {/each}
+            {@render head("changed", "Changed since you scanned")}
+            <div id="{uid}-changed-body" class="grid gap-3" hidden={folded.has("changed")}>
+              {#each p.changed as e (e.id)}
+                <article class="card grid gap-2">
+                  <b>{e.customer?.name ?? title(e.paper_name)}</b>
+                  {#if e.kind === "gone"}
+                    <p class="text-sm">{e.customer?.name ?? "This customer"} is in Trash now. Restore them to fill them.</p>
+                    <div class="actions"><Button variant="secondary" disabled={busy} onclick={() => skip(e)}>Skip</Button></div>
+                  {:else}
+                    <p class="text-sm">Changed in Nura since you scanned. Check it again.</p>
+                    {#if e.fills.some(ready)}<ul class="lines">{#each e.fills.filter(ready) as f (f.field)}<li>{fillLine(f)}</li>{/each}</ul>
+                    {:else}<p class="text-muted-foreground text-sm">Nothing is empty that this list fills now.</p>{/if}
+                    {@render differences(e)}
+                    <div class="actions">
+                      {#if e.customer && e.fills.some(ready)}<Button disabled={busy} onclick={() => same(e, e.customer!.id, e.customer!.name, e.version)}>Fill this one</Button>{/if}
+                      <Button variant="secondary" disabled={busy} onclick={() => skip(e)}>Skip</Button>
+                    </div>
+                  {/if}
+                </article>
+              {/each}
+            </div>
           </section>
         {/if}
       </div>
 
       <div class="grid content-start gap-4">
         <section id="{uid}-ready" class="grid gap-3" aria-labelledby="{uid}-ready-head">
-          <h2 id="{uid}-ready-head" class="part">Ready to fill</h2>
-          {#if !p.ready.length}<p class="text-muted-foreground card">{left ? "No one yet. Answer the questions above, or check the values." : "No one is left to fill from this list."}</p>{/if}
-          {#each p.ready.slice(0, shown) as e (e.id)}
-            <article class="card ready">
-              <div class="flex flex-wrap items-center gap-2"><b class="mr-auto">{e.customer?.name}</b>{#if e.how === "confirmed"}<Chip tone="info">You said same</Chip>{/if}<Button variant="ghost" size="sm" aria-label="Skip {e.customer?.name}" disabled={busy} onclick={() => skip(e)}>Skip</Button></div>
-              <ul class="lines">{#each e.fills.filter(ready) as f (`${f.row}:${f.field}`)}<li>{fillLine(f)}</li>{/each}
-                {#each e.differences.filter((d) => d.used) as d (`${d.row}:${d.field}`)}<li class="replace">{replaceLine(d)}</li>{/each}</ul>
-              {#each e.conflicts as c (c.field)}
-                <div class="grid gap-1.5"><span id="{uid}-x-{e.id}-{c.field}" class="text-sm font-semibold">{fieldName(c.field)}: two rows print it differently. Choose one, or leave it.</span>
-                  <!-- One of two, or neither: a tap on the chosen one leaves the field as it is. -->
-                  <div class="flex flex-wrap gap-2" role="radiogroup" aria-labelledby="{uid}-x-{e.id}-{c.field}">{#each c.values as [row, value] (row)}<Button variant={c.chosen === row ? "default" : "secondary"} role="radio" aria-checked={c.chosen === row} class="min-w-0 max-w-full whitespace-normal break-words" disabled={busy} onclick={() => choose(e, c.field, row, c.chosen)}>{value}</Button>{/each}</div></div>
+          {@render head("ready", "Ready to fill")}
+          <div id="{uid}-ready-body" class="grid gap-3" hidden={folded.has("ready")}>
+            {#if !p.ready.length}<p class="text-muted-foreground card">{left ? "No one yet. Answer the questions above, or check the values." : "No one is left to fill from this list."}</p>{/if}
+            {#if view === "list" && p.ready.length}
+              {@const limit = shown * 4}
+              <div class="picker" role="group" aria-label="Choose who to fill">
+                <span class="text-muted-foreground mr-auto text-sm" aria-live="polite">{ticked.toLocaleString()} of {p.ready.length.toLocaleString()} chosen</span>
+                <Button variant="ghost" size="sm" disabled={busy || ticked === p.ready.length} onclick={() => off.clear()}>Select all</Button>
+                <Button variant="ghost" size="sm" disabled={busy || ticked === 0} onclick={() => p.ready.forEach((e) => off.add(e.id))}>Select none</Button>
+              </div>
+              {#if table}
+                <table class="card table">
+                  <thead><tr><th scope="col"><span class="sr-only">Fill</span></th><th scope="col">Name</th><th scope="col">What fills</th><th scope="col">Differences</th></tr></thead>
+                  <tbody>
+                    {#each p.ready.slice(0, limit) as e, i (e.id)}
+                      {@const name = e.customer?.name ?? title(e.paper_name)}
+                      {@const look = lookLine(e)}
+                      <tr class={{ off: off.has(e.id) }}>
+                        <td>{@render tickBox(e, name)}</td>
+                        <th scope="row"><button type="button" class="open" aria-expanded={opened.has(e.id)} aria-controls="{uid}-d-{e.id}" onclick={() => flip(opened, e.id)}><span class="name">{name}</span><ChevronDown class="chev" size={16} aria-hidden="true" /></button></th>
+                        <td class="what">{rowLine(e)}</td>
+                        <td class="text-sm">{#if look}{@render dot(i)}{look}{/if}</td>
+                      </tr>
+                      {#if opened.has(e.id)}
+                        <tr class="opened"><td></td><td id="{uid}-d-{e.id}" colspan="3"><div class="more">
+                          {#if e.how === "confirmed"}<Chip tone="info">You said same</Chip>{/if}
+                          {@render readyBody(e, true)}</div></td></tr>
+                      {/if}
+                    {/each}
+                  </tbody>
+                </table>
+              {:else}
+                <ul class="rows card" aria-labelledby="{uid}-ready-head">
+                  {#each p.ready.slice(0, limit) as e, i (e.id)}
+                    {@const name = e.customer?.name ?? title(e.paper_name)}
+                    {@const look = lookLine(e)}
+                    <li class={["row", { off: off.has(e.id) }]}>
+                      {@render tickBox(e, name)}
+                      <button type="button" class="open" aria-expanded={opened.has(e.id)} aria-controls="{uid}-d-{e.id}" onclick={() => flip(opened, e.id)}>
+                        <span class="name">{name}{#if look}{@render dot(i)}{/if}</span>
+                        <span class="what">{rowLine(e)}{#if look}<span class="sr-only">. {look}</span>{/if}</span>
+                        <ChevronDown class="chev" size={18} aria-hidden="true" />
+                      </button>
+                      {#if opened.has(e.id)}
+                        <div id="{uid}-d-{e.id}" class="more">
+                          {#if e.how === "confirmed"}<Chip tone="info">You said same</Chip>{/if}
+                          {@render readyBody(e, true)}
+                        </div>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if p.ready.length > limit}<Button variant="secondary" onclick={() => (shown += 50)}>Show {Math.min(200, p.ready.length - limit)} more</Button>{/if}
+            {:else}
+              {#each p.ready.slice(0, shown) as e (e.id)}
+                <article class="card ready">
+                  <div class="flex flex-wrap items-center gap-2"><b class="mr-auto">{e.customer?.name}</b>{#if e.how === "confirmed"}<Chip tone="info">You said same</Chip>{/if}<Button variant="ghost" size="sm" aria-label="Skip {e.customer?.name}" disabled={busy} onclick={() => skip(e)}>Skip</Button></div>
+                  {@render readyBody(e, false)}
+                </article>
               {/each}
-              {@render differences(e)}
-            </article>
-          {/each}
-          {#if p.ready.length > shown}<Button variant="secondary" onclick={() => (shown += 50)}>Show 50 more</Button>{/if}
+              {#if p.ready.length > shown}<Button variant="secondary" onclick={() => (shown += 50)}>Show 50 more</Button>{/if}
+            {/if}
+          </div>
         </section>
 
         {#if p.skipped.length}
@@ -342,10 +487,12 @@
         {/if}
         {#if differing.length}
           <section class="grid gap-3" aria-labelledby="{uid}-differ-head">
-            <h2 id="{uid}-differ-head" class="part">Paper and Nura differ</h2>
-            {#each differing as e (e.id)}
-              <article class="card ready"><b>{e.customer?.name ?? title(e.paper_name)}</b>{@render differences(e, true)}</article>
-            {/each}
+            {@render head("differ", "Paper and Nura differ")}
+            <div id="{uid}-differ-body" class="grid gap-3" hidden={folded.has("differ")}>
+              {#each differing as e (e.id)}
+                <article class="card ready"><b>{e.customer?.name ?? title(e.paper_name)}</b>{@render differences(e, true)}</article>
+              {/each}
+            </div>
           </section>
         {/if}
         {#if p.nothing.length}
@@ -363,7 +510,7 @@
         <!-- Everything is answered, so the scan can go. -->
         <Button size="lg" disabled={busy} onclick={ondiscard}>Finish and remove the pages</Button>
       {:else}
-        <Button size="lg" disabled={busy || s.customers === 0} onclick={() => { rest = "later"; keep = false; asking = true; }}>{s.customers ? `Fill ${plural(s.customers, "customer")}` : "Nothing to fill yet"}</Button>
+        <Button size="lg" disabled={busy || count === 0} onclick={() => { rest = "later"; keep = false; asking = true; }}>{count ? `Fill ${plural(count, "customer")}` : s.customers ? "No one chosen" : "Nothing to fill yet"}</Button>
       {/if}
       <div class="relative">
         <Button variant="secondary" size="lg" aria-expanded={more} aria-controls="{uid}-more" onclick={() => (more = !more)}>More</Button>
@@ -378,7 +525,7 @@
   {/if}
 </div>
 
-<Ask bind:open={asking} title="Fill {plural(s?.customers ?? 0, 'customer')}?" detail={applyDetail(plan ? replaced(plan) : 0)} action="Fill" disabled={busy} onconfirm={apply}>
+<Ask bind:open={asking} title="Fill {plural(count, 'customer')}?" detail={applyDetail(pick?.replacing ?? 0)} action="Fill" disabled={busy} onconfirm={apply}>
   {#if left}
     <fieldset class="grid gap-2"><legend class="mb-2 font-semibold">{[s?.questions ? plural(s.questions, "question") : "", s?.checks ? plural(s.checks, "value to check", "values to check") : "", s?.changed ? `${s.changed.toLocaleString()} changed` : ""].filter(Boolean).join(", ")} left</legend>
       <label class="choice"><input type="radio" name="{uid}-rest" value="later" bind:group={rest} /><span><b>Keep the rest for later</b><br /><span class="text-muted-foreground text-sm">The scan stays here, encrypted.</span></span></label>
@@ -394,8 +541,38 @@
   .summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; border-radius: 34px 28px 36px 26px; }
   .spot { display: grid; place-items: center; width: 88px; height: 88px; border-radius: var(--pebble-1); background: var(--section-soft); }
   .columns { display: grid; gap: 16px; min-width: 0; }
-  @media (min-width: 900px) { .columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
+  /* The list takes the whole width, under the questions. */
+  @media (min-width: 900px) { .columns:not(.list) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
   .part { font-size: 17px; font-weight: 800; padding-inline: 4px; }
+  .fold { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin-left: -4px; padding-inline: 4px; border-radius: 14px; font: inherit; text-align: left; }
+  .fold[aria-expanded="false"] :global(svg) { rotate: -90deg; }
+  .fold :global(svg) { flex: none; transition: rotate 0.2s var(--ease-blubber); }
+  /* The list: one compact row a customer, twelve or so on a phone screen. */
+  .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-inline: 4px; }
+  .rows { display: grid; padding: 4px; border-radius: 28px 24px 30px 22px; }
+  .row { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; border-radius: 20px; }
+  .row:has(> .open[aria-expanded="true"]) { background: var(--background); }
+  .hit { display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
+  .open { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-width: 0; min-height: 48px; padding: 4px 10px 4px 2px; border-radius: 16px; text-align: left; }
+  .open .name { min-width: 0; overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+  .open .what { grid-column: 1; min-width: 0; overflow: hidden; color: var(--muted-foreground); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+  .open :global(.chev) { grid-column: 2; grid-row: 1 / span 2; color: var(--muted-foreground); transition: rotate 0.2s var(--ease-blubber); }
+  .open[aria-expanded="true"] :global(.chev) { rotate: 180deg; }
+  .off .open, .off .what { color: var(--muted-foreground); }
+  .off .name { font-weight: 500; }
+  .dot { display: inline-block; flex: none; width: 8px; height: 8px; margin: 0 6px 1px; background: var(--warn); vertical-align: middle; }
+  .more { grid-column: 1 / -1; display: grid; gap: 8px; padding: 2px 12px 12px 46px; }
+  .more > :global(.chip) { justify-self: start; }
+  /* On a wide Mac window: a table. */
+  .table { width: 100%; padding: 6px 10px; border-collapse: separate; border-spacing: 0; }
+  .table th, .table td { padding: 2px 8px; text-align: left; vertical-align: middle; }
+  .table thead th { padding-block: 8px; color: var(--muted-foreground); font-size: 13px; font-weight: 700; }
+  .table tbody th { width: 30%; }
+  .table td:first-child { width: 44px; padding: 0; }
+  .table .open { display: flex; width: 100%; min-height: 40px; padding-inline: 0; gap: 6px; }
+  .table .what { color: var(--foreground); font-size: 14px; }
+  .table .opened td { padding-bottom: 12px; }
+  .table .more { padding: 0; }
   .question { display: grid; gap: 14px; border-radius: 28px; }
   .question:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
   .question:nth-child(even) { border-radius: 30px 26px 32px 24px; }

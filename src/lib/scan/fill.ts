@@ -145,3 +145,45 @@ export const ready = (f: Fill) => f.value !== null && (f.marks.length === 0 || f
 
 /** The field the user answers for a value to check: a ZIP from the address is checked as the address. */
 export const checkedAs = (f: Fill) => (f.from === "address" ? "address" : f.field);
+
+/** One line for a customer in the list: "ZIP 45040 · Warren County". Paper values the user chose show too. */
+export function rowLine(e: Entry): string {
+  const fills = e.fills.filter(ready).map((f) => (f.field === "county_fips" && f.shown ? f.shown.replace(/, [A-Z]{2}$/, "") : `${fieldName(f.field)} ${f.value ? shown(f.field, f.value) : f.printed}`));
+  const used = e.differences.filter((d) => d.used).map((d) => `${fieldName(d.field)} from paper`);
+  return [...fills, ...used].join(" · ");
+}
+
+/** What a row in the list needs a look at, or "" when nothing: "Choose a ZIP · 1 value to check · 2 values differ". */
+export function lookLine(e: Entry): string {
+  const choose = e.conflicts.filter((c) => !c.chosen).map((c) => `Choose a ${fieldName(c.field)}`);
+  const check = e.fills.filter((f) => !ready(f)).length;
+  const differ = e.differences.filter((d) => !d.used).length;
+  return [...choose, check ? plural(check, "value to check", "values to check") : "", differ ? plural(differ, "value differs", "values differ") : ""].filter(Boolean).join(" · ");
+}
+
+export type View = "cards" | "list";
+
+/** The list reads better than cards when more than this many customers are ready. */
+export const LIST_FROM = 8;
+
+/** The view on screen: the one chosen on this device, or the list for a long review. */
+export function viewOf(kept: string | null, ready: number): View {
+  if (kept === "cards" || kept === "list") return kept;
+  return ready > LIST_FROM ? "list" : "cards";
+}
+
+/** What the list's checkboxes add up to. `off` holds the ready entries the user unticked. `steps` skip them, every
+ * row of each person, in one call. `customers` is what "Fill N customers" says, and `replacing` the paper values
+ * those customers take over Nura's. */
+export function picked(plan: Plan, off: ReadonlySet<string>) {
+  const readyOnes = plan.entries.filter((e) => e.kind === "ready");
+  const skipped = readyOnes.filter((e) => off.has(e.id));
+  const kept = readyOnes.filter((e) => !off.has(e.id));
+  const gone = new Set(skipped.map((e) => e.customer?.id).filter(Boolean));
+  for (const e of kept) gone.delete(e.customer?.id);
+  return {
+    customers: Math.max(0, plan.summary.customers - gone.size),
+    replacing: kept.reduce((n, e) => n + e.differences.filter((d) => d.used).length, 0),
+    steps: skipped.flatMap((e) => [e.id, ...e.rows].map((id) => ({ id, target: null, state: "skipped" as const }))),
+  };
+}
