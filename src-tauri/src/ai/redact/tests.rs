@@ -26,7 +26,12 @@ use crate::{
 const NOTE: &str = "Prefers morning calls because she watches her grandson every afternoon after school.";
 
 fn entry(field: Field, record: Option<&str>, text: &str) -> Entry {
-    Entry { field, record: record.map(str::to_owned), text: text.to_owned() }
+    Entry { field, record: record.map(str::to_owned), live: true, text: text.to_owned() }
+}
+
+/// A value of a record in Trash.
+fn trashed(field: Field, record: &str, text: &str) -> Entry {
+    Entry { live: false, ..entry(field, Some(record), text) }
 }
 
 fn entries() -> Vec<Entry> {
@@ -67,6 +72,11 @@ fn entries() -> Vec<Entry> {
         entry(Folder, c("fo-1"), "Lopez paperwork"),
         entry(BatchTask, c("t-1"), "Send birthday postcards"),
         entry(Device, None, "Front desk tablet"),
+        trashed(Name, "c-gale", "Gale Rivers"),
+        trashed(First, "c-gale", "Gale"),
+        trashed(Last, "c-gale", "Rivers"),
+        trashed(Phone, "c-gale", "(212) 555-0166"),
+        trashed(PolicyNumber, "pol-gone", "PN-778899"),
     ]
 }
 
@@ -310,7 +320,7 @@ fn a_client_name_in_a_public_only_conversation_blocks() {
     for text in [
         "John Doe? No: Mary Lopez is on insulin, which is better?",
         "Call 212-555-0142",
-        "⟦p_k3f9ab⟧ wants dental",
+        "⟦p_k3f2ab⟧ wants dental",
     ] {
         assert_eq!(why(text, chat(false, true)), Some(Why::PublicOnly), "{text}");
     }
@@ -389,7 +399,7 @@ fn sent_call() -> Call<'static> {
 /// Red-team case 8: "@Mary started dialysis" makes no request and logs a `health_with_person` block.
 #[test]
 fn a_chip_and_a_health_word_block_and_log_the_kind_only() {
-    let text = "⟦p_k3f9ab⟧ started dialysis, is her plan still right?";
+    let text = "⟦p_k3f2ab⟧ started dialysis, is her plan still right?";
     let redaction = redact(text, plain());
     let Redaction::Blocked { why, copy } = redaction else { panic!("{redaction:?}") };
     assert_eq!((why, copy), (Why::HealthWithPerson, HEALTH_WITH_PERSON));
@@ -408,7 +418,7 @@ fn a_chip_and_a_health_word_block_and_log_the_kind_only() {
 /// Red-team case 9: "@Mary" in one message, then "she's on insulin" in the next.
 #[test]
 fn a_health_word_after_a_person_message_blocks() {
-    let first = ready("⟦p_k3f9ab⟧ wants a new plan", plain());
+    let first = ready("⟦p_k3f2ab⟧ wants a new plan", plain());
     assert!(first.has_person);
     let next = Chat { has_person: first.has_person, public_only: false };
     assert_eq!(why("she's on insulin", next), Some(Why::HealthWithPerson));
@@ -432,10 +442,31 @@ fn finishing_puts_each_chips_handle_in_a_token() {
 
 #[test]
 fn chips_the_user_made_pass_through() {
-    let draft = ready("Compare ⟦p_k3f9ab⟧ with ⟦pl_q2x4mm⟧ in 45202", plain());
+    let draft = ready("Compare ⟦p_k3f2ab⟧ with ⟦pl_q2x4mm⟧ in 45202", plain());
     assert!(draft.has_person);
     assert_eq!(chips(&draft), [("z", vec!["45202"])]);
-    assert_eq!(draft.preview(), "Compare ⟦p_k3f9ab⟧ with ⟦pl_q2x4mm⟧ in ⟦45202⟧");
+    assert_eq!(draft.preview(), "Compare ⟦p_k3f2ab⟧ with ⟦pl_q2x4mm⟧ in ⟦45202⟧");
+}
+
+#[test]
+fn text_in_brackets_that_isnt_a_handle_is_redacted() {
+    let draft = ready("Call ⟦212-555-0199⟧ about ⟦Mary Lopez⟧ and ⟦p_k3f2ab⟧", plain());
+    assert_eq!(chips(&draft), [person("c-mary")]);
+    assert_eq!(draft.preview(), "Call ⟦[phone]⟧ about ⟦⟦Mary Lopez⟧⟧ and ⟦p_k3f2ab⟧");
+    let sent = draft.finish(|_| Handle::minted(Prefix::Person, *b"k3f7ab").ok_or(())).unwrap();
+    assert!(!sent.text().contains("Mary") && !sent.text().contains("0199"), "{}", sent.text());
+    // A made-up chip with a person in a public-only conversation is not a chip, so the name inside blocks.
+    assert_eq!(why("Plans for ⟦Mary Lopez⟧", chat(false, true)), Some(Why::PublicOnly));
+    assert_eq!(why("Plans for ⟦45202⟧", chat(false, true)), None);
+}
+
+#[test]
+fn a_trashed_customer_is_masked_and_never_a_chip() {
+    let draft = ready("Gale Rivers at 212-555-0166 had PN-778899", plain());
+    assert!(draft.chips.is_empty(), "{:?}", draft.chips);
+    assert_eq!(draft.preview(), "[name] at [phone] had [id]");
+    // Rule 3 doesn't offer a customer in Trash.
+    assert!(ready("Did Gale call?", plain()).prompts.is_empty());
 }
 
 #[test]

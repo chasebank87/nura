@@ -280,6 +280,8 @@ fn act_of(hits: &BTreeSet<Hit>) -> (Act, Kind) {
         Kind::Email => mask("[email]", "email"),
         Kind::Address => mask("[address]", "address"),
         Kind::MemberId => mask("[id]", "number"),
+        // A policy in Trash has no handle to swap in.
+        Kind::PolicyNumber if records().is_empty() => mask("[id]", "number"),
         Kind::PolicyNumber => chip(Prefix::Policy, "policy"),
         Kind::Plan => chip(Prefix::Plan, "plan"),
         Kind::PlanType => chip(Prefix::PlanType, "plan_type"),
@@ -335,24 +337,26 @@ fn health(text: &str, all: &[Word]) -> bool {
     })
 }
 
-/// A chip the user already made in the composer, such as `⟦p_k3f9ab⟧`, by its range in the typed text.
+/// A chip the user already made in the composer, such as `⟦p_k3f2ab⟧`, by its range in the typed text.
 struct Token {
     start: usize,
     end: usize,
     person: bool,
 }
 
+/// The chips in the typed text. Only a well-formed handle counts: other text in brackets, such as
+/// `⟦Mary Lopez⟧` or `⟦513-555-0199⟧`, goes through the rules like the rest of the message.
 fn tokens(text: &str) -> Vec<Token> {
     let mut out = vec![];
     let mut from = 0;
     while let Some(open) = text[from..].find('⟦').map(|i| i + from) {
-        let Some(close) = text[open..].find('⟧').map(|i| i + open) else { break };
-        let inner = &text[open + '⟦'.len_utf8()..close];
-        let prefix = inner.split('_').next().unwrap_or_default();
-        let person = matches!(
-            Prefix::from_text(prefix),
-            Some(Prefix::Person | Prefix::Policy | Prefix::Task | Prefix::Activity)
-        );
+        let inside = open + '⟦'.len_utf8();
+        let Some(close) = text[inside..].find('⟧').map(|i| i + inside) else { break };
+        let Some(prefix) = Handle::shape(&text[inside..close]) else {
+            from = inside;
+            continue;
+        };
+        let person = matches!(prefix, Prefix::Person | Prefix::Policy | Prefix::Task | Prefix::Activity);
         out.push(Token { start: open, end: close + '⟧'.len_utf8(), person });
         from = close + '⟧'.len_utf8();
     }

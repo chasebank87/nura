@@ -298,9 +298,10 @@ const SHORTEST_ID: usize = 4;
 impl VaultIndex {
     pub fn new(entries: &[Entry]) -> Self {
         let mut index = VaultIndex::default();
-        let mut people: HashMap<&str, [Option<&str>; 3]> = HashMap::new();
+        let mut people: HashMap<&str, (bool, [Option<&str>; 3])> = HashMap::new();
         for e in entries {
-            let record = e.record.clone();
+            // A value of a record in Trash is still looked for. It is masked, never swapped for a handle.
+            let record = if e.live { e.record.clone() } else { None };
             match e.field {
                 Field::Name | Field::First | Field::Last => {
                     let Some(id) = e.record.as_deref() else { continue };
@@ -309,7 +310,9 @@ impl VaultIndex {
                         Field::First => 1,
                         _ => 2,
                     };
-                    people.entry(id).or_default()[at] = Some(e.text.as_str());
+                    let person = people.entry(id).or_default();
+                    person.0 = e.live;
+                    person.1[at] = Some(e.text.as_str());
                 }
                 Field::Attendee => index.phrase(&e.text, Hit { kind: Kind::Attendee, record }, 2),
                 Field::Phone => index.phone(&e.text, Hit { kind: Kind::Phone, record }),
@@ -364,15 +367,16 @@ impl VaultIndex {
     }
 
     /// A customer's names: as stored, first and last, the first word of the first name and the last,
-    /// "Last, First", and "Mr. Last" when no other customer has that last name.
-    fn people(&mut self, people: &HashMap<&str, [Option<&str>; 3]>) {
+    /// "Last, First", and "Mr. Last" when no other customer has that last name. A customer in Trash is
+    /// looked for under no record, and isn't offered by rule 3.
+    fn people(&mut self, people: &HashMap<&str, (bool, [Option<&str>; 3])>) {
         let split = |name: &str| -> Vec<String> {
             let text = folded(name);
             words(&text).iter().map(|w| w.of(&text).to_owned()).collect()
         };
         let mut lasts: HashMap<Vec<String>, usize> = HashMap::new();
         let mut parts = vec![];
-        for (id, [name, first, last]) in people {
+        for (id, (live, [name, first, last])) in people {
             let whole = name.map(split).unwrap_or_default();
             let mut first = first.map(split).unwrap_or_default();
             let mut last = last.map(split).unwrap_or_default();
@@ -385,12 +389,14 @@ impl VaultIndex {
             if !last.is_empty() {
                 *lasts.entry(last.clone()).or_default() += 1;
             }
-            parts.push((*id, whole, first, last));
+            parts.push((*id, *live, whole, first, last));
         }
-        for (id, whole, first, last) in parts {
-            let hit = || Hit { kind: Kind::Name, record: Some(id.to_owned()) };
-            for word in first.iter().chain(&last) {
-                self.name_words.entry(word.clone()).or_default().insert(id.to_owned());
+        for (id, live, whole, first, last) in parts {
+            let hit = || Hit { kind: Kind::Name, record: live.then(|| id.to_owned()) };
+            if live {
+                for word in first.iter().chain(&last) {
+                    self.name_words.entry(word.clone()).or_default().insert(id.to_owned());
+                }
             }
             let mut forms = vec![];
             if whole.len() >= 2 {

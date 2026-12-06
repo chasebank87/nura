@@ -82,3 +82,11 @@ Choices and deviations:
 - A one-word name such as "Cher" isn't a full name and isn't matched. Rule 3 can still ask about it.
 - In tests each thread keeps its own indexes, and a thread that built none checks against empty ones. In the app, `current()` is `None` until an unlock with the assistant on, and `Outbound::build` then refuses with `unindexed`.
 - The "spaced" variant in the tripwire tests puts a space after every character. For the free-text shingle, which is matched on words, the variant splits the words with runs of spaces and line breaks.
+
+### 2026-12-06: review fixes
+
+- Text in brackets counts as a chip the user made only when it is a well-formed handle (`Handle::shape`). Before, `⟦Mary Lopez⟧` or `⟦212-555-0199⟧` skipped every rule and went out as typed.
+- The indexes also read customers, attendees, policy numbers and free text in Trash. A trashed customer is still a customer. Their values are masked (`[name]`, `[phone]`, `[id]`), never swapped for a handle, and rule 3 doesn't offer them. Catalog and record names still come from live records only.
+- `FreeTextIndex` also reads `customer.permission_source`, `plan.coverage`, `event.location` and the `source` columns of `event_attendee` and `event_policy`, free-text columns in the spec §4.2 table that the first version missed.
+- Left for ticket 12: the agent loop must call `vault_index::refresh` before it redacts or builds a body (noted in its Comments).
+- Not changed: a one-word event, venue, folder, document, task or device name that isn't on the common-word list is looked for by the tripwire, so a model reply that happens to use that word blocks the request. That follows spec §4.8. If it blocks too often, ticket 20's evals should show it.

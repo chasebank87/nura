@@ -19,6 +19,7 @@ fn entries() -> Vec<Entry> {
     let e = |field, record: Option<&str>, text: &str| Entry {
         field,
         record: record.map(str::to_owned),
+        live: true,
         text: text.to_owned(),
     };
     vec![
@@ -118,7 +119,7 @@ fn clean_text_and_catalog_names_pass() {
     let (vault, free) = indexes();
     for text in [
         "How many clients turn 65 next month?",
-        "⟦p_k3f9ab⟧ wants low MOOP and dental",
+        "⟦p_k3f2ab⟧ wants low MOOP and dental",
         "Synthetic Gold Plus (HMO) from Synthetic Health",
         "Plans in Hamilton County for 2027 under $20",
         "Mary may call",
@@ -193,6 +194,21 @@ fn the_indexes_are_empty_after_lock() {
     // A body that held her name is let through once nothing is held, in tests only; the app refuses to
     // build any body without indexes (`Blocked::Unindexed`).
     assert_eq!(Blocked::Unindexed.code(), "unindexed");
+}
+
+#[test]
+fn a_customer_in_trash_still_blocks() {
+    let mut db = crate::vault::db::memory();
+    let batch = crate::records::Batch::begin(&mut db, "Test").unwrap();
+    let gale = batch.create("customer", crate::row! { "name" => "Gale Rivers", "notes" => NOTE }).unwrap();
+    batch.commit(None).unwrap();
+    let batch = crate::records::Batch::begin(&mut db, "Trash").unwrap();
+    batch.trash("customer", &gale).unwrap();
+    batch.commit(None).unwrap();
+    let built = vault_index::build(&db).unwrap();
+    assert_eq!(check("Gale Rivers", &built.vault, &built.free), Some(Match::Name));
+    assert_eq!(check(NOTE, &built.vault, &built.free), Some(Match::FreeText));
+    crate::ai::locked();
 }
 
 #[test]

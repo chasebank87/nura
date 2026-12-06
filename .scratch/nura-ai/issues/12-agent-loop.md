@@ -62,3 +62,7 @@ One Rust loop runs a chat turn end to end: rebuild the request from canonical pa
 - References: https://openrouter.ai/docs/guides/routing/provider-selection, https://openrouter.ai/docs/guides/best-practices/prompt-caching, https://openrouter.ai/docs/api_reference/errors-and-debugging
 
 ## Comments
+
+### 2026-12-06: from ticket 10's review
+
+- `Outbound::build` scans against `vault_index::current()`, which is built at unlock and doesn't rebuild by itself. Call `vault_index::refresh(db)` before `redact::run` and before each `Outbound::build`. Otherwise a client added after unlock isn't in the indexes, and neither the redactor nor the tripwire looks for them. A test should add a customer after unlock and check that their name in a tool result blocks the next request.

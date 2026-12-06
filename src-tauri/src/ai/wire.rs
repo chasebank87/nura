@@ -286,7 +286,7 @@ impl Prefix {
     }
 }
 
-/// A random name for a record, set or figure within one conversation, such as `p_k3f9ab`. The model sees
+/// A random name for a record, set or figure within one conversation, such as `p_k3f2ab`. The model sees
 /// only this. The handle map holds what it points at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handle {
@@ -307,6 +307,12 @@ impl Handle {
         let (prefix, code) = text.split_once('_')?;
         let code: [u8; 6] = code.as_bytes().try_into().ok()?;
         Handle::minted(Prefix::from_text(prefix)?, code)
+    }
+
+    /// The prefix of text written as a handle, such as `p_k3f7ab`, without making one. The redactor uses it
+    /// to tell a chip the user made from other text in brackets.
+    pub(super) fn shape(text: &str) -> Option<Prefix> {
+        Handle::parse(text).map(|h| h.prefix)
     }
 
     /// The six characters after the prefix.
