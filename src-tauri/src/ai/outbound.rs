@@ -130,7 +130,7 @@ impl ToolSet {
     }
 }
 
-/// Why a body was not built. Nothing is sent.
+/// Why a body was not built. Nothing is sent, and `ai_egress` records the code with no bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Blocked {
@@ -138,6 +138,54 @@ pub enum Blocked {
     ToolsNotAllowed,
     /// The body could not be written as JSON.
     Unencodable,
+    /// The tripwire found a customer's details in the finished body. Only the kind is kept.
+    Tripwire(Match),
+}
+
+impl Blocked {
+    /// The fixed code `ai_egress` stores.
+    pub fn code(self) -> &'static str {
+        match self {
+            Blocked::ToolsNotAllowed => "tools_not_allowed",
+            Blocked::Unencodable => "unencodable",
+            Blocked::Tripwire(kind) => kind.code(),
+        }
+    }
+}
+
+/// What kind of vault value the tripwire matched (spec §4.8). Never the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Match {
+    Name,
+    Email,
+    Phone,
+    BirthDate,
+    Address,
+    MemberId,
+    PolicyNumber,
+    RecordName,
+    Ssn,
+    Mbi,
+    FreeText,
+}
+
+impl Match {
+    pub fn code(self) -> &'static str {
+        match self {
+            Match::Name => "tripwire_name",
+            Match::Email => "tripwire_email",
+            Match::Phone => "tripwire_phone",
+            Match::BirthDate => "tripwire_birth_date",
+            Match::Address => "tripwire_address",
+            Match::MemberId => "tripwire_member_id",
+            Match::PolicyNumber => "tripwire_policy_number",
+            Match::RecordName => "tripwire_record_name",
+            Match::Ssn => "tripwire_ssn",
+            Match::Mbi => "tripwire_mbi",
+            Match::FreeText => "tripwire_free_text",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -175,6 +223,20 @@ impl Outbound {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// A chat body with one user message, for tests of what happens to a body after it is built.
+#[cfg(test)]
+pub(crate) fn chat_saying(text: &str) -> Outbound {
+    let mut chat = Conversation::default();
+    chat.push(Part::User { text: UserText(text.into()) });
+    Outbound::build(Request::Chat(&chat), &ToolSet::default()).unwrap()
+}
+
+/// A small chat body.
+#[cfg(test)]
+pub(crate) fn test_body() -> Outbound {
+    chat_saying("How many clients turn 65 next month?")
 }
 
 /// The last check on a finished body. It lets everything through until the tripwire scan is added.

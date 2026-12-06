@@ -706,6 +706,8 @@ impl crate::vault::Vault {
         // Replaced records may still use a document that is in Trash here, so Trash waits for them.
         // Old assistant conversations go to Trash first, so their rows leave with the rest of it later.
         let _ = super::assistant::expire(db, now() as i64);
+        // Ends what a lock or a quit left of the assistant's requests, and drops rows past their retention.
+        let _ = crate::ai::sent::recover(db, now() as i64);
         // The assistant's snapshot copies for this week and this day, on a device that turned it on.
         // With both the assistant and the weekly insights off, nothing reads them, so none are kept.
         if crate::ai::enabled(db).unwrap_or(false) {

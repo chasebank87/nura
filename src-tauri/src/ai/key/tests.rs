@@ -483,3 +483,51 @@ fn the_keychain_item_is_stored_and_removed_on_this_mac() {
     assert_eq!(keychain.commit(), 1, "the waiting key was forgotten once stored");
     assert_eq!(keychain.saved(), Some(None));
 }
+
+/// A synthetic PKCE verifier. Swift makes the real one and keeps it, so Rust never holds it.
+const VERIFIER: &str = "v3r1f13r-5ynth371c-5ynth371c-5ynth371c-0000";
+
+#[test]
+fn what_nura_sent_after_a_session_with_a_code_exchange_holds_no_key_code_or_verifier() {
+    use crate::ai::{
+        outbound::{Blocked, Match},
+        sent::{self, tests as fixtures},
+    };
+    let keys = FakeKeys::regular();
+    keys.begin(false).unwrap();
+    assert!(matches!(save(&keys, &mut field(CODE), NOW), Saving::Saved { .. }));
+    assert_eq!(keys.stored().as_deref(), Some(EXCHANGED));
+    let db = fixtures::db();
+    let fake = Fake::new([
+        Script::Reply { status: 429, chunks: vec![], retry_after: Some(0) },
+        fixtures::answered(0.002),
+        Script::Fail(Failure::Cancelled),
+        Script::body(401, r#"{"error":{"code":401,"message":"No auth credentials found"}}"#),
+    ]);
+    let call = fixtures::call();
+    let body = fixtures::body();
+    for _ in 0..3 {
+        sent::send_with_retries(
+            &db,
+            &fake,
+            &fixtures::prices(),
+            &call,
+            Ok(&body),
+            &|| true,
+            &mut |_| true,
+            &mut |_| {},
+        );
+    }
+    let blocked = Err(Blocked::Tripwire(Match::Name));
+    sent::send(&db, &fake, &fixtures::prices(), &call, blocked, false, &|| true, &mut |_| {});
+    let rows = fixtures::rows(&db);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    let values = crate::vault::db::every_value(&db.lock().unwrap());
+    let egress: Vec<_> = values.iter().filter(|(table, _)| table == "ai_egress").collect();
+    assert!(egress.len() > 10, "the rows were read");
+    for needle in [KEY, EXCHANGED, CODE, VERIFIER, "sk-or-", "verifier", "code_challenge"] {
+        for (_, value) in &egress {
+            assert!(!value.windows(needle.len()).any(|w| w == needle.as_bytes()), "ai_egress holds {needle}");
+        }
+    }
+}

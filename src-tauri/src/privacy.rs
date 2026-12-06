@@ -724,12 +724,14 @@ fn no_file_joins_a_reference_snp_type_to_the_book() {
     assert_eq!(joins_snp_to_the_book(&apart), Vec::<String>::new());
 }
 
-/// What `src/ai/` may name in `records`: the batch and row types, the assistant's own tables, settings,
+/// What `src/ai/` may name in `records`: the batch and row types, the assistant's own tables (`assistant`,
+/// and `ai_sent` for what was sent and spent), settings,
 /// public CMS and county data, and helpers that work on rows the projections already read. Modules that
 /// read whole records with names, such as `customers` or `reports`, are not here.
 const RECORD_ITEMS: &[&str] = &[
     "Batch",
     "Row",
+    "ai_sent",
     "assistant",
     "cms",
     "counties",

@@ -48,6 +48,9 @@ pub enum Route<'a> {
 }
 
 impl Route<'_> {
+    /// The path of a chat completion, the one route with a body.
+    pub const CHAT_PATH: &'static str = "/api/v1/chat/completions";
+
     pub fn method(&self) -> &'static str {
         match self {
             Route::Chat(_) => "POST",
@@ -58,7 +61,7 @@ impl Route<'_> {
     /// The request target: a path, and for the model list its one fixed query.
     pub fn path(&self) -> &'static str {
         match self {
-            Route::Chat(_) => "/api/v1/chat/completions",
+            Route::Chat(_) => Self::CHAT_PATH,
             Route::Key => "/api/v1/key",
             Route::Zdr => "/api/v1/endpoints/zdr",
             Route::Models => "/api/v1/models?supported_parameters=tools,structured_outputs&zdr=true",
@@ -118,6 +121,30 @@ impl Failure {
     /// Whether nothing left the device: Swift refused before it opened a connection.
     pub fn before_send(self) -> bool {
         matches!(self, Failure::Refused | Failure::BodyTooLarge | Failure::NoKey)
+    }
+
+    /// The fixed code, as the page and `ai_egress` store it.
+    pub fn code(self) -> &'static str {
+        match self {
+            Failure::Refused => "refused",
+            Failure::BodyTooLarge => "body_too_large",
+            Failure::NoKey => "no_key",
+            Failure::Offline => "offline",
+            Failure::Timeout => "timeout",
+            Failure::Redirect => "redirect",
+            Failure::ResponseTooLarge => "response_too_large",
+            Failure::Cancelled => "cancelled",
+            Failure::Rejected => "rejected",
+            Failure::BadKey => "bad_key",
+            Failure::NoCredits => "no_credits",
+            Failure::Forbidden => "forbidden",
+            Failure::Blocked => "blocked",
+            Failure::Busy => "busy",
+            Failure::Unavailable => "unavailable",
+            Failure::Upstream => "upstream",
+            Failure::Malformed => "malformed",
+            Failure::Incomplete => "incomplete",
+        }
     }
 
     /// Whether the egress rules allow a retry when no stream byte has arrived (spec §6.6).
@@ -412,6 +439,8 @@ pub struct Streamed {
     pub text: String,
     /// Whether any byte of a 200 reply arrived. A retry after that would bill twice.
     pub started: bool,
+    /// The HTTP status, or 0 when no reply came.
+    pub status: u16,
     pub retry_after: Option<u32>,
     /// For `Failure::Blocked`: when the budget block lifts, in Unix seconds, if the reply said.
     pub resets_at: Option<u64>,
@@ -451,6 +480,7 @@ pub fn stream(t: &dyn Transport, id: u64, body: &Outbound, on_text: &mut dyn FnM
         }
     };
     out.retry_after = reply.retry_after;
+    out.status = reply.status;
     if reply.status != 200 {
         out.failure = Some(status_failure(reply.status, &reply.error));
         out.resets_at =

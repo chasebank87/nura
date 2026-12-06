@@ -19,7 +19,7 @@ use tauri::{Manager, test::MockRuntime};
 
 use super::classes::{self, Class, Key, PURGED, register};
 use crate::{
-    ai::{self, insights, transport},
+    ai::{self, insights, sent, transport},
     app::Shared,
     error::Result,
     records::{
@@ -704,6 +704,13 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.write("insights_set", insights::insights_set(st(), true));
     run.ok("ai_turn", transport::ai_turn(st(), "no-turn".into()));
     run.ok("ai_enabled_set", ai::ai_enabled_set(st(), false));
+    run.ok("ai_budget_get", ai::budget::ai_budget_get(st()));
+    run.ok("ai_budget_set", ai::budget::ai_budget_set(st(), 7.5));
+    run.ok("ai_sent_list", sent::ai_sent_list(st(), false));
+    run.ok("ai_sent_answer", sent::ai_sent_answer(st(), "no-turn".into()));
+    run.any("ai_sent_body", sent::ai_sent_body(st(), 1));
+    run.ok("ai_sent_months_set", sent::ai_sent_months_set(st(), 13));
+    run.ok("ai_sent_delete_all", sent::ai_sent_delete_all(st()));
     let week = week.current.map(|w| w.week).unwrap_or_default();
     run.any("insights_members", insights::insights_members(st(), week, "turning_sixty_five".into()));
     run.ok("search", commands::search(st(), "Ann".into()));

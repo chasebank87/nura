@@ -52,6 +52,7 @@ const MIGRATIONS: &[&str] = &[
     crate::sync::restore::MIGRATION,
     crate::sync::unknown::MIGRATION,
     AI_TABLES,
+    crate::records::ai_sent::MIGRATION,
 ];
 
 /// The assistant's tables (Nura assistant spec, "Storage and sync classes"). The synced ones are record

@@ -11,9 +11,12 @@
 //! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back. Nothing calls
 //!   it yet; the agent loop will.
 //! - `key` connects this device's OpenRouter key, which lives only in its Keychain.
+//! - `sent` writes the `ai_egress` row of each attempt before its bytes go to Swift, and `budget` holds the
+//!   monthly cap, the reserve each call takes, and the limits on one turn.
 
 pub mod age;
 pub mod agg;
+pub mod budget;
 pub mod compliance;
 pub mod egress;
 pub mod handles;
@@ -23,6 +26,7 @@ pub mod key;
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;
 pub mod project;
+pub mod sent;
 pub mod tools;
 // The agent loop calls the real transport and emits the event; tests here use the fake.
 #[cfg_attr(test, allow(dead_code))]
