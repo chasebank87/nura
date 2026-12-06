@@ -960,6 +960,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
             Some(text(&ready, &["customer", "id"])),
             "approved".into(),
             vec![],
+            ready["version"].as_i64(),
         ),
     );
     let plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));

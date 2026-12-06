@@ -738,7 +738,11 @@ impl Bench {
 
     pub fn fill_decide(&self, id: &str, target: Option<&str>, state: &str, used: &[&str]) -> Result<()> {
         let used: Vec<String> = used.iter().map(|f| (*f).to_owned()).collect();
-        self.db(|db| fill::decide(db, id, target, state, &used))
+        // The review shows the customer as they are now.
+        self.db(|db| {
+            let seen = target.and_then(|t| live(db, "customer", t).ok()).and_then(|r| r["version"].as_i64());
+            fill::decide(db, id, target, state, &used, seen)
+        })
     }
 
     pub fn apply(&self, expected: usize) -> Result<Outcome> {
@@ -878,14 +882,16 @@ fn fill_classifies_people_on_a_printout() {
         [
             ("RUTH ALVAREZ", Kind::Ready),
             ("JOAN PARK", Kind::Question),
-            ("HAROLD FINCH", Kind::Ready),
+            ("HAROLD FINCH", Kind::Question),
             ("FLORA MOSS", Kind::Question),
             ("EDWARD VALE", Kind::NotInNura),
             ("GUS TRAN", Kind::NotInNura),
         ]
     );
     assert_eq!(entry(&plan, "RUTH ALVAREZ").customer.as_ref().unwrap().id, ruth);
-    assert_eq!(entry(&plan, "HAROLD FINCH").customer.as_ref().unwrap().id, harold);
+    // Owner decision 3: another Harold Finch could be this row too, so it is asked, with the one whose phone
+    // agrees first.
+    assert_eq!(entry(&plan, "HAROLD FINCH").candidates[0].id, harold);
     assert!(entry(&plan, "JOAN PARK").candidates[0].agree.is_empty(), "only the name");
     let flora = &entry(&plan, "FLORA MOSS").candidates[0];
     assert_eq!(
@@ -893,7 +899,7 @@ fn fill_classifies_people_on_a_printout() {
         (vec![fill::Detail::Phone], vec![fill::Detail::BirthDate])
     );
     assert_eq!(plan.summary.skipped.not_in_nura, 2);
-    assert_eq!(plan.summary.questions, 2);
+    assert_eq!(plan.summary.questions, 3);
 }
 
 #[test]
@@ -1017,8 +1023,8 @@ fn fill_plan_fills_blanks_and_lists_differences() {
     assert_eq!(filled(harold_entry), [("phone", "(555) 555-0107")]);
     assert_eq!(
         differ(harold_entry),
-        ["zip", "address"],
-        "N/A is a value, so the paper's ZIP is a difference"
+        ["zip"],
+        "N/A is a value, so the paper's ZIP is a difference. The address only adds the town"
     );
     assert_eq!(entry(&plan, "FLORA MOSS").kind, Kind::Nothing);
     assert_eq!(plan.summary.customers, 2);
@@ -1343,7 +1349,7 @@ fn imported_customers_get_their_zips_from_a_printed_list() {
         Joan Park,1975-03-03,555-555-0120,77 Birch Rd\n\
         Edward Vale,,,\n\
         Flora Moss,1952-02-04,555-555-0111,4 Pine Ct\n\
-        Milo Reyes,1961-06-06,555-555-0130,8 Ash Ln\n\
+        Milo Reyes,1961-06-06,555-555-0130,81 Ash Ln\n\
         Nina Cole,,,\n\
         Ivy Chen,1966-01-01,555-555-0140,2 Fir Way\n";
     let headers: Vec<String> = text.lines().next().unwrap().split(',').map(str::to_owned).collect();
@@ -1385,7 +1391,7 @@ fn imported_customers_get_their_zips_from_a_printed_list() {
             ["VALE, EDWARD", "02/03/1950", "(555) 555-0110", "3 Pine Ct, Mason OH 45040", ""],
             ["TRAN, GUS", "05/05/1960", "(555) 555-0150", "5 Ash Ln, Mason OH 45040", ""],
             ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct, Mason OH 45040", ""],
-            ["REYES, MILO", "06/06/1961", "(555) 555-0130", "8 Ash Ln, Lebanon OH 45036", ""],
+            ["REYES, MILO", "06/06/1961", "(555) 555-0130", "81 Ash Ln, Lebanon OH 45036", ""],
             ["COLE, NINA", "03/03/1955", "(555) 555-0160", "6 Ash Ln, Mason OH 45040", "1EG4-TE5-MK73"],
         ],
         "Page 1 of 2",
@@ -1428,8 +1434,8 @@ fn imported_customers_get_their_zips_from_a_printed_list() {
         entry(&plan, "HAROLD FINCH").customer.as_ref().unwrap().id,
         id("Harold Finch", Some("1951-01-30"))
     );
-    // The printed address is longer than the one in Nura. That is listed and never changed.
-    assert_eq!(differ(entry(&plan, "RUTH ALVAREZ")), ["address"]);
+    // The printed address only adds the town to the street in Nura. That is no difference, and never changes.
+    assert!(differ(entry(&plan, "RUTH ALVAREZ")).is_empty());
 
     // The questions, and the smudged ZIP.
     let joan = entry(&plan, "JOAN PARK");
@@ -1543,3 +1549,6 @@ fn a_typed_list_fills_without_vision() {
     fill_typed_apply(&mut db, 1);
     assert_eq!(live(&db, "customer", &ruth).unwrap()["zip"], "45040");
 }
+
+#[path = "fill_data_review_tests.rs"]
+mod fill_data_review;

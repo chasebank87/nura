@@ -507,7 +507,8 @@ pub async fn scan_fill_review(shared: App<'_>) -> Result<Plan> {
     .await
 }
 
-/// The same person or not, and which differences to take from paper.
+/// The same person or not, and which differences to take from paper. `version` is the customer's version that
+/// the review showed.
 #[tauri::command]
 pub async fn scan_fill_decide(
     shared: App<'_>,
@@ -515,10 +516,11 @@ pub async fn scan_fill_decide(
     target: Option<String>,
     state: String,
     used: Vec<String>,
+    version: Option<i64>,
 ) -> Result<()> {
     write(&shared, move |db| {
         let tx = db.transaction()?;
-        fill::decide(&tx, &id, target.as_deref(), &state, &used)?;
+        fill::decide(&tx, &id, target.as_deref(), &state, &used, version)?;
         Ok(tx.commit()?)
     })
     .await

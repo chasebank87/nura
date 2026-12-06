@@ -99,6 +99,8 @@ pub enum NameFit {
     Same,
     /// The same but for a suffix such as Jr on one side.
     Near,
+    /// The same first and last name, but both sides have a middle name and they differ.
+    Middle,
     No,
 }
 
@@ -136,7 +138,26 @@ fn customer_parts(first: Option<&str>, last: Option<&str>, whole: &str) -> Optio
     })
 }
 
-/// How a printed name fits a customer. Middle names, initials, case and signs don't count. Nicknames are no fit.
+/// The words of a first name after the first one.
+fn middles(first: Option<&str>) -> Vec<String> {
+    first.map(|f| words(f).into_iter().skip(1).filter(|w| !suffix(w)).collect()).unwrap_or_default()
+}
+
+fn initial(word: &str) -> bool {
+    word.chars().count() == 1
+}
+
+/// Middle names fit when one side has none, or each one on the shorter side is on the other, as a name or its
+/// initial.
+fn middles_fit(a: &[String], b: &[String]) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let fits =
+        |s: &str, l: &str| s == l || (initial(s) && l.starts_with(s)) || (initial(l) && s.starts_with(l));
+    short.iter().all(|s| long.iter().any(|l| fits(s, l)))
+}
+
+/// How a printed name fits a customer. A missing middle name, initials, case and signs don't count. Two
+/// different middle names do. Nicknames are no fit.
 pub fn name_fit(paper: &str, first: Option<&str>, last: Option<&str>, whole: &str) -> NameFit {
     let (on_paper, in_nura) = (words(paper), words(whole));
     if on_paper.is_empty() || in_nura.is_empty() {
@@ -149,8 +170,14 @@ pub fn name_fit(paper: &str, first: Option<&str>, last: Option<&str>, whole: &st
     let printed = parts(pf.as_deref(), pl.as_deref());
     let customer = customer_parts(first, last, whole);
     if let (Some((a, x)), Some((b, y))) = (&printed, &customer) {
+        let customer_first =
+            if parts(first, last).is_some() { first.map(str::to_owned) } else { customers::split(whole).0 };
         if a == b && x == y {
-            return NameFit::Same;
+            return if middles_fit(&middles(pf.as_deref()), &middles(customer_first.as_deref())) {
+                NameFit::Same
+            } else {
+                NameFit::Middle
+            };
         }
         if a == b && bare(x) == bare(y) && !bare(x).is_empty() {
             return NameFit::Near;
@@ -390,6 +417,10 @@ pub struct Candidate {
     pub differ: Vec<Detail>,
     /// Same email or member ID. These never fill without asking.
     pub hints: Vec<Match>,
+    /// What Nura has for the details that tell people apart, to set beside the paper.
+    pub values: Vec<(&'static str, String)>,
+    /// The customer's version when the review was made. Saying "Same person" sends it back.
+    pub version: Option<i64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -418,8 +449,15 @@ fn hints(paper: &Row, customer: &Row) -> Vec<Match> {
     out
 }
 
+/// True when a customer could still be the printed person: no birth date or Medicare ID says otherwise.
+fn could_be(c: &Candidate) -> bool {
+    !c.differ.iter().any(|d| matches!(d, Detail::BirthDate | Detail::MedicareId))
+}
+
 /// Who a printed person is, by owner decision 3: a row fills without asking only when the name and at least one
-/// more detail agree, with exactly one customer, and the birth date doesn't differ.
+/// more detail agree, the birth date and Medicare ID don't differ, and no other customer could be them. Another
+/// customer with the name, or the name but for a suffix or middle name, makes it a question, even one who has
+/// no details in Nura to compare.
 pub fn classify(
     paper: &Row,
     tag: Option<&[u8]>,
@@ -443,17 +481,22 @@ pub fn classify(
                 agree: with(Agreement::Agree),
                 differ: with(Agreement::Differ),
                 hints: hints(paper, row),
+                values: ["birth_date", "phone", "address", "zip"]
+                    .into_iter()
+                    .filter_map(|f| text(row, f).map(|v| (f, v)))
+                    .collect(),
+                version: row.get("version").and_then(Value::as_i64),
             }
         })
         .collect();
     if candidates.is_empty() {
         return Class::NotInNura;
     }
-    let sure: Vec<&Candidate> = candidates
-        .iter()
-        .filter(|c| c.fit == NameFit::Same && !c.agree.is_empty() && !c.differ.contains(&Detail::BirthDate))
-        .collect();
-    if let [one] = sure[..] {
+    let possible: Vec<&Candidate> = candidates.iter().filter(|c| could_be(c)).collect();
+    if let [one] = possible[..]
+        && one.fit == NameFit::Same
+        && !one.agree.is_empty()
+    {
         return Class::Match(one.id.clone());
     }
     candidates
@@ -473,6 +516,12 @@ pub fn blank(value: &Value) -> bool {
     }
 }
 
+/// True when two rows for one customer print the same value. An address with its town and one without are two
+/// values to choose from, so the longer one isn't lost.
+fn alike(field: &str, a: &str, b: &str) -> bool {
+    if field == "address" { plain(a) == plain(b) } else { same(field, a, b) }
+}
+
 /// True when a value on paper says the same as the one in Nura, so no difference is listed.
 pub fn same(field: &str, now: &str, paper: &str) -> bool {
     match field {
@@ -488,7 +537,15 @@ pub fn same(field: &str, now: &str, paper: &str) -> bool {
             digits(now) == digits(paper)
         }
         "email" => now.trim().to_lowercase() == paper.trim().to_lowercase(),
-        "address" => plain(now) == plain(paper),
+        "address" => {
+            // The same street, where one side only adds the town, state or ZIP, says the same.
+            let (a, b) = (plain(now), plain(paper));
+            let street_only = |s: &str| !s.contains(',');
+            a == b
+                || (street_key(now).is_some()
+                    && street_key(now) == street_key(paper)
+                    && (street_only(now) || street_only(paper) || a.starts_with(&b) || b.starts_with(&a)))
+        }
         "member_id" => {
             let key = |s: &str| {
                 s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_uppercase()
@@ -587,6 +644,9 @@ pub fn look(record: &Record, now: &Row) -> Look {
             (_, None) => continue,
         };
         let in_nura = now.get(field).cloned().unwrap_or(Value::Null);
+        if field == "zip" && zip_against_address(record, now, &found) {
+            continue;
+        }
         if blank(&in_nura) {
             let open = found.open();
             if (found.value.is_some() && !open) || (open && !found.read.trim().is_empty() && !quiet(&found)) {
@@ -633,6 +693,31 @@ pub fn look(record: &Record, now: &Row) -> Look {
         });
     }
     out
+}
+
+/// True when a printed ZIP would not go with the address the customer has: that address ends in another ZIP, or
+/// it ends in none and the paper prints another street. Then the ZIP fills only when the user takes the paper's
+/// address too.
+fn zip_against_address(record: &Record, now: &Row, zip: &super::fields::Read) -> bool {
+    let Some(address) = text(now, "address") else { return false };
+    if record.fields.iter().any(|f| f == "address") {
+        return false;
+    }
+    let paper = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    let printed = paper(zip.value.as_deref()).or_else(|| paper(Some(&zip.read)));
+    // An address in Nura that ends in a ZIP says which ZIP goes with it.
+    if let (Some(mine), Some(printed)) = (zip_in_address(&address), printed) {
+        return zip_key(&mine) != zip_key(&printed);
+    }
+    record
+        .reads
+        .iter()
+        .find(|r| r.field == "address")
+        .and_then(|r| r.value.clone().or_else(|| paper(Some(&r.read))))
+        .is_some_and(|printed| match (street_key(&address), street_key(&printed)) {
+            (Some(mine), Some(theirs)) => mine != theirs,
+            _ => !same("address", &address, &printed),
+        })
 }
 
 /// The county that comes with a ZIP the paper fills, when the customer has none.
@@ -728,6 +813,9 @@ pub struct Entry {
     /// What the paper says about the details that tell people apart.
     pub paper: Vec<(&'static str, String)>,
     pub customer: Option<Near>,
+    /// The customer's version that this entry shows. A decision sends it back, so a value the user never saw is
+    /// never written.
+    pub version: Option<i64>,
     pub fills: Vec<Fill>,
     pub differences: Vec<Diff>,
     pub candidates: Vec<Candidate>,
@@ -852,7 +940,7 @@ fn assign(
                         l.ready(fill.field).map(|f| (r.id.clone(), f.value.clone().unwrap_or_default()))
                     })
                     .collect();
-                let agree = values.iter().all(|(_, v)| same(fill.field, v, &values[0].1));
+                let agree = values.iter().all(|(_, v)| alike(fill.field, v, &values[0].1));
                 if agree {
                     if taken.insert(fill.field) {
                         mine.push(fill.field.to_owned());
@@ -998,6 +1086,7 @@ pub fn plan(db: &Connection) -> Result<Plan> {
                 .filter_map(|f| reads(f).and_then(|r| r.value.clone()).map(|v| (f, v)))
                 .collect(),
             customer: None,
+            version: None,
             fills: vec![],
             differences: vec![],
             candidates: vec![],
@@ -1009,6 +1098,7 @@ pub fn plan(db: &Connection) -> Result<Plan> {
         let now = target.and_then(|t| known.names.get(t));
         if let (Some(t), Some(now)) = (target, now) {
             entry.customer = Some(Near { id: t.to_owned(), name: text(now, "name").unwrap_or_default() });
+            entry.version = now.get("version").and_then(Value::as_i64);
         }
         if record.state == "skipped" {
             entry.kind = Kind::Skipped;
@@ -1144,8 +1234,9 @@ fn merge(into: &mut Entry, other: Entry, record: &Record) {
     into.spots.extend(other.spots);
 }
 
-/// Why an approved fill can't be written as it is.
-pub fn problem(db: &Connection, record: &Record, records: &[Record]) -> Result<Option<AppError>> {
+/// Why an approved fill can't be written as it is. A row that Nura matched by itself must still match only its
+/// customer, so one who arrived since, by sync, makes it a question again.
+fn problem(db: &Connection, record: &Record, records: &[Record], known: &Known) -> Result<Option<AppError>> {
     let no = |field, reason| Ok(Some(AppError::Invalid { field, reason }));
     let Some(target) = record.target.as_deref() else { return no("target", Reason::Required) };
     let now = match crate::records::live(db, "customer", target) {
@@ -1158,6 +1249,11 @@ pub fn problem(db: &Connection, record: &Record, records: &[Record]) -> Result<O
     }
     if record.fields.is_empty() {
         return no("fields", Reason::Required);
+    }
+    if known.how.get(&record.id) == Some(&How::Auto)
+        && known.class(record, records) != Class::Match(target.to_owned())
+    {
+        return no("target", Reason::NotAllowed);
     }
     let found = look(record, &now);
     for field in &record.fields {
@@ -1182,7 +1278,15 @@ pub fn problem(db: &Connection, record: &Record, records: &[Record]) -> Result<O
 
 /// What the user says about one printed person: the same as a customer (`approved`), not to fill (`skipped`), or
 /// back to what Nura found (`open`). `used` are the differences and choices between rows to take from paper.
-pub fn decide(db: &Connection, id: &str, target: Option<&str>, state: &str, used: &[String]) -> Result<()> {
+/// `seen` is the customer's version that the review showed. When the customer changed since, nothing is decided.
+pub fn decide(
+    db: &Connection,
+    id: &str,
+    target: Option<&str>,
+    state: &str,
+    used: &[String],
+    seen: Option<i64>,
+) -> Result<()> {
     only(db, Mode::Fill)?;
     let records = records::all(db)?;
     let line = records.iter().find(|r| r.id == id).ok_or(AppError::NotFound)?;
@@ -1207,6 +1311,10 @@ pub fn decide(db: &Connection, id: &str, target: Option<&str>, state: &str, used
                 return invalid("target", Reason::NotAllowed);
             }
             let Some(now) = known.names.get(target) else { return invalid("target", Reason::NotAllowed) };
+            let Some(seen) = seen else { return invalid("version", Reason::Required) };
+            if known.version(target) != Some(seen) {
+                return Err(AppError::Conflict);
+            }
             let found = look(record, now);
             // Values another row for this customer prints differently can be chosen too.
             let others: Vec<&Record> = open_leads(&records)
@@ -1216,7 +1324,7 @@ pub fn decide(db: &Connection, id: &str, target: Option<&str>, state: &str, used
                 found.ready(field).is_some_and(|mine| {
                     others.iter().any(|o| {
                         look(o, now).ready(field).is_some_and(|f| {
-                            !same(
+                            !alike(
                                 field,
                                 f.value.as_deref().unwrap_or_default(),
                                 mine.value.as_deref().unwrap_or_default(),
@@ -1238,16 +1346,7 @@ pub fn decide(db: &Connection, id: &str, target: Option<&str>, state: &str, used
                     )?;
                 }
             }
-            write(
-                db,
-                &records,
-                record,
-                Some(target),
-                known.version(target),
-                Some(How::Confirmed),
-                used,
-                "open",
-            )?;
+            write(db, &records, record, Some(target), Some(seen), Some(How::Confirmed), used, "open")?;
         }
         _ => return invalid("state", Reason::NotAllowed),
     }
@@ -1257,9 +1356,10 @@ pub fn decide(db: &Connection, id: &str, target: Option<&str>, state: &str, used
 /// Approved rows that can't be written as they are go back to open. Returns how many people that was.
 pub fn reopen(db: &Connection) -> Result<usize> {
     let records = records::all(db)?;
+    let known = Known::load(db)?;
     let mut count = 0;
     for record in open_leads(&records).filter(|r| r.state == "approved") {
-        if problem(db, record, &records)?.is_some() {
+        if problem(db, record, &records, &known)?.is_some() {
             records::set_state(db, &records, &record.id, "open")?;
             count += 1;
         }
@@ -1302,6 +1402,10 @@ mod tests {
         assert_eq!(fit("Harold Finch Jr", "Harold Finch Jr"), NameFit::Same);
         assert_eq!(fit("Ruthie Alvarez", "Ruth Alvarez"), NameFit::No);
         assert_eq!(fit("Ruth Alvarado", "Ruth Alvarez"), NameFit::No);
+        assert_eq!(fit("JONES, MARY ANN", "Mary Beth Jones"), NameFit::Middle);
+        assert_eq!(fit("JONES, MARY A", "Mary Ann Jones"), NameFit::Same);
+        assert_eq!(fit("JONES, MARY B", "Mary Ann Jones"), NameFit::Middle);
+        assert_eq!(fit("JONES, MARY", "Mary Beth Jones"), NameFit::Same);
         assert_eq!(fit("", "Ruth Alvarez"), NameFit::No);
     }
 
@@ -1370,6 +1474,10 @@ mod tests {
         assert!(!same("phone", "555-555-0142 x1", "555-555-0142"));
         assert!(same("email", " R@E.co", "r@e.co"));
         assert!(same("address", "12 Elm St., Mason", "12 elm st mason"));
+        assert!(same("address", "9 Oak Ave", "9 Oak Ave, Hamilton OH 45011"));
+        assert!(same("address", "9 Oak Ave, Hamilton OH", "9 Oak Ave, Hamilton OH 45011"));
+        assert!(!same("address", "9 Oak Ave, Mason OH", "9 Oak Ave, Hamilton OH 45011"));
+        assert!(!same("address", "9 Oak Ave", "11 Oak Ave, Hamilton"));
         assert!(same("birth_date", "1958-04-12", "1958-04-12"));
         assert!(!same("join_date", "2020-01-01", "2020-01-02"));
         assert!(same("member_id", "h12-34 5", "H12345"));
@@ -1417,7 +1525,17 @@ mod tests {
         let one = customer("h1", "Harold Finch", row! { "phone" => "555-555-0107" });
         let two = customer("h2", "Harold Finch", row! { "phone" => "555-555-0199" });
         let harold = row! { "name" => "HAROLD FINCH", "phone" => "(555) 555-0107" };
-        assert_eq!(class(harold.clone(), &[one.clone(), two.clone()]), Class::Match("h1".into()));
+        // Owner decision 3: a second Harold could still be the printed one, so it is asked even though only the
+        // first one's phone agrees.
+        let Class::Question(two_harolds) = class(harold.clone(), &[one.clone(), two.clone()]) else {
+            panic!()
+        };
+        assert_eq!(two_harolds[0].id, "h1");
+        // A different birth date says the second one is someone else.
+        let older = customer("h2", "Harold Finch", row! { "birth_date" => "1930-01-01" });
+        let born =
+            row! { "name" => "HAROLD FINCH", "phone" => "(555) 555-0107", "birth_date" => "1951-01-30" };
+        assert_eq!(class(born, &[one.clone(), older]), Class::Match("h1".into()));
         let same_phone = customer("h2", "Harold Finch", row! { "phone" => "555-555-0107" });
         let Class::Question(both) = class(harold.clone(), &[one.clone(), same_phone]) else { panic!() };
         assert_eq!(both.len(), 2);

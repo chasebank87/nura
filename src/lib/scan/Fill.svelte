@@ -10,7 +10,7 @@
   import Nura from "$lib/nura/Nura.svelte";
   import { explainScan, scan, type Entry, type Fill, type Outcome, type Plan, type Spot, type Status } from "./api";
   import Crop from "./Crop.svelte";
-  import { candidateLine, checkedAs, differLine, fieldLine, fieldName, fillLine, headline, openItems, parts, questionLabel, ready, skippedLine, title, toggled, unreadLine, usedOf } from "./fill";
+  import { applyDetail, candidateLine, checkedAs, differLine, fieldLine, fieldName, fillLine, headline, nuraLine, openItems, parts, questionLabel, ready, replaced, replaceLine, skippedLine, title, toggled, unreadLine, usedOf } from "./fill";
   import { Pictures } from "./pictures.svelte";
   import { markText } from "./words";
 
@@ -87,8 +87,9 @@
     return next && next.id !== after.id ? `${uid}-q-${next.id}` : undefined;
   };
 
-  function same(entry: Entry, target: string, name: string) {
-    void act(() => scan.fillDecide(entry.id, target, "approved", []), `${title(entry.paper_name)} is ${name}.`, nextQuestion(entry));
+  /** `version` is the customer's version on screen, so a customer who changed since is shown again first. */
+  function same(entry: Entry, target: string, name: string, version: number | null) {
+    void act(() => scan.fillDecide(entry.id, target, "approved", [], version), `${title(entry.paper_name)} is ${name}.`, nextQuestion(entry));
   }
 
   function skip(entry: Entry, label = "skipped") {
@@ -97,10 +98,10 @@
     }, `${title(entry.paper_name)} ${label}.`, entry.kind === "question" ? nextQuestion(entry) : undefined);
   }
 
-  function useField(row: string, target: string, field: string) {
-    if (!plan) return;
+  function useField(entry: Entry, row: string, field: string) {
+    if (!plan || !entry.customer) return;
     const used = toggled(usedOf(plan, row), field);
-    void act(() => scan.fillDecide(row, target, "approved", used), used.includes(field) ? `${fieldName(field)} from paper.` : `${fieldName(field)} stays as it is.`);
+    void act(() => scan.fillDecide(row, entry.customer!.id, "approved", used, entry.version), used.includes(field) ? `${fieldName(field)} from paper. It replaces the value in Nura.` : `${fieldName(field)} stays as it is.`);
   }
 
   function choose(entry: Entry, field: string, row: string, chosen: string | null) {
@@ -108,8 +109,8 @@
     const target = entry.customer.id;
     void act(async () => {
       // Taking the other row's value back first, so only one row writes this field.
-      if (chosen && chosen !== row) await scan.fillDecide(chosen, target, "approved", usedOf(plan!, chosen).filter((f) => f !== field));
-      await scan.fillDecide(row, target, "approved", toggled(usedOf(plan!, row), field));
+      if (chosen && chosen !== row) await scan.fillDecide(chosen, target, "approved", usedOf(plan!, chosen).filter((f) => f !== field), entry.version);
+      await scan.fillDecide(row, target, "approved", toggled(usedOf(plan!, row), field), entry.version);
     }, `${fieldName(field)} chosen.`);
   }
 
@@ -166,7 +167,7 @@
     // Return on a question with one person confirms that person.
     if (event.key !== "Enter" || event.target !== event.currentTarget || entry.candidates.length !== 1) return;
     event.preventDefault();
-    same(entry, entry.candidates[0].id, entry.candidates[0].name);
+    same(entry, entry.candidates[0].id, entry.candidates[0].name, entry.candidates[0].version);
   }
 </script>
 
@@ -212,8 +213,10 @@
                 <ul class="grid gap-2">
                   {#each e.candidates as c (c.id)}
                     <li class="who" aria-label={questionLabel(e, c)}>
-                      <span class="min-w-0"><b class="block">{c.name}</b><span class="text-muted-foreground text-sm">{candidateLine(c)}</span></span>
-                      <Button disabled={busy} onclick={() => same(e, c.id, c.name)}>Same person</Button>
+                      <span class="min-w-0"><span class="text-muted-foreground block text-sm">In Nura</span><b class="block">{c.name}</b>
+                        {#if c.values.length}<span class="block text-sm">{nuraLine(c)}</span>{/if}
+                        <span class="text-muted-foreground block text-sm">{candidateLine(c)}</span></span>
+                      <Button disabled={busy} onclick={() => same(e, c.id, c.name, c.version)}>Same person</Button>
                     </li>
                   {/each}
                 </ul>
@@ -262,7 +265,7 @@
                   {#if e.fills.some(ready)}<ul class="lines">{#each e.fills.filter(ready) as f (f.field)}<li>{fillLine(f)}</li>{/each}</ul>
                   {:else}<p class="text-muted-foreground text-sm">Nothing is empty that this list fills now.</p>{/if}
                   <div class="actions">
-                    {#if e.customer && e.fills.some(ready)}<Button disabled={busy} onclick={() => same(e, e.customer!.id, e.customer!.name)}>Fill this one</Button>{/if}
+                    {#if e.customer && e.fills.some(ready)}<Button disabled={busy} onclick={() => same(e, e.customer!.id, e.customer!.name, e.version)}>Fill this one</Button>{/if}
                     <Button variant="secondary" disabled={busy} onclick={() => skip(e)}>Skip</Button>
                   </div>
                 {/if}
@@ -277,10 +280,10 @@
           <h2 id="{uid}-ready-head" class="part">Ready to fill</h2>
           {#if !p.ready.length}<p class="text-muted-foreground card">No one yet. Answer the questions above, or check the values.</p>{/if}
           {#each p.ready.slice(0, shown) as e (e.id)}
-            {@const target = e.customer?.id ?? ""}
             <article class="card ready">
               <div class="flex flex-wrap items-center gap-2"><b class="mr-auto">{e.customer?.name}</b>{#if e.how === "confirmed"}<Chip tone="info">You said same</Chip>{/if}</div>
-              <ul class="lines">{#each e.fills.filter(ready) as f (`${f.row}:${f.field}`)}<li>{fillLine(f)}</li>{/each}</ul>
+              <ul class="lines">{#each e.fills.filter(ready) as f (`${f.row}:${f.field}`)}<li>{fillLine(f)}</li>{/each}
+                {#each e.differences.filter((d) => d.used) as d (`${d.row}:${d.field}`)}<li class="replace">{replaceLine(d)}</li>{/each}</ul>
               {#each e.conflicts as c (c.field)}
                 <div class="grid gap-1.5"><span class="text-sm font-semibold">{fieldName(c.field)}: two rows print it differently. Choose one, or leave it.</span>
                   <div class="flex flex-wrap gap-2">{#each c.values as [row, value] (row)}<Button variant={c.chosen === row ? "default" : "secondary"} aria-pressed={c.chosen === row} disabled={busy} onclick={() => choose(e, c.field, row, c.chosen)}>{value}</Button>{/each}</div></div>
@@ -291,7 +294,7 @@
                   <ul class="grid gap-2 pt-2">
                     {#each e.differences as d (`${d.row}:${d.field}`)}
                       <li class="flex flex-wrap items-center gap-2"><span class="min-w-0 flex-1 text-sm">{differLine(d)}</span>
-                        <Button variant={d.used ? "default" : "secondary"} size="sm" aria-pressed={d.used} disabled={busy} onclick={() => useField(d.row, target, d.field)}>Use paper</Button></li>
+                        <Button variant={d.used ? "default" : "secondary"} size="sm" aria-pressed={d.used} disabled={busy} onclick={() => useField(e, d.row, d.field)}>{d.used ? "Using paper" : "Use paper"}</Button></li>
                     {/each}
                   </ul>
                 </details>
@@ -333,7 +336,7 @@
   {/if}
 </div>
 
-<Ask bind:open={asking} title="Fill {plural(s?.customers ?? 0, 'customer')}?" detail="Only empty fields change. You can undo this until Nura locks." action="Fill" disabled={busy} onconfirm={apply}>
+<Ask bind:open={asking} title="Fill {plural(s?.customers ?? 0, 'customer')}?" detail={applyDetail(plan ? replaced(plan) : 0)} action="Fill" disabled={busy} onconfirm={apply}>
   {#if left}
     <fieldset class="grid gap-2"><legend class="mb-2 font-semibold">{[s?.questions ? plural(s.questions, "question") : "", s?.checks ? plural(s.checks, "value to check", "values to check") : "", s?.changed ? `${s.changed.toLocaleString()} changed` : ""].filter(Boolean).join(", ")} left</legend>
       <label class="choice"><input type="radio" name="{uid}-rest" value="later" bind:group={rest} /><span><b>Keep the rest for later</b><br /><span class="text-muted-foreground text-sm">The scan stays here, encrypted.</span></span></label>
@@ -360,6 +363,9 @@
   .ready { display: grid; gap: 8px; }
   .lines { display: grid; gap: 2px; padding-left: 2px; }
   .lines li::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: var(--pebble-3); background: var(--good); vertical-align: middle; }
+  /* A value that replaces one in Nura, because the user chose the paper's. */
+  .lines li.replace { font-weight: 700; }
+  .lines li.replace::before { background: var(--warn); }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .differ summary { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; font-size: 14px; font-weight: 700; list-style: none; }
   .differ summary::-webkit-details-marker { display: none; }

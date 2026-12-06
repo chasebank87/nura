@@ -1,7 +1,7 @@
 // The words of "Fill in missing info". Every person here is invented.
 import { expect, test } from "bun:test";
 import type { Candidate, Entry, Fill, Plan } from "../src/lib/scan/api";
-import { candidateLine, differLine, fieldLine, fillLine, headline, openItems, parts, questionLabel, skippedLine, title, toggled, unreadLine, usedOf } from "../src/lib/scan/fill";
+import { applyDetail, candidateLine, differLine, fieldLine, fillLine, headline, nuraLine, openItems, parts, questionLabel, replaced, replaceLine, skippedLine, title, toggled, unreadLine, usedOf } from "../src/lib/scan/fill";
 
 const summary = (more: Partial<Plan["summary"]> = {}): Plan["summary"] => ({
   customers: 3, values: 7, by_field: [["zip", 3], ["county_fips", 3], ["phone", 1]], questions: 2, checks: 1, changed: 0, nothing: 0,
@@ -12,10 +12,10 @@ const fill = (more: Partial<Fill>): Fill => ({ row: "r1", field: "zip", value: "
 
 const entry = (more: Partial<Entry>): Entry => ({
   id: "r1", kind: "ready", how: "auto", paper_name: "RUTH ALVAREZ", paper: [], customer: { id: "c1", name: "Ruth Alvarez" },
-  fills: [], differences: [], candidates: [], conflicts: [], rows: [], spots: [], ...more,
+  version: 1, fills: [], differences: [], candidates: [], conflicts: [], rows: [], spots: [], ...more,
 });
 
-const candidate = (more: Partial<Candidate>): Candidate => ({ id: "c1", name: "Ruth Alvarez", fit: "same", agree: [], differ: [], hints: [], ...more });
+const candidate = (more: Partial<Candidate>): Candidate => ({ id: "c1", name: "Ruth Alvarez", fit: "same", agree: [], differ: [], hints: [], values: [], version: 1, ...more });
 
 test("the summary counts customers, fields, open items and skipped rows", () => {
   const s = summary();
@@ -39,6 +39,10 @@ test("a question says what agrees and what differs", () => {
   expect(candidateLine(candidate({ agree: ["zip", "phone"], differ: ["birth_date"] }))).toBe("Same ZIP and phone. Birth date differs.");
   expect(candidateLine(candidate({ agree: ["street", "zip", "phone"] }))).toBe("Same street, ZIP and phone.");
   expect(candidateLine(candidate({ fit: "near", hints: ["email"] }))).toBe("Same email. Suffix differs.");
+  expect(candidateLine(candidate({ fit: "middle" }))).toBe("Middle name differs.");
+  expect(nuraLine(candidate({ values: [["birth_date", "1951-01-30"], ["phone", "(555) 555-0107"], ["address", "9 Oak Ave"], ["zip", "45011"]] })))
+    .toBe(`Born ${new Date(1951, 0, 30).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })} · (555) 555-0107 · 9 Oak Ave · ZIP 45011`);
+  expect(nuraLine(candidate({}))).toBe("");
   expect(questionLabel(entry({}), candidate({ agree: ["zip"] }))).toBe("Is this the same person? Ruth Alvarez on paper. Ruth Alvarez in Nura, same ZIP.");
   expect(title("VAN DER BERG, MARY-ANN O'NEIL")).toBe("Van Der Berg, Mary-Ann O'Neil");
   expect(title("Ruth deVries")).toBe("Ruth deVries");
@@ -46,9 +50,19 @@ test("a question says what agrees and what differs", () => {
 
 test("fills and differences read as plain lines", () => {
   expect(fillLine(fill({ from: "address" }))).toBe("ZIP 45040, from the address");
-  expect(fillLine(fill({ field: "county_fips", value: "39165", shown: "Warren County, OH", from: "zip" }))).toBe("County Warren County, OH, from the ZIP");
+  expect(fillLine(fill({ field: "county_fips", value: "39165", shown: "Warren County, OH", from: "zip" }))).toBe("Warren County, OH, from the ZIP");
   expect(fillLine(fill({ field: "phone", value: "(555) 555-0142" }))).toBe("Phone (555) 555-0142");
   expect(differLine({ row: "r1", field: "phone", now: "(555) 010-0100", paper: "(555) 555-0142", used: false, spots: [] })).toBe("Phone. In Nura: (555) 010-0100. On paper: (555) 555-0142");
+  expect(replaceLine({ row: "r1", field: "phone", now: "(555) 010-0100", paper: "(555) 555-0142", used: true, spots: [] })).toBe("Phone (555) 555-0142, replaces (555) 010-0100");
+});
+
+test("the confirm dialog says when a value in Nura is replaced", () => {
+  const diff = (used: boolean) => ({ row: "a", field: "phone", now: "1", paper: "2", used, spots: [] });
+  const plan: Plan = { summary: summary(), entries: [entry({ differences: [diff(true), diff(false)] }), entry({ kind: "question", differences: [diff(true)] })] };
+  expect(replaced(plan)).toBe(1);
+  expect(applyDetail(0)).toBe("Only empty fields change. You can undo this until Nura locks.");
+  expect(applyDetail(1)).toBe("Empty fields are filled, and 1 value you chose from paper replaces what Nura has. You can undo this until Nura locks.");
+  expect(applyDetail(2)).toBe("Empty fields are filled, and 2 values you chose from paper replace what Nura has. You can undo this until Nura locks.");
 });
 
 test("the parts of the review, and what a row takes from paper", () => {

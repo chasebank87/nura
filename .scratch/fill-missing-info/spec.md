@@ -127,10 +127,12 @@ For each lead record, `fill::classify` decides one of these:
 
 1. No usable name (the name read has no value): skipped, "no readable name".
 2. No customer with a `Same` or `Near` name: skipped, "not in Nura".
-3. Exactly one customer is `Same` with at least one `Agree` detail and no `Differ` on `BirthDate`: **match**. It fills without asking.
-4. Otherwise it is a **question**. The candidates are every `Same` or `Near` customer, at most 10, ordered by agreeing details. Reasons are kept for the screen: "Only the name matches", "2 customers fit", "Birth date differs", "Suffix differs".
+3. Exactly one customer could be the person, and that customer is `Same` with at least one `Agree` detail: **match**. It fills without asking. A customer could be the person when the name is `Same`, `Near` or `Middle` and neither `BirthDate` nor `MedicareId` is `Differ`. So a second customer with the name and no details in Nura, or a Jr in the same household, makes the row a question (owner decision 3: "Two customers that both fit a row … never filled automatically").
+4. Otherwise it is a **question**. The candidates are every `Same`, `Near` or `Middle` customer, at most 10, ordered by agreeing details. Each shows what Nura has for birth date, phone, address and ZIP beside the paper. Reasons are kept for the screen: "Only the name matches", "Birth date differs", "Suffix differs", "Middle name differs".
 
-Rule 3 adds one safety the owner didn't name. A birth date that differs blocks the automatic fill even when the phone agrees, because a parent and child with one name often share a phone and an address. The row still reaches the user through the question list, so nothing is lost.
+Rule 3 adds one safety the owner didn't name. A birth date that differs blocks the automatic fill even when the phone agrees, because a parent and child with one name often share a phone and an address. The row still reaches the user through the question list, so nothing is lost. `Middle` is a name where both sides have a middle name and they differ ("Mary Ann" and "Mary Beth"); an initial fits its name, and a missing middle name fits any.
+
+A ZIP fills only when it goes with the address the customer has: not when that address ends in another ZIP, or the paper prints another street. Taking the paper's address on purpose brings its ZIP along. A town or state column without a street is no address.
 
 ### How this maps onto Likely and Twins
 

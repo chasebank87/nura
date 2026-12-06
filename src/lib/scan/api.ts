@@ -58,11 +58,18 @@ export type Fill = {
   shown: string | null; spots: Spot[];
 };
 export type Diff = { row: string; field: string; now: string; paper: string; used: boolean; spots: Spot[] };
-export type Candidate = { id: string; name: string; fit: "same" | "near" | "no"; agree: FillDetail[]; differ: FillDetail[]; hints: ("email" | "member_id")[] };
+export type Candidate = {
+  id: string; name: string; fit: "same" | "near" | "middle" | "no"; agree: FillDetail[]; differ: FillDetail[]; hints: ("email" | "member_id")[];
+  /** What Nura has for birth date, phone, address and ZIP. */
+  values: [string, string][];
+  /** The customer's version when the review was made. */
+  version: number | null;
+};
 export type Conflict = { field: string; values: [string, string][]; chosen: string | null };
 export type Entry = {
   id: string; kind: FillKind; how: "auto" | "confirmed" | null; paper_name: string; paper: [string, string][]; customer: Near | null;
-  fills: Fill[]; differences: Diff[]; candidates: Candidate[]; conflicts: Conflict[]; rows: string[]; spots: Spot[];
+  /** The customer's version that this entry shows. */
+  version: number | null; fills: Fill[]; differences: Diff[]; candidates: Candidate[]; conflicts: Conflict[]; rows: string[]; spots: Spot[];
 };
 export type Plan = {
   summary: {
@@ -111,9 +118,10 @@ export const scan = {
   addDocument: (version: string) => call<Added>("scan_add_document", { version }),
   /** Brings the decisions of a fill scan up to date and says what Nura would fill. */
   fillReview: () => call<Plan>("scan_fill_review"),
-  /** The same person (`approved` with a customer), not to fill (`skipped`), or back to what Nura found (`open`). */
-  fillDecide: (id: string, target: string | null, state: "approved" | "skipped" | "open", used: string[] = []) =>
-    call<void>("scan_fill_decide", { id, target, state, used }),
+  /** The same person (`approved` with a customer), not to fill (`skipped`), or back to what Nura found (`open`).
+   * `version` is the customer's version that the review showed; when it changed since, nothing is decided. */
+  fillDecide: (id: string, target: string | null, state: "approved" | "skipped" | "open", used: string[] = [], version: number | null = null) =>
+    call<void>("scan_fill_decide", { id, target, state, used, version }),
   /** `expected` is the number of customers the button showed. */
   fillApply: (expected: number, keep: boolean, finish: boolean) => call<Outcome>("scan_fill_apply", { expected, keep, finish }),
 };

@@ -63,8 +63,9 @@ export function candidateLine(c: Candidate): string {
   if (agree.length) parts.push(`Same ${list(agree)}.`);
   if (hints.length) parts.push(`Same ${list(hints)}.`);
   if (c.fit === "near") parts.push("Suffix differs.");
+  if (c.fit === "middle") parts.push("Middle name differs.");
   for (const d of c.differ) parts.push(`${details[d][0].toUpperCase()}${details[d].slice(1)} differs.`);
-  if (!agree.length && !hints.length && c.fit !== "near" && !c.differ.length) parts.push("Only the name matches.");
+  if (!agree.length && !hints.length && c.fit === "same" && !c.differ.length) parts.push("Only the name matches.");
   return parts.join(" ");
 }
 
@@ -80,12 +81,34 @@ export function title(name: string): string {
   return name.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (_, start: string, letter: string) => start + letter.toUpperCase());
 }
 
-/** "ZIP 45040, from the address" or "County Warren County, OH, from the ZIP". */
+/** A value as the user reads it: a birth date in words. */
+const shown = (field: string, value: string) => (field.endsWith("_date") && /^\d{4}-\d{2}-\d{2}$/.test(value) ? day(value, "long") : value);
+
+/** "ZIP 45040, from the address" or "Warren County, OH, from the ZIP". */
 export function fillLine(f: Fill): string {
   const raw = f.value ?? f.printed;
-  const value = f.field === "county_fips" ? (f.shown ?? raw) : f.field.endsWith("_date") && f.value ? day(f.value, "long") : raw;
   const from = f.from === "address" ? ", from the address" : f.from === "zip" ? ", from the ZIP" : "";
-  return `${fieldName(f.field)} ${value}${from}`;
+  // The county's name says County already.
+  if (f.field === "county_fips" && f.shown) return `${f.shown}${from}`;
+  return `${fieldName(f.field)} ${f.value ? shown(f.field, f.value) : raw}${from}`;
+}
+
+/** "Phone (555) 555-0199, replaces (555) 555-0107": a value the user chose to take from paper. */
+export const replaceLine = (d: Diff) => `${fieldName(d.field)} ${shown(d.field, d.paper)}, replaces ${shown(d.field, d.now)}`;
+
+/** What Nura has for a candidate, beside the paper: "Born April 12, 1958 · (555) 555-0107 · 9 Oak Ave". */
+export function nuraLine(c: Candidate): string {
+  return c.values.map(([field, value]) => (field === "birth_date" ? `Born ${shown(field, value)}` : field === "zip" ? `ZIP ${value}` : value)).join(" · ");
+}
+
+/** Values the ready list replaces because the user chose the paper's. */
+export const replaced = (plan: Plan) => plan.entries.filter((e) => e.kind === "ready").reduce((n, e) => n + e.differences.filter((d) => d.used).length, 0);
+
+/** What the confirm dialog says changes. */
+export function applyDetail(replacing: number): string {
+  const undo = "You can undo this until Nura locks.";
+  if (!replacing) return `Only empty fields change. ${undo}`;
+  return `Empty fields are filled, and ${plural(replacing, "value")} you chose from paper ${replacing === 1 ? "replaces" : "replace"} what Nura has. ${undo}`;
 }
 
 /** "Phone. In Nura: (555) 010-0100. On paper: (555) 555-0142" */

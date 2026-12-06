@@ -534,7 +534,13 @@ pub fn read(
             "address" => &ADDRESS_PARTS,
             _ => std::slice::from_ref(field),
         };
-        let from = gather(mapping, cells, parts);
+        let mut from = gather(mapping, cells, parts);
+        // A town or state without a street is no address.
+        if *field == "address"
+            && gather(mapping, cells, &["address"]).iter().all(|c| c.text.trim().is_empty() && !c.hidden)
+        {
+            from.clear();
+        }
         let edit = edits.get(*field);
         if from.is_empty() && edit.is_none() && *field != "name" {
             continue;
@@ -1006,6 +1012,22 @@ mod tests {
         let cells = [cell("Ann Lee", 1.0), cell(text, 1.0)];
         let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
         all.into_iter().find(|r| r.field == field).unwrap()
+    }
+
+    /// A town column alone is no address, so a list with City and no street never writes a town as an address.
+    #[test]
+    fn a_town_without_a_street_is_no_address() {
+        let cells = [cell("Ann Lee", 1.0), cell("Mason", 1.0), cell("", 1.0)];
+        let town = vec![Some("name".to_owned()), Some("city".to_owned())];
+        let all = read(&town, &cells[..2], &Edits::new(), &BTreeSet::new());
+        assert!(all.iter().all(|r| r.field != "address"), "{all:#?}");
+        let both = vec![Some("name".to_owned()), Some("city".to_owned()), Some("address".to_owned())];
+        let all = read(&both, &cells, &Edits::new(), &BTreeSet::new());
+        assert!(all.iter().all(|r| r.field != "address"), "an empty street cell: {all:#?}");
+        let cells = [cell("Ann Lee", 1.0), cell("Mason", 1.0), cell("9 Oak Ave", 1.0)];
+        let all = read(&both, &cells, &Edits::new(), &BTreeSet::new());
+        let address = all.iter().find(|r| r.field == "address").unwrap();
+        assert_eq!(address.value.as_deref(), Some("9 Oak Ave, Mason"));
     }
 
     /// Invented headings of a spreadsheet print. Where people live has no sheet role, so the import names count.
