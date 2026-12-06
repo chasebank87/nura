@@ -89,3 +89,11 @@ Deviations and readings:
 - Bare-number check: four-digit years from 1900 to 2099 and numbers inside codes (H0001-002) aren't labelled.
 - The untrusted-context rule (§3.4 item 9, "Tap to show") is left for ticket 18. The UI is ticket 13.
 - Lock cancels turns from `lib.rs` lock steps (`transport::cancel_all`), not from `ai::locked()`, so tests that lock don't cancel other tests' turns.
+
+### 2026-12-06: review fixes
+
+- Replay put the removal note where the first dropped part was. When the model called a book tool and an area tool in one response, the note landed between the kept call and its result, and every later request in that conversation would fail. The note now goes before the next user message, or last.
+- `decide` answered a waiting action even after the user wrote again. The result then sat apart from its call. An action now waits only while its message is the conversation's last.
+- A tool checked the lock epoch before it waited for the vault, not after. The check is now inside the write.
+- A turn whose thread started after the assistant was switched off missed `cancel_all`, and `vault_index::refresh` rebuilt the indexes `turn(off)` had dropped. Each call now checks `ai::enabled` first and stops with "Nothing was sent."
+- Left open (low): a hyphen next to a number hides it from the bare-number check, so "30-40%" isn't labelled. A turn the user cancels stores no "You stopped this answer." notice. If `getrandom` fails, the session id is all zeros.

@@ -158,6 +158,7 @@ pub(crate) struct Room {
 
 impl Room {
     pub(crate) fn new(db: Connection) -> Self {
+        crate::records::settings::set(&db, crate::ai::ENABLED, "1").unwrap();
         Room {
             db: Mutex::new(db),
             catalog: Catalog::new(),
@@ -840,4 +841,136 @@ fn replay_drops_calls_without_results_and_results_without_calls() {
     assert_eq!(parts.len(), 1);
     assert!(about_areas(&json!({ "data": [{ "at": [{ "age_band": "65_69" }] }] })));
     assert!(!about_areas(&json!({ "data": [{ "at": [{ "state": "OH" }] }] })));
+}
+
+/// The parts of a replay, by kind and call id, to check their order.
+fn shape(parts: &[Part]) -> Vec<String> {
+    parts
+        .iter()
+        .map(|p| match p {
+            Part::User { .. } => "user".to_owned(),
+            Part::Reply { .. } => "reply".to_owned(),
+            Part::Call { id, .. } => format!("call {}", id.as_str()),
+            Part::Result { id, .. } => format!("result {}", id.as_str()),
+            Part::Removed => "removed".to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_removal_note_never_lands_between_a_call_and_its_result() {
+    let id = |c: &str| CallId::parse(c).unwrap();
+    // The model called a book tool and an area tool in one response; the second got "one at a time".
+    let stored = || {
+        vec![
+            Stored::User("How is my book doing?".into()),
+            Stored::Call { id: id("call_aaaaaa"), tool: "book_overview", args: Some(json!({})) },
+            Stored::Call { id: id("call_bbbbbb"), tool: "plans_in_area", args: None },
+            Stored::Result {
+                id: id("call_aaaaaa"),
+                tool: "book_overview",
+                result: json!({ "status": "ok" }),
+            },
+            Stored::Result {
+                id: id("call_bbbbbb"),
+                tool: "plans_in_area",
+                result: json!({ "status": "error" }),
+            },
+            Stored::Reply("Done.".into()),
+            Stored::User("What about ⟦p_abcdef⟧?".into()),
+        ]
+    };
+    assert_eq!(
+        shape(&replay(stored(), true)),
+        ["user", "call call_aaaaaa", "result call_aaaaaa", "reply", "removed", "user"]
+    );
+    // A dropped result at the very end gets the note last.
+    let tail = vec![
+        Stored::User("Which county is ⟦p_abcdef⟧ in?".into()),
+        Stored::Call { id: id("call_cccccc"), tool: "geo_lookup", args: Some(json!({})) },
+        Stored::Result { id: id("call_cccccc"), tool: "geo_lookup", result: json!({}) },
+    ];
+    assert_eq!(shape(&replay(tail, true)), ["user", "removed"]);
+    // One note, however many results went.
+    let mut more = stored();
+    more.push(Stored::Call { id: id("call_cccccc"), tool: "geo_lookup", args: Some(json!({})) });
+    more.push(Stored::Result { id: id("call_cccccc"), tool: "geo_lookup", result: json!({}) });
+    assert_eq!(replay(more, true).iter().filter(|p| matches!(p, Part::Removed)).count(), 1);
+    // The body built from it keeps each call next to its result.
+    let mut chat = Conversation::default();
+    for part in replay(stored(), true) {
+        chat.push(part);
+    }
+    let body: Value =
+        serde_json::from_slice(Outbound::build(Request::Chat(&chat), &ToolSet::default()).unwrap().bytes())
+            .unwrap();
+    let roles: Vec<&str> =
+        body["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "assistant", "user", "user"]);
+}
+
+#[test]
+fn an_action_answered_after_a_new_message_waits_no_more() {
+    let room = Room::new(memory()).with(REGISTRY);
+    let t = scripted(&["action_call", "answer"]);
+    let (talk, end) = room.ask(&t, None, "Remind me today.");
+    assert_eq!(end, End::Waiting);
+    let (_, end) = room.ask(&t, Some(&talk), "Never mind. How is my book?");
+    assert_eq!(end, End::Answered);
+    let mut db = room.db.lock().unwrap();
+    assert_eq!(decide(&mut db, REGISTRY, &talk, true).unwrap(), None);
+}
+
+#[test]
+fn a_turn_sends_nothing_once_the_assistant_is_off() {
+    let room = Room::new(memory());
+    let t = scripted(&["answer"]);
+    let (talk, _) = {
+        let mut db = room.db.lock().unwrap();
+        let msg = Message { text: "How is my book doing?".into(), confirm: true, ..Message::default() };
+        let (Submitted::Started { conversation, turn }, _) = submit(&mut db, &msg).unwrap() else { panic!() };
+        // Switched off after the message was stored, before its turn's thread ran.
+        crate::records::settings::set(&db, crate::ai::ENABLED, "0").unwrap();
+        (conversation, turn)
+    };
+    let turn = {
+        let db = room.db.lock().unwrap();
+        ordered(&db, &talk).unwrap()[0].parts["turn"].as_str().unwrap().to_owned()
+    };
+    let end = room.turn(&t, &talk, &turn, BTreeMap::new(), &|_| {});
+    assert_eq!(end, End::Stopped(Notice::NotSent));
+    assert!(t.chats().is_empty(), "no chat body left");
+}
+
+#[test]
+fn a_tool_never_runs_once_the_lock_came() {
+    let room = Room::new(memory()).with(REGISTRY);
+    let alive = || true;
+    let gone = || false;
+    let emit = |_: &Delta| {};
+    let wait = |_: Duration| true;
+    let catalog = Catalog::new();
+    let env = Env {
+        db: &room.db,
+        transport: scripted(&[]) as Arc<dyn Transport>,
+        catalog: &catalog,
+        registry: REGISTRY,
+        today: today(),
+        now: 1_796_500_000,
+        alive: &alive,
+        emit: &emit,
+        wait: &wait,
+    };
+    let talk = {
+        let mut db = room.db.lock().unwrap();
+        let batch = Batch::begin(&mut db, "Nura").unwrap();
+        let talk = assistant::start(&batch, false).unwrap();
+        batch.commit(None).unwrap();
+        talk
+    };
+    // `test_action` panics when it runs.
+    let tool = REGISTRY.iter().find(|t| t.name == "test_action").unwrap();
+    let args = Sent::stored(json!({ "day": "today" }));
+    let out = run_tool(&env, &talk, &CallId::new(), tool, &args, &gone);
+    assert!(matches!(out, Err(AppError::Locked)));
 }

@@ -383,15 +383,22 @@ fn replay(stored: Vec<Stored>, has_person: bool) -> Vec<Part> {
         vec![]
     };
     let mut out = vec![];
-    let mut noted = false;
+    // The note waits for the next user message, or the end. In place of a call it could land between a
+    // kept call and its result, which a provider rejects.
+    let mut note = Note::None;
     for s in stored {
         let part = match s {
-            Stored::User(text) => Part::User { text: UserText::redacted(text) },
+            Stored::User(text) => {
+                if note == Note::Due {
+                    note = Note::Added;
+                    out.push(Part::Removed);
+                }
+                Part::User { text: UserText::redacted(text) }
+            }
             Stored::Reply(text) => Part::Reply { text: ReplyText::stored(text) },
             Stored::Call { id, .. } | Stored::Result { id, .. } if dropped.contains(&id) => {
-                if !noted {
-                    noted = true;
-                    out.push(Part::Removed);
+                if note == Note::None {
+                    note = Note::Due;
                 }
                 continue;
             }
@@ -405,7 +412,18 @@ fn replay(stored: Vec<Stored>, has_person: bool) -> Vec<Part> {
         };
         out.push(part);
     }
+    if note == Note::Due {
+        out.push(Part::Removed);
+    }
     out
+}
+
+/// Where replay is with the fixed removal note.
+#[derive(PartialEq)]
+enum Note {
+    None,
+    Due,
+    Added,
 }
 
 /// The tools a conversation's requests offer. A `public_only` conversation gets no book tool.
@@ -568,6 +586,11 @@ fn turn_loop<D: Db>(
             return stop(Notice::Stopped, "");
         }
         let built = env.db.write(|db| {
+            // Switching the assistant off cancels running turns, but one whose thread hadn't registered yet
+            // missed that. It sends nothing.
+            if !super::enabled(db)? {
+                return Ok(None);
+            }
             // A record added since unlock must be in the indexes before the body is checked.
             vault_index::refresh(db)?;
             let flags = assistant::flags(db, conversation)?;
@@ -577,10 +600,13 @@ fn turn_loop<D: Db>(
             for part in replay(read_parts(env.registry, &ordered(db, conversation)?), flags.has_person) {
                 chat.push(part);
             }
-            Ok((chat, flags))
+            Ok(Some((chat, flags)))
         });
-        let Ok((chat, flags)) = built else {
-            return if current() { stop(Notice::Broke, "") } else { End::Discarded };
+        let (chat, flags) = match built {
+            Ok(Some(built)) => built,
+            Ok(None) => return stop(Notice::NotSent, ""),
+            Err(_) if current() => return stop(Notice::Broke, ""),
+            Err(_) => return End::Discarded,
         };
         let tools = tool_set(env.registry, flags);
         let body = Outbound::build(Request::Chat(&chat), &tools);
@@ -683,8 +709,14 @@ fn run_tool<D: Db>(
     call: &CallId,
     tool: &Tool,
     args: &Sent,
+    current: &dyn Fn() -> bool,
 ) -> Result<Sent> {
     env.db.write(|db| {
+        // The lock can come while the turn waits for the vault: a tool that ran then would store its
+        // figures and handles after the lock.
+        if !current() {
+            return Err(AppError::Locked);
+        }
         let batch = Batch::begin(db, "Nura")?;
         let ctx = Ctx::new(&batch, conversation, call.as_str(), env.today)?;
         let result = (tool.run)(&ctx, args.value().clone());
@@ -749,10 +781,7 @@ fn store_step<D: Db>(
             waiting = true;
         }
         (Some(t), Some(args)) => {
-            if !current() {
-                return Err(AppError::Locked);
-            }
-            let result = run_tool(env, conversation, &id, t, args)?;
+            let result = run_tool(env, conversation, &id, t, args, current)?;
             let kept = (!is_error(&result)).then(|| args.value().clone());
             let mut call = json!({ "part": "call", "id": id.as_str(), "tool": name });
             if let Some(args) = kept {
@@ -962,7 +991,9 @@ pub enum Decision {
 }
 
 /// Stores the user's answer to the action that waits, as its result, and returns the turn to carry on.
-/// `None` when no action waits.
+/// `None` when no action waits. An action waits only while its message is the conversation's last: once
+/// the user wrote again, replay has left the call out, and a result after the new message would sit
+/// apart from its call, which a provider rejects.
 pub fn decide(
     db: &mut Connection,
     registry: &'static [Tool],
@@ -977,7 +1008,7 @@ pub fn decide(
         .filter_map(|p| p["id"].as_str().map(str::to_owned))
         .collect();
     let mut waiting = None;
-    for m in messages.iter().filter(|m| m.role == "assistant") {
+    for m in messages.last().into_iter().filter(|m| m.role == "assistant") {
         for part in m.parts["parts"].as_array().into_iter().flatten() {
             let action = part["tool"]
                 .as_str()
