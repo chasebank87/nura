@@ -346,9 +346,15 @@ const STREET: &[(&str, &[&str])] = &[
 const UNITS: &[&str] = &["apt", "apartment", "unit", "suite", "ste"];
 
 /// The house number and the street, with the suffix written one way and any unit left out. Without a suffix
-/// it is the number and the next two words. Nothing when the address doesn't start with a number.
+/// it is the number and the next two words. A unit before the street, as in "APT 5, 248 Birch Rd", is passed
+/// over. Nothing when the address doesn't start with a number.
 pub fn street_key(address: &str) -> Option<String> {
-    let first = address.split(',').next().unwrap_or_default();
+    let unit = |part: &str| {
+        part.split_whitespace()
+            .next()
+            .is_some_and(|t| t.starts_with('#') || UNITS.contains(&plain(t).as_str()))
+    };
+    let first = address.split(',').find(|part| !unit(part)).unwrap_or_default();
     let tokens: Vec<&str> = first.split_whitespace().collect();
     let number = plain(tokens.first()?);
     if !number.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1517,6 +1523,11 @@ mod tests {
         assert_eq!(street_key("77 Birch Road Apartment 4").as_deref(), Some("77 birch rd"));
         assert_eq!(street_key("5 Long Meadow Hollow Bend").as_deref(), Some("5 long meadow"));
         assert_eq!(street_key("PO Box 9"), None);
+        // A list that keeps the unit in its first address column, and the street in the second.
+        assert_eq!(street_key("APT 5, 248 BIRCH RD, MIAMISBURG, OH").as_deref(), Some("248 birch rd"));
+        assert_eq!(street_key("#4, 12 Elm St"), street_key("12 Elm St"));
+        assert_eq!(street_key("APT 5"), None);
+        assert!(same("address", "248 Birch Rd APT 5", "APT 5, 248 BIRCH RD, MIAMISBURG, OH"));
         assert_eq!(phone_key("(555) 555-0142"), phone_key("1-555-555-0142 x12"));
         assert_eq!(phone_key("555.555.0142 ext 9").as_deref(), Some("5555550142"));
         assert_eq!(phone_key("12"), None);

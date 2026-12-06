@@ -550,9 +550,11 @@
   /* The list: one compact row a customer, twelve or so on a phone screen. */
   .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-inline: 4px; }
   .rows { display: grid; padding: 4px; border-radius: 28px 24px 30px 22px; }
-  .row { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; border-radius: 20px; }
+  /* Each row holds its hidden labels. Without a place of their own, WebKit put the checkbox labels far below the
+     list, and the page went on blank past the Fill button. */
+  .row { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; border-radius: 20px; }
   .row:has(> .open[aria-expanded="true"]) { background: var(--background); }
-  .hit { display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
+  .hit { position: relative; display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
   .open { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-width: 0; min-height: 48px; padding: 4px 10px 4px 2px; border-radius: 16px; text-align: left; }
   .open .name { min-width: 0; overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
   .open .what { grid-column: 1; min-width: 0; overflow: hidden; color: var(--muted-foreground); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
