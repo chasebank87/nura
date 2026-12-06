@@ -60,6 +60,15 @@ export function withTokens(text: string, chips: readonly Chip[]): string {
   return out;
 }
 
+/** The label a new chip shows. A second client with the same name gets a number, so each `@label` stands for one handle. */
+export function chipLabel(chips: readonly Chip[], name: string): string {
+  const taken = new Set(chips.map((c) => c.label));
+  if (!taken.has(name)) return name;
+  let n = 2;
+  while (taken.has(`${name} (${n})`)) n++;
+  return `${name} (${n})`;
+}
+
 /** The chips still in the text, so a removed one isn't kept. */
 export const chipsIn = (text: string, chips: readonly Chip[]) => chips.filter((c) => text.includes(`@${c.label}`));
 

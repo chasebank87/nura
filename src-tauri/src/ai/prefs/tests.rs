@@ -141,3 +141,11 @@ fn the_model_list_keeps_models_with_an_endpoint_that_is_not_safety_retention() {
     assert!(!found.stale);
     assert!((found.models[0].input - 0.1).abs() < 1e-9 && (found.models[0].output - 0.5).abs() < 1e-9);
 }
+
+#[test]
+fn the_model_list_asks_openrouter_nothing_while_the_assistant_is_off() {
+    use crate::ai::transport::fake::Fake;
+    let fake = Fake::new([]);
+    assert_eq!(offered(false, &Catalog::new(), &fake, 1_796_500_000), None);
+    assert!(fake.sent().is_empty(), "off means no request (R8)");
+}

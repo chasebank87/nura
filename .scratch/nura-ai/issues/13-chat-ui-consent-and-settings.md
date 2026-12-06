@@ -76,3 +76,9 @@ Deviations and readings:
 - "Ask again" resends the stored question with its tokens.
 - "Ask Nura about this" starts a new conversation every time.
 - Not run: the manual VoiceOver pass on the Mac and iPhone, and a check of the layout on devices at each width. The widths are covered by the `panelMode` test.
+
+### 2026-12-06: review fixes
+
+- While Nura is off on a device, Settings no longer contacts OpenRouter. `ai_models` returns nothing and `ai_key_status` shows the saved key without asking `/api/v1/key` (R8, and "Nura won't contact OpenRouter"). The model list and key limits load when the switch turns on.
+- When two chips name clients with the same name, the second one shows as "Name (2)", so each `@label` goes out as its own handle and not the first client's.
+- Left as is: the stored question that "Ask again" resends goes back with `confirm`, because the user already reviewed it; chart rows always use the count format; an `ai_chip` with no message leaves an empty conversation that the history hides.

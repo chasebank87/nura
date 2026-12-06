@@ -214,12 +214,16 @@ pub fn save(keys: &dyn Keys, input: &mut Zeroizing<Vec<u8>>, now: i64) -> Saving
     }
 }
 
-/// The stored key's saved time and limits. With no key, no request is made.
-pub fn status(keys: &dyn Keys, t: &dyn Transport, now: i64) -> KeyStatus {
+/// The stored key's saved time and limits. With no key, no request is made. While the assistant is off
+/// on this device (`on` false) nothing asks OpenRouter either: the status has the saved time only.
+pub fn status(keys: &dyn Keys, t: &dyn Transport, now: i64, on: bool) -> KeyStatus {
     let Some(Some(saved)) = keys.saved() else {
         return KeyStatus { failure: Some(Failure::NoKey), ..KeyStatus::default() };
     };
     let mut out = KeyStatus { saved_at: Some(saved), remind: remind(saved, now), ..KeyStatus::default() };
+    if !on {
+        return out;
+    }
     match transport::call(t, transport::next_id(), Route::Key) {
         Ok(reply) => out.limits = Some(limits(&reply["data"])),
         Err(failure) => out.failure = Some(failure),
@@ -348,8 +352,8 @@ pub async fn ai_key_save(shared: App<'_>, input: String) -> Result<Saving> {
 #[tauri::command]
 pub async fn ai_key_status(shared: App<'_>) -> Result<KeyStatus> {
     blocking(&shared, |s, _| {
-        s.vault().require_open()?;
-        Ok(status(&DEVICE, &transport::OpenRouter, now()))
+        let on = super::enabled(s.vault().require_open()?)?;
+        Ok(status(&DEVICE, &transport::OpenRouter, now(), on))
     })
     .await
 }

@@ -351,10 +351,10 @@ fn the_rotation_reminder_comes_365_days_after_the_key_was_saved() {
     let keys = FakeKeys::regular();
     save(&keys, &mut field(KEY), NOW);
     let reply = Script::body(200, &json!({ "data": key_data(false, json!("weekly")) }).to_string());
-    let shown = status(&keys, &Fake::new([reply]), NOW + 364 * DAY);
+    let shown = status(&keys, &Fake::new([reply]), NOW + 364 * DAY, true);
     assert!(!shown.remind);
     let reply = Script::body(200, &json!({ "data": key_data(false, json!("weekly")) }).to_string());
-    let shown = status(&keys, &Fake::new([reply]), NOW + 365 * DAY);
+    let shown = status(&keys, &Fake::new([reply]), NOW + 365 * DAY, true);
     assert!(shown.remind);
     assert_eq!(shown.saved_at, Some(NOW));
     assert_eq!(shown.limits.unwrap().limit_reset.as_deref(), Some("weekly"));
@@ -365,15 +365,20 @@ fn status_asks_openrouter_only_when_there_is_a_key() {
     let keys = FakeKeys::regular();
     let fake = Fake::new([]);
     assert_eq!(
-        status(&keys, &fake, NOW),
+        status(&keys, &fake, NOW, true),
         KeyStatus { failure: Some(Failure::NoKey), ..KeyStatus::default() }
     );
     assert!(fake.sent().is_empty());
     save(&keys, &mut field(KEY), NOW);
     let fake = Fake::new([Script::body(401, "{}")]);
-    let shown = status(&keys, &fake, NOW);
+    let shown = status(&keys, &fake, NOW, true);
     assert_eq!(fake.sent(), [("GET", "/api/v1/key", vec![])]);
     assert_eq!((shown.failure, shown.limits), (Some(Failure::BadKey), None));
+    // With the assistant off on this device, Settings shows the saved key without asking OpenRouter.
+    let fake = Fake::new([]);
+    let shown = status(&keys, &fake, NOW, false);
+    assert!(fake.sent().is_empty());
+    assert_eq!((shown.saved_at, shown.failure, shown.limits), (Some(NOW), None, None));
 }
 
 #[test]
@@ -389,7 +394,7 @@ fn turning_ai_off_keeps_the_key_and_remove_key_deletes_it() {
     assert_eq!(keys.saved(), Some(None));
     // The next request fails with `no_key`, which the page words as the no-key copy.
     let fake = Fake::new([]);
-    assert_eq!(status(&keys, &fake, NOW).failure, Some(Failure::NoKey));
+    assert_eq!(status(&keys, &fake, NOW, true).failure, Some(Failure::NoKey));
     assert!(fake.sent().is_empty());
     assert_eq!(serde_json::to_value(Failure::NoKey).unwrap(), "no_key");
 }

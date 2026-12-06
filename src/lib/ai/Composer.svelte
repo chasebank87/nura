@@ -3,7 +3,7 @@
   // Rust redacts what is typed before anything is stored or sent: its swaps, prompts and blocks show above Send.
   import { asError, call, explain } from "$lib/app/call";
   import { Button } from "$lib/components/ui/button";
-  import { ANSWERING, chipsIn, HINT, mentionAt, STARTERS, withTokens } from "./copy";
+  import { ANSWERING, chipLabel, chipsIn, HINT, mentionAt, STARTERS, withTokens } from "./copy";
   import { panel } from "./chat.svelte";
   import { decide, decode, MARKER } from "./provenance";
 
@@ -58,10 +58,11 @@
     try {
       const made = await call<{ conversation: string; handle: string }>("ai_chip", { conversation: panel.conversation, kind: "customer", record: hit.id, via: "picker" });
       panel.conversation = made.conversation;
-      panel.chips = [...panel.chips, { label: hit.title, handle: made.handle }];
+      const label = chipLabel(panel.chips, hit.title);
+      panel.chips = [...panel.chips, { label, handle: made.handle }];
       const at = m?.start ?? panel.draft.length;
       const end = m ? m.start + 1 + m.query.length : at;
-      panel.draft = `${panel.draft.slice(0, at)}@${hit.title} ${panel.draft.slice(end)}`;
+      panel.draft = `${panel.draft.slice(0, at)}@${label} ${panel.draft.slice(end)}`;
       field?.focus();
     } catch (error) {
       blocked = explain(asError(error));
@@ -105,11 +106,12 @@
 
   /** A prompt's candidate becomes a chip in place of the word. */
   async function choose(prompt: Prompt, id: string) {
-    const label = names[id];
-    if (!label) return;
+    const name = names[id];
+    if (!name) return;
     try {
       const made = await call<{ conversation: string; handle: string }>("ai_chip", { conversation: panel.conversation, kind: "customer", record: id, via: "picker" });
       panel.conversation = made.conversation;
+      const label = chipLabel(panel.chips, name);
       panel.chips = [...panel.chips, { label, handle: made.handle }];
       panel.draft = panel.draft.replace(new RegExp(`(^|[^@\\w])${prompt.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`), `$1@${label}`);
       review = null;

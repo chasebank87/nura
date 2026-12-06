@@ -316,12 +316,22 @@ pub async fn ai_release_set(shared: App<'_>, to: Release, record: Option<Record>
     .await
 }
 
-/// The model list, from OpenRouter or the copy in memory. It reads nothing from the vault and needs no
-/// key, so it runs without holding the vault.
+/// The model list Settings shows, or `None` when OpenRouter can't give it. While the assistant is off on
+/// this device (`on` false) it asks OpenRouter nothing (R8).
+pub fn offered(on: bool, catalog: &Catalog, t: &dyn Transport, now: u64) -> Option<Choices> {
+    if !on {
+        return None;
+    }
+    models(catalog, t, now).ok()
+}
+
+/// The model list, from OpenRouter or the copy in memory. It needs no key. The vault is read only for the
+/// switch, and isn't held while OpenRouter answers.
 #[tauri::command]
-pub async fn ai_models() -> Result<Option<Choices>> {
+pub async fn ai_models(shared: App<'_>) -> Result<Option<Choices>> {
+    let on = read(&shared, super::enabled).await?;
     let found = tauri::async_runtime::spawn_blocking(move || {
-        models(&transport::CATALOG, &transport::OpenRouter, crate::vault::attempts::now()).ok()
+        offered(on, &transport::CATALOG, &transport::OpenRouter, crate::vault::attempts::now())
     })
     .await
     .map_err(|_| crate::error::AppError::Storage)?;

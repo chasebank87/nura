@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ABOUT, Announcer, chipsIn, CONSENT, FOOTER, HINT, mentionAt, Opener, paletteDraft, panelMode, plainOf, STARTERS, withTokens, type Block } from "../src/lib/ai/copy";
+import { ABOUT, Announcer, chipLabel, chipsIn, CONSENT, FOOTER, HINT, mentionAt, Opener, paletteDraft, panelMode, plainOf, STARTERS, withTokens, type Block } from "../src/lib/ai/copy";
 import { complete } from "../src/lib/ai/settings";
 import { shortcut } from "../src/lib/app/shortcuts";
 
@@ -78,6 +78,15 @@ test("a chip goes out as its handle, never the name", () => {
   expect(mentionAt("Tell me about @Syn", 18)).toEqual({ start: 14, query: "Syn" });
   expect(mentionAt("email@example", 13)).toBeNull();
   expect(mentionAt("@Syn\nnext", 9)).toBeNull();
+});
+
+test("two clients with the same name get chips that go out as their own handles", () => {
+  const first = { label: chipLabel([], "Synthetic Okonkwo"), handle: "p_abcdef" };
+  const second = { label: chipLabel([first], "Synthetic Okonkwo"), handle: "p_ghijkl" };
+  expect(second.label).toBe("Synthetic Okonkwo (2)");
+  expect(chipLabel([first, second], "Synthetic Okonkwo")).toBe("Synthetic Okonkwo (3)");
+  const text = `Compare @${first.label} with @${second.label}`;
+  expect(withTokens(text, chipsIn(text, [first, second]))).toBe("Compare ⟦p_abcdef⟧ with ⟦p_ghijkl⟧");
 });
 
 test("the panel is a sheet on a phone, a drawer, or pushes the page at 1280 px", () => {

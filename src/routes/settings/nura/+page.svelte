@@ -43,10 +43,16 @@
       problem = explain(asError(error));
     }
     devices = await sync.devices().catch(() => []);
+    await loadModels();
+  }
+  void load();
+
+  /** The model list comes from OpenRouter, so it is asked for only while Nura is on (R8). */
+  async function loadModels() {
+    if (!prefs?.enabled) return void (models = null);
     const listed = await call<{ models: ModelChoice[]; stale: boolean } | null>("ai_models").catch(() => null);
     models = listed?.models ?? null;
   }
-  void load();
 
   /** Runs a change that returns the new values. */
   async function change(command: string, args: Record<string, unknown>, done = "") {
@@ -68,6 +74,7 @@
       panel.enabled = false;
       note = OFF;
       prefs = await call<AiPrefs>("ai_prefs_get");
+      models = null;
     } catch (error) {
       problem = explain(asError(error));
     }
@@ -169,14 +176,15 @@
     </ul>
   </section>
 
-  <KeyConnect />
+  <!-- The key's limits come from OpenRouter, so its status is read again when Nura turns on. -->
+  {#key p.enabled}<KeyConnect />{/key}
 
   <section class="card grid gap-4" aria-labelledby="{uid}-model">
     <h2 id="{uid}-model">Model and budget</h2>
     <div class="grid gap-1.5">
       <Label for="{uid}-pick">Model</Label>
       <Pick id="{uid}-pick" value={p.model} controlled options={modelChoices} onchange={(id) => change("ai_model_set", { id })} />
-      <p class="text-muted-foreground text-sm">{models === null ? "Nura couldn't get the model list from OpenRouter. The model you picked stays." : "Only models with a zero-retention provider that isn't Safety Retention are listed."}</p>
+      <p class="text-muted-foreground text-sm">{!p.enabled ? "Turn Nura on to see the models OpenRouter offers." : models === null ? "Nura couldn't get the model list from OpenRouter. The model you picked stays." : "Only models with a zero-retention provider that isn't Safety Retention are listed."}</p>
     </div>
     {#if budget}
       <form class="flex flex-wrap items-end gap-2" onsubmit={saveCap}>
@@ -270,5 +278,5 @@
   <p class="note bad" role="alert">{problem}</p>
 {/if}
 
-<Consent bind:open={consenting} onturned={async (on) => { panel.enabled = on; note = ""; prefs = await call<AiPrefs>("ai_prefs_get"); }} />
+<Consent bind:open={consenting} onturned={async (on) => { panel.enabled = on; note = ""; prefs = await call<AiPrefs>("ai_prefs_get"); await loadModels(); }} />
 <Ask bind:open={deleting} title="Delete all conversations?" detail="They go to Trash on all your devices. Saved insights and digests stay." action="Delete all" danger onconfirm={deleteAll} />
