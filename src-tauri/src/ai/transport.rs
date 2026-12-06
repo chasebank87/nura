@@ -42,7 +42,8 @@ pub enum Route<'a> {
     Key,
     /// `GET /api/v1/endpoints/zdr`: the zero-retention endpoints.
     Zdr,
-    /// `GET /api/v1/models`: models and prices.
+    /// `GET /api/v1/models`, filtered by OpenRouter to models with tools, structured outputs and a ZDR
+    /// endpoint (spec §6.3): models and prices.
     Models,
 }
 
@@ -54,12 +55,13 @@ impl Route<'_> {
         }
     }
 
+    /// The request target: a path, and for the model list its one fixed query.
     pub fn path(&self) -> &'static str {
         match self {
             Route::Chat(_) => "/api/v1/chat/completions",
             Route::Key => "/api/v1/key",
             Route::Zdr => "/api/v1/endpoints/zdr",
-            Route::Models => "/api/v1/models",
+            Route::Models => "/api/v1/models?supported_parameters=tools,structured_outputs&zdr=true",
         }
     }
 
@@ -96,8 +98,10 @@ pub enum Failure {
     BadKey,
     /// 402 that is not the in-flight budget.
     NoCredits,
-    /// 403.
+    /// 403 for a guardrail or moderation block.
     Forbidden,
+    /// 403 for a budget block. No retry before `resets_at`.
+    Blocked,
     /// 429, or 402 for OpenRouter's in-flight budget. Worth a retry.
     Busy,
     /// 502 or 503. Worth a retry.
@@ -260,11 +264,36 @@ fn status_failure(status: u16, error: &[u8]) -> Failure {
             Failure::Busy
         }
         402 => Failure::NoCredits,
+        403 if budget_block(error) => Failure::Blocked,
         403 => Failure::Forbidden,
         429 => Failure::Busy,
         502 | 503 => Failure::Unavailable,
         _ => Failure::Upstream,
     }
+}
+
+/// Whether a 403's error says it is a budget block, which names its `limit_source` or `resets_at`.
+fn budget_block(error: &Value) -> bool {
+    let metadata = &error["metadata"];
+    metadata["limit_source"].is_string() || !metadata["resets_at"].is_null()
+}
+
+/// When a 403 budget block lifts, in Unix seconds, from its error body. Only this number is kept.
+fn resets_at(status: u16, error: &[u8]) -> Option<u64> {
+    if status != 403 {
+        return None;
+    }
+    let body: Value = serde_json::from_slice(error).ok()?;
+    let at = &body["error"]["metadata"]["resets_at"];
+    let seconds = match at {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(text) => {
+            u64::try_from(chrono::DateTime::parse_from_rfc3339(text).ok()?.timestamp()).ok()?
+        }
+        _ => return None,
+    };
+    // A value in milliseconds reads as seconds.
+    Some(if seconds > 100_000_000_000 { seconds / 1000 } else { seconds })
 }
 
 /// The failure a JSON value from a 200 reply carries: an `error` with no `choices`. A stream chunk with an
@@ -379,6 +408,8 @@ pub struct Streamed {
     /// Whether any byte of a 200 reply arrived. A retry after that would bill twice.
     pub started: bool,
     pub retry_after: Option<u32>,
+    /// For `Failure::Blocked`: when the budget block lifts, in Unix seconds, if the reply said.
+    pub resets_at: Option<u64>,
     pub failure: Option<Failure>,
 }
 
@@ -417,6 +448,8 @@ pub fn stream(t: &dyn Transport, id: u64, body: &Outbound, on_text: &mut dyn FnM
     out.retry_after = reply.retry_after;
     if reply.status != 200 {
         out.failure = Some(status_failure(reply.status, &reply.error));
+        out.resets_at =
+            resets_at(reply.status, &reply.error).filter(|_| out.failure == Some(Failure::Blocked));
         return out;
     }
     if let Some(failure) = failed {
@@ -661,37 +694,46 @@ fn parse_models(value: &Value) -> std::result::Result<Vec<Model>, Failure> {
 }
 
 /// One list, fetched at most once a day.
-struct Cache<T> {
+struct Cached<T> {
     fetched: Option<u64>,
     list: Vec<T>,
 }
 
+/// One list behind its own lock. The lock is never held during a request, so a slow refresh doesn't hold
+/// up a reader of the other list or of a fresh one; two callers that both find it old may both refresh.
+struct Cache<T>(Mutex<Cached<T>>);
+
 impl<T: Clone> Cache<T> {
     const fn new() -> Self {
-        Cache { fetched: None, list: vec![] }
+        Cache(Mutex::new(Cached { fetched: None, list: vec![] }))
     }
 
-    fn fresh(&self, now: u64) -> bool {
-        self.fetched.is_some_and(|at| at <= now && now - at < CACHE_SECONDS)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cached<T>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The list, refreshed if it is a day old. A refresh that fails leaves the old list, and says why.
     fn get(
-        &mut self,
+        &self,
         now: u64,
         refresh: impl FnOnce() -> std::result::Result<Vec<T>, Failure>,
     ) -> std::result::Result<Listed<T>, Failure> {
-        if self.fresh(now) {
-            return Ok(Listed { list: self.list.clone(), stale: None });
-        }
-        match refresh() {
-            Ok(list) => {
-                self.fetched = Some(now);
-                self.list = list;
-                Ok(Listed { list: self.list.clone(), stale: None })
+        {
+            let cached = self.lock();
+            if cached.fetched.is_some_and(|at| at <= now && now - at < CACHE_SECONDS) {
+                return Ok(Listed { list: cached.list.clone(), stale: None });
             }
-            Err(failure) if self.fetched.is_some() => {
-                Ok(Listed { list: self.list.clone(), stale: Some(failure) })
+        }
+        let refreshed = refresh();
+        let mut cached = self.lock();
+        match refreshed {
+            Ok(list) => {
+                cached.fetched = Some(now);
+                cached.list = list;
+                Ok(Listed { list: cached.list.clone(), stale: None })
+            }
+            Err(failure) if cached.fetched.is_some() => {
+                Ok(Listed { list: cached.list.clone(), stale: Some(failure) })
             }
             Err(failure) => Err(failure),
         }
@@ -714,7 +756,8 @@ pub enum NoZdr {
     Unfetched(Failure),
 }
 
-/// The ZDR endpoint list and the model list, kept in memory.
+/// The ZDR endpoint list and the model list, kept in memory. Each list has its own lock, held only while
+/// it is read or replaced, never during a request.
 pub struct Catalog {
     zdr: Cache<Endpoint>,
     models: Cache<Model>,
@@ -732,7 +775,7 @@ impl Catalog {
     }
 
     /// The ZDR endpoints, at most a day old. A list that is older and can't be refreshed is refused.
-    pub fn zdr(&mut self, t: &dyn Transport, now: u64) -> std::result::Result<Vec<Endpoint>, NoZdr> {
+    pub fn zdr(&self, t: &dyn Transport, now: u64) -> std::result::Result<Vec<Endpoint>, NoZdr> {
         match self.zdr.get(now, || parse_zdr(&call(t, next_id(), Route::Zdr)?)) {
             Ok(Listed { list, stale: None }) => Ok(list),
             // The cache keeps the old list, but routing may not use it.
@@ -742,13 +785,13 @@ impl Catalog {
     }
 
     /// The models and prices. An old list stays usable for display, marked stale.
-    pub fn models(&mut self, t: &dyn Transport, now: u64) -> std::result::Result<Listed<Model>, Failure> {
+    pub fn models(&self, t: &dyn Transport, now: u64) -> std::result::Result<Listed<Model>, Failure> {
         self.models.get(now, || parse_models(&call(t, next_id(), Route::Models)?))
     }
 }
 
 /// This device's catalog.
-pub static CATALOG: Mutex<Catalog> = Mutex::new(Catalog::new());
+pub static CATALOG: Catalog = Catalog::new();
 
 #[cfg(test)]
 pub mod fake;
@@ -788,8 +831,17 @@ mod swift {
             ("GET", "https://openrouter.ai/api/v1/auth/keys"),
             ("GET", "https://openrouter.ai/api/v1/credits"),
             ("GET", "https://openrouter.ai/api/v1/models/user"),
+            ("GET", "https://openrouter.ai/api/v1/models"),
             ("GET", "https://openrouter.ai/api/v1/models?zdr=true"),
-            ("GET", "https://openrouter.ai/api/v1/models#top"),
+            (
+                "GET",
+                "https://openrouter.ai/api/v1/models?supported_parameters=tools,structured_outputs&zdr=true&x=1",
+            ),
+            (
+                "GET",
+                "https://openrouter.ai/api/v1/models?supported_parameters=tools,structured_outputs&zdr=true#top",
+            ),
+            ("GET", "https://openrouter.ai/api/v1/key?zdr=true"),
             ("GET", "https://openrouter.ai/api/v1/../v1/models"),
             ("GET", "https://openrouter.ai/api/v1/models/"),
             ("POST", "http://openrouter.ai/api/v1/chat/completions"),
@@ -838,6 +890,9 @@ mod swift {
     fn swift_refuses_a_wrong_method_an_unlisted_path_and_a_large_body() {
         assert_eq!(refused("GET", "/api/v1/chat/completions", b""), -5);
         assert_eq!(refused("GET", "/api/v1/credits", b""), -5);
+        assert_eq!(refused("GET", "/api/v1/models", b""), -5, "the model list has its fixed query");
+        assert_eq!(refused("GET", "/api/v1/models?zdr=true", b""), -5);
+        assert_eq!(refused("GET", "/api/v1/key?x=1", b""), -5);
         assert_eq!(refused("POST", "/api/v1/responses", b"{}"), -5);
         assert_eq!(refused("GET", "/api/v1/models", b"{}"), -5, "a GET carries no body");
         assert_eq!(refused("POST", "/api/v1/chat/completions", b""), -5, "a POST carries one");
@@ -859,9 +914,12 @@ mod swift {
         ] {
             assert!(swift.contains(&format!("private let {name}: Int32 = {code}\n")), "{name}");
         }
-        for route in [Route::Key, Route::Zdr, Route::Models] {
-            assert!(swift.contains(&format!("(\"GET\", \"{}\")", route.path())), "{}", route.path());
+        for route in [Route::Key, Route::Zdr] {
+            assert!(swift.contains(&format!("(\"GET\", \"{}\", nil)", route.path())), "{}", route.path());
         }
+        let (path, query) = Route::Models.path().split_once('?').unwrap();
+        assert!(swift.contains(&format!("(\"GET\", \"{path}\", modelsQuery)")));
+        assert!(swift.contains(&format!("private let modelsQuery = \"{query}\"\n")));
         assert!(swift.contains("private let chat = \"/api/v1/chat/completions\""));
     }
 }

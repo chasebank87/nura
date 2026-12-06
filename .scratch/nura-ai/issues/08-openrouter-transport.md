@@ -71,3 +71,14 @@ Choices and deviations:
 - Swift passes `Retry-After` to Rust as a number of seconds (0 to 3600) so the retries in §6.6 can honor it. No other header goes through. A 503 under strict routing can't be told apart from a plain 503 without reading the message, so both map to `unavailable`.
 - The turn state is in memory. `cancel_all()` is for the lock and the off switch, which ticket 12 wires up along with the lock epoch.
 - Not run, because the workflow forbids real requests and real keys: the manual run against OpenRouter with a throwaway key, and the manual Mac test that a cancel stops chunk callbacks within one second. The cancel guarantee holds by construction (the transfer lock), and a test checks it with the fake. The owner should run both once ticket 09 can store a key.
+
+### 2026-12-06: review fixes
+
+An OCR review of the ticket's commit found three medium problems and one flaky test. All four are fixed.
+
+- **The model list now uses the spec's filter.** §6.3 and ticket 13 call `GET /api/v1/models?supported_parameters=tools,structured_outputs&zdr=true`. Swift refused every query, so Rust asked for the whole catalogue, which could pass the 4 MB cap. Swift now allows that one fixed query on that one route, and still refuses any other query, the bare path, and a fragment. `Route::Models.path()` returns the path with the query.
+- **A 403 budget block is told apart from a guardrail or moderation block.** §6.6 says a budget block waits until `resets_at`, and the transport is the only code that reads the error body. A 403 whose `error.metadata` has `limit_source` or `resets_at` now maps to `Failure::Blocked`. Any other 403 stays `Forbidden`. `Streamed.resets_at` keeps that one number in Unix seconds. It accepts seconds, milliseconds or an RFC 3339 string, since the docs don't give the format. `call()` returns only the code; ticket 18 can widen it if structured calls need the time.
+- **The catalog lock no longer spans a request.** `CATALOG` was a `Mutex<Catalog>` with `&mut self` methods, so a caller would hold it for up to 180 s while a refresh ran. Each list now has its own lock, held only to read or replace the list. Two callers that both find a list stale may both refresh it.
+- **A flaky test is fixed.** `cancel_all()` forgets every finished turn in the shared `TURNS` map, so the turn tests raced each other. They now run one at a time.
+
+Left open, all low: a late `ns_ai_cancel` for a finished id adds it to `cancelledEarly`, and that set is cleared past 64 entries. `TURNS` keeps each conversation's last answer in memory until `cancel_all`. The test-only `ns_ai_allowed` and `ns_ai_redirect_outcome` symbols ship in the binary, but they open no connection.

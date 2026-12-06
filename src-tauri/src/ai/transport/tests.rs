@@ -128,6 +128,8 @@ fn statuses_map_to_fixed_codes() {
         (402, r#"{"error":{"code":402,"message":"Insufficient credits"}}"#, Failure::NoCredits),
         (402, in_flight, Failure::Busy),
         (403, "", Failure::Forbidden),
+        (403, r#"{"error":{"code":403,"message":"Flagged by moderation"}}"#, Failure::Forbidden),
+        (403, r#"{"error":{"code":403,"metadata":{"limit_source":"key"}}}"#, Failure::Blocked),
         (429, "", Failure::Busy),
         (502, "", Failure::Unavailable),
         (503, "{}", Failure::Unavailable),
@@ -145,6 +147,76 @@ fn statuses_map_to_fixed_codes() {
     let streamed = stream(&fake, 1, &body(), &mut |_| {});
     assert_eq!((streamed.failure, streamed.retry_after), (Some(Failure::Busy), Some(7)));
     assert!(Failure::Busy.retryable() && Failure::Unavailable.retryable() && !Failure::Upstream.retryable());
+}
+
+#[test]
+fn a_budget_block_keeps_only_when_it_lifts() {
+    let blocked = |at: &str| {
+        format!(
+            r#"{{"error":{{"code":403,"message":"Budget for Jane Doe","metadata":{{"limit_source":"key","resets_at":{at}}}}}}}"#
+        )
+    };
+    for (at, want) in [
+        ("1767225600", Some(1_767_225_600)),
+        ("1767225600000", Some(1_767_225_600)),
+        (r#""2026-01-01T00:00:00Z""#, Some(1_767_225_600)),
+        (r#""next month""#, None),
+        ("null", None),
+    ] {
+        let streamed = run(Script::body(403, &blocked(at)));
+        assert_eq!((streamed.failure, streamed.resets_at), (Some(Failure::Blocked), want), "{at}");
+        assert!(!streamed.failure.unwrap().retryable());
+    }
+    // A guardrail block has no reset time, and no other status carries one.
+    assert_eq!(run(Script::body(403, r#"{"error":{"code":403}}"#)).resets_at, None);
+    let other = r#"{"error":{"code":429,"metadata":{"resets_at":1767225600}}}"#;
+    assert_eq!(run(Script::body(429, other)).resets_at, None);
+}
+
+#[test]
+fn the_model_list_asks_for_the_spec_filter() {
+    let fake = Fake::new([Script::body(200, r#"{"data":[]}"#)]);
+    Catalog::new().models(&fake, 0).unwrap();
+    assert_eq!(
+        fake.sent(),
+        [("GET", "/api/v1/models?supported_parameters=tools,structured_outputs&zdr=true", vec![])]
+    );
+}
+
+/// A transport whose request waits until the test lets it go.
+struct Held {
+    started: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Transport for Held {
+    fn send(&self, _: u64, _: Route, chunk: &mut dyn FnMut(&[u8])) -> std::result::Result<Reply, Failure> {
+        self.started.send(()).unwrap();
+        self.release.lock().unwrap().recv().unwrap();
+        chunk(br#"{"data":[]}"#);
+        Ok(Reply { status: 200, ..Reply::default() })
+    }
+
+    fn cancel(&self, _: u64) {}
+}
+
+#[test]
+fn a_slow_refresh_holds_up_neither_list() {
+    let catalog = Arc::new(Catalog::new());
+    let fake = Fake::new([zdr_list("amazon-bedrock")]);
+    catalog.zdr(&fake, 0).unwrap();
+    let (started, on_start) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel();
+    let held = Held { started, release: Mutex::new(on_release) };
+    let slow = {
+        let catalog = Arc::clone(&catalog);
+        std::thread::spawn(move || catalog.models(&held, 0).map(|l| l.list.len()))
+    };
+    on_start.recv().unwrap();
+    // While the model list refreshes, the fresh ZDR list still answers from the cache.
+    assert_eq!(catalog.zdr(&Fake::default(), 1).unwrap()[0].provider, "amazon-bedrock");
+    release.send(()).unwrap();
+    assert_eq!(slow.join().unwrap(), Ok(0));
 }
 
 #[test]
@@ -216,7 +288,7 @@ fn the_zdr_list_keeps_full_slugs_and_the_safety_retention_flag() {
 #[test]
 fn the_zdr_cache_refreshes_after_a_day_and_reports_stale_when_it_cant() {
     let fake = Fake::new([zdr_list("amazon-bedrock")]);
-    let mut catalog = Catalog::new();
+    let catalog = Catalog::new();
     let start = 50_000;
     let first = catalog.zdr(&fake, start).unwrap();
     assert_eq!(first[0].provider, "amazon-bedrock");
@@ -254,7 +326,7 @@ fn the_model_list_keeps_prices_and_stays_shown_when_stale() {
         { "id": "example/free", "name": "Free", "pricing": { "prompt": "0", "completion": "0" } }
     ] });
     let fake = Fake::new([Script::body(200, &list.to_string())]);
-    let mut catalog = Catalog::new();
+    let catalog = Catalog::new();
     let listed = catalog.models(&fake, 10).unwrap();
     assert_eq!(listed.stale, None);
     assert_eq!(
@@ -279,6 +351,13 @@ fn the_model_list_keeps_prices_and_stays_shown_when_stale() {
     assert_eq!(Catalog::new().models(&Fake::default(), 0), Err(Failure::Offline));
 }
 
+/// The turn tests share `TURNS`, and `cancel_all` forgets every finished turn, so they run one at a time.
+static TURN_TESTS: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn collect() -> (Arc<Mutex<Vec<Delta>>>, impl Fn(&Delta) + Send + 'static) {
     let seen = Arc::new(Mutex::new(vec![]));
     let sink = Arc::clone(&seen);
@@ -287,6 +366,7 @@ fn collect() -> (Arc<Mutex<Vec<Delta>>>, impl Fn(&Delta) + Send + 'static) {
 
 #[test]
 fn a_turn_streams_on_its_own_thread_and_can_be_read_again() {
+    let _serial = one_at_a_time();
     let fake = Arc::new(Fake::new([Script::events(&[&content("Thirty-two "), &content("clients.")])]));
     let (seen, emit) = collect();
     let caller = std::thread::current().id();
@@ -319,6 +399,7 @@ fn a_turn_streams_on_its_own_thread_and_can_be_read_again() {
 
 #[test]
 fn cancelling_mid_stream_stops_the_deltas() {
+    let _serial = one_at_a_time();
     let pieces: Vec<String> = (0..10).map(|i| content(&format!("{i} "))).collect();
     let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
     let fake = Arc::new(Fake::new([Script::events(&refs)]));
@@ -340,6 +421,7 @@ fn cancelling_mid_stream_stops_the_deltas() {
 
 #[test]
 fn a_new_turn_cancels_the_one_before_and_cancel_all_stops_every_turn() {
+    let _serial = one_at_a_time();
     let first = Arc::new(Fake::default());
     let id = u64::MAX - 1;
     turns().insert(

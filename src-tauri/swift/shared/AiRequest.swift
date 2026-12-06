@@ -27,38 +27,44 @@ private let noKey: Int32 = -7
 private let cancelled: Int32 = -8
 
 // The routes that may be asked for. These match `Route` in transport.rs. The code exchange carries
-// no key; ticket 09 calls it from Swift.
+// no key; ticket 09 calls it from Swift. Only the model list has a query, and only this fixed one.
 private let chat = "/api/v1/chat/completions"
 private let exchange = "/api/v1/auth/keys"
-private let routes: [(method: String, path: String)] = [
-    ("POST", chat),
-    ("GET", "/api/v1/key"),
-    ("POST", exchange),
-    ("GET", "/api/v1/endpoints/zdr"),
-    ("GET", "/api/v1/models"),
+private let modelsQuery = "supported_parameters=tools,structured_outputs&zdr=true"
+private let routes: [(method: String, path: String, query: String?)] = [
+    ("POST", chat, nil),
+    ("GET", "/api/v1/key", nil),
+    ("POST", exchange, nil),
+    ("GET", "/api/v1/endpoints/zdr", nil),
+    ("GET", "/api/v1/models", modelsQuery),
 ]
 
-private func routeAllowed(_ method: String, _ path: String) -> Bool {
-    routes.contains { $0.method == method && $0.path == path }
+private func routeAllowed(_ method: String, _ path: String, _ query: String?) -> Bool {
+    routes.contains { $0.method == method && $0.path == path && $0.query == query }
 }
 
 /// Only HTTPS to the one host, on the default port, with no user name or password, for a listed path
-/// with no query string or fragment.
+/// with its listed query, if any, and no fragment.
 private func allowed(_ method: String, _ url: URL) -> Bool {
     guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host, url.port == nil,
         url.user == nil, url.password == nil,
         let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-        parts.percentEncodedQuery == nil, parts.percentEncodedFragment == nil
+        parts.percentEncodedFragment == nil
     else { return false }
-    return routeAllowed(method, parts.percentEncodedPath)
+    return routeAllowed(method, parts.percentEncodedPath, parts.percentEncodedQuery)
 }
 
-private func address(_ method: String, _ path: String) -> URL? {
-    guard routeAllowed(method, path) else { return nil }
+/// The URL for a request target, a path with an optional `?query`, if it is a listed route.
+private func address(_ method: String, _ target: String) -> URL? {
+    let split = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+    let path = String(split[0])
+    let query = split.count > 1 ? String(split[1]) : nil
+    guard routeAllowed(method, path, query) else { return nil }
     var parts = URLComponents()
     parts.scheme = scheme
     parts.host = host
-    parts.path = path
+    parts.percentEncodedPath = path
+    parts.percentEncodedQuery = query
     guard let url = parts.url, allowed(method, url) else { return nil }
     return url
 }
@@ -255,12 +261,13 @@ public func nsAiRedirectOutcome() -> Int32 {
 // MARK: the request
 
 /// Sends one request and blocks until it ends, for up to 180 seconds. `id` names it for `ns_ai_cancel`.
+/// `target` is a listed path, with the model list's fixed query.
 /// A 200 reply's bytes go to `chunk` as they arrive. Any other status keeps up to 64 KB of its body,
 /// returned for the caller to free with `ns_ai_free`. `status` gets the HTTP status or a negative outcome
 /// above, and `retryAfter` the Retry-After seconds or -1.
 @_cdecl("ns_ai_request")
 public func nsAiRequest(
-    _ id: UInt64, _ method: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>, _ body: UnsafePointer<UInt8>?,
+    _ id: UInt64, _ method: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>, _ body: UnsafePointer<UInt8>?,
     _ bodyLen: Int, _ context: UnsafeMutableRawPointer?, _ chunk: AiChunk, _ status: UnsafeMutablePointer<Int32>,
     _ retryAfter: UnsafeMutablePointer<Int32>, _ errorLen: UnsafeMutablePointer<Int>
 ) -> UnsafeMutablePointer<UInt8>? {
@@ -268,8 +275,8 @@ public func nsAiRequest(
     retryAfter.pointee = -1
     errorLen.pointee = 0
     let method = String(cString: method)
-    let path = String(cString: path)
-    guard let url = address(method, path) else { return nil }
+    let target = String(cString: target)
+    guard let url = address(method, target) else { return nil }
     // A POST carries a body and a GET none.
     guard (method == "POST") == (bodyLen > 0), bodyLen >= 0, bodyLen == 0 || body != nil else { return nil }
     guard bodyLen <= limitOut else {
@@ -281,7 +288,7 @@ public func nsAiRequest(
     request.httpShouldHandleCookies = false
     request.setValue("Nura", forHTTPHeaderField: "User-Agent")
     request.setValue("Nura", forHTTPHeaderField: "X-OpenRouter-Title")
-    if path != exchange {
+    if url.path != exchange {
         guard let key = storedKey() else {
             status.pointee = noKey
             return nil
