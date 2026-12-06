@@ -4,6 +4,7 @@
 mod accept;
 pub mod commands;
 mod fields;
+mod grid;
 mod ink;
 mod layout;
 mod paper;

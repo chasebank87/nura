@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
+    grid,
     layout::{Cell, Group, Kind, Spot, plain},
     secret,
     sheet::{self, Role},
@@ -17,7 +18,7 @@ use crate::{
 
 /// Parts that make one field together.
 const NAME_PARTS: [&str; 2] = ["first_name", "last_name"];
-const ADDRESS_PARTS: [&str; 3] = ["address", "city", "state"];
+const ADDRESS_PARTS: [&str; 5] = ["address", "address_2", "address_3", "city", "state"];
 /// Below this, the reader was not sure. It says 0.3, 0.5 or 1.
 const SURE: f64 = 0.8;
 
@@ -29,7 +30,7 @@ pub fn allowed(field: &str) -> bool {
     csv::FIELDS.contains(&field)
         || POLICY.contains(&field)
         || NAME_PARTS.contains(&field)
-        || matches!(field, "city" | "state")
+        || matches!(field, "city" | "state" | "address_2" | "address_3")
 }
 
 /// Why a value needs a look.
@@ -52,6 +53,8 @@ pub enum Mark {
     Hidden,
     /// It may belong to the column beside it.
     CrossesColumn,
+    /// It stands between two rows of a photo, so it may belong to the person above or below.
+    BetweenRows,
     /// There is no name.
     Required,
     /// The first or the last name was not read.
@@ -181,6 +184,17 @@ pub fn guess(group: &Group) -> Vec<Option<String>> {
             && used.insert((*field).to_owned())
         {
             out[at] = Some((*field).to_owned());
+        }
+    }
+    // Spreadsheets put a word before the name, as in "MbrLastName", "Mail ZipCd" or "Resident City".
+    let whole = used.contains("name");
+    for (at, heading) in group.headings.iter().enumerate() {
+        let field = grid::name_of(heading).filter(|f| allowed(f) && !(whole && NAME_PARTS.contains(f)));
+        if out[at].is_none()
+            && let Some(field) = field
+            && used.insert(field.to_owned())
+        {
+            out[at] = Some(field.to_owned());
         }
     }
     for (field, secret) in out.iter_mut().zip(&group.secret) {
@@ -434,6 +448,9 @@ fn doubts(from: &[&Cell], join: &str) -> (Vec<Mark>, Vec<String>) {
     }
     if any(|c| c.crosses) {
         marks.push(Mark::CrossesColumn);
+    }
+    if any(|c| c.between) {
+        marks.push(Mark::BetweenRows);
     }
     if any(|c| !c.alts.is_empty()) {
         marks.push(Mark::Disagree);

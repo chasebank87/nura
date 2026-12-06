@@ -331,7 +331,7 @@
     if (await leave(field)) await nextDoubt();
   }
 
-  const others = $derived(choices.filter(([key]) => !["first_name", "last_name", "city", "state"].includes(key) && !detail?.reads.some((r) => r.field === key) && !extra.includes(key)));
+  const others = $derived(choices.filter(([key]) => !["first_name", "last_name", "address_2", "address_3", "city", "state"].includes(key) && !detail?.reads.some((r) => r.field === key) && !extra.includes(key)));
   const type = (field: string) => (field.endsWith("_date") ? "date" : "text");
   const show = (field: string, value: string | null) => (value === null ? "Empty" : field.endsWith("_date") ? day(value) : field === "status" ? statusName(value) : value);
   const unmatched = $derived(status.groups.some((g) => !g.confirmed));

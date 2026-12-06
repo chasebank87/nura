@@ -1,6 +1,6 @@
 //! Photos of a spreadsheet on a computer screen, taken with a phone or a tablet: browser and spreadsheet chrome
 //! around the cells, hidden columns, a screen's moiré, a lens that leans and a last row that is cut off. Everyone in
-//! these pictures is invented, and their member IDs start with an X, which no carrier uses.
+//! these pictures is invented, and their member IDs start with a Y, which no carrier uses.
 //!
 //! The pictures are drawn by Swift (macos/ScanTest.swift) from a plain list of rectangles and texts made here, then
 //! photographed: put on a skewed quad, blurred, with moiré, noise and a bezel.
@@ -164,9 +164,12 @@ fn pair(found: &[Vec<Option<String>>], truth: &Truth) -> Vec<(Option<usize>, Opt
             .map(|c| {
                 let t = &truth.rows[b].cells[c];
                 let hit = found[a][c].as_deref().is_some_and(|f| !t.is_empty() && same(f, t));
-                i64::from(hit) * if c < 2 { 4 } else { 1 }
+                i64::from(hit) * if c < 2 { 8 } else { 2 }
             })
-            .sum()
+            .sum::<i64>()
+            // The same person on a whole row and on the cut row below goes with the whole one.
+            .saturating_sub(i64::from(truth.rows[b].cut))
+            .max(0)
     };
     let mut best = vec![vec![0i64; m + 1]; n + 1];
     for a in 0..n {
@@ -198,10 +201,50 @@ fn marked(cell: &Cell, doubts: &[Doubt]) -> bool {
     cell.sure < 0.8
         || cell.once
         || cell.crosses
+        || cell.between
         || cell.cut
         || cell.unread
         || !cell.alts.is_empty()
         || doubts.iter().any(|d| *d != Doubt::Alone)
+}
+
+/// Why a value is marked or wrong, without its text: SCAN_SCREEN_WHY=1 prints this for each one.
+fn why(got: &Cell, want: &str, doubts: &[Doubt]) -> String {
+    let (g, w) = (plain(&got.text), plain(want));
+    let how = if !want.is_empty() && same(&got.text, want) {
+        "right"
+    } else if w.is_empty() {
+        "wrong, printed empty"
+    } else if w.contains(&g) {
+        "wrong, part of it"
+    } else if g.contains(&w) {
+        "wrong, more than it"
+    } else {
+        "wrong"
+    };
+    let shape: String = got
+        .text
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => 'd',
+            c if c.is_ascii_alphabetic() => 'a',
+            c if c.is_alphabetic() => 'U',
+            ' ' => '_',
+            c => c,
+        })
+        .collect();
+    let flags = [
+        ("unsure", got.sure < 0.8),
+        ("once", got.once),
+        ("crosses", got.crosses),
+        ("between", got.between),
+        ("cut", got.cut),
+        ("unread", got.unread),
+        ("alts", !got.alts.is_empty()),
+        ("doubt", doubts.iter().any(|d| *d != Doubt::Alone)),
+    ];
+    let on: Vec<&str> = flags.iter().filter(|f| f.1).map(|f| f.0).collect();
+    format!("{how}, shape {shape}, marks {}", on.join(","))
 }
 
 /// Scans one picture and compares what was found with what it shows. Prints nothing.
@@ -272,11 +315,24 @@ pub fn measure_all(pictures: &[Vec<u8>], truth: &Truth) -> Report {
     };
     for (a, b) in pair(&found, truth) {
         match (a, b) {
-            (Some(_), None) => report.extra += 1,
+            (Some(a), None) => {
+                report.extra += 1;
+                if std::env::var("SCAN_SCREEN_WHY").is_ok() {
+                    let cells: Vec<&Cell> = all[a].cells.iter().filter(|c| !c.spots.is_empty()).collect();
+                    let marked = cells.iter().filter(|c| marked(c, &all[a].doubts) || c.hidden).count();
+                    say!("  extra record {a}: {} values, {marked} marked", cells.len());
+                }
+            }
             (None, Some(b)) => {
                 let row = &truth.rows[b];
                 if !row.cut && !row.cells[0].is_empty() {
                     report.lost += 1;
+                    if std::env::var("SCAN_SCREEN_WHY").is_ok() {
+                        let twin = b > 0 && truth.rows[b - 1].cells[..2] == row.cells[..2]
+                            || truth.rows.get(b + 1).is_some_and(|n| n.cells[..2] == row.cells[..2]);
+                        let filled = row.cells.iter().filter(|c| !c.is_empty()).count();
+                        say!("  lost row {b}: {filled} values, the same name beside it {twin}");
+                    }
                 }
             }
             (Some(a), Some(b)) => {
@@ -302,6 +358,9 @@ pub fn measure_all(pictures: &[Vec<u8>], truth: &Truth) -> Report {
                         && (b.saturating_sub(4)..(b + 5).min(truth.rows.len()))
                             .any(|o| o != b && same(&got.text, &truth.rows[o].cells[column]));
                     shifted |= other;
+                    if std::env::var("SCAN_SCREEN_WHY").is_ok() && (mark || !right) {
+                        say!("  {} row {b}: {}", COLUMNS[column], why(got, want, &all[a].doubts));
+                    }
                     match (right, mark) {
                         (true, false) => c.right += 1,
                         (true, true) => c.right_marked += 1,
@@ -1325,31 +1384,26 @@ fn photos(look: Look, seeds: &[u64], fields: &[&str]) {
 }
 
 #[test]
-#[ignore = "screen photos: fixed next"]
 fn a_photo_of_excel_on_the_web_reads_like_paper() {
     photos(Look::ExcelWeb, &[1, 2, 3], &FIELDS_WIDE);
 }
 
 #[test]
-#[ignore = "screen photos: fixed next"]
 fn a_photo_of_google_sheets_reads_like_paper() {
     photos(Look::GoogleSheets, &[4, 5], &FIELDS_WIDE);
 }
 
 #[test]
-#[ignore = "screen photos: fixed next"]
 fn a_photo_of_desktop_excel_reads_like_paper() {
     photos(Look::DesktopExcel, &[6, 7], &FIELDS_WIDE);
 }
 
 #[test]
-#[ignore = "screen photos: fixed next"]
 fn a_photo_of_a_dark_screen_reads_like_paper() {
     photos(Look::Dark, &[8, 9], &FIELDS_WIDE);
 }
 
 #[test]
-#[ignore = "screen photos: fixed next"]
 fn an_upright_iphone_photo_with_fewer_columns_reads_like_paper() {
     photos(Look::Portrait, &[10, 11], &["last_name", "first_name", "member_id", "zip"]);
 }
@@ -1357,7 +1411,6 @@ fn an_upright_iphone_photo_with_fewer_columns_reads_like_paper() {
 /// A long list takes several photos. The second one has no headings, so it goes on under those of the first, and
 /// the rows that both show are the same people.
 #[test]
-#[ignore = "screen photos: fixed next"]
 fn a_scrolled_photo_goes_on_under_the_headings_of_the_one_before() {
     let seed = 12;
     vision::test::tape::part("screen_scrolled");

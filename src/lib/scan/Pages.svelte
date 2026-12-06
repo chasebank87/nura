@@ -11,7 +11,7 @@
   import { explainScan, scan, type Devices, type Page, type Status } from "./api";
   import { Pictures } from "./pictures.svelte";
   import Working from "./Working.svelte";
-  import { deviceProblem, refused } from "./words";
+  import { deviceProblem, refused, screenTip } from "./words";
 
   let { status, reload, onread, onmark }: { status: Status; reload: () => Promise<unknown>; onread: () => void; onmark: (page: Page) => void } = $props();
 
@@ -169,6 +169,7 @@
     {:else}<Button variant="secondary" aria-expanded={showDevices} aria-controls="scan-devices" onclick={toggleDevices}><ScanLine size={17} aria-hidden="true" />Scanner, iPhone or iPad</Button>{/if}
     {#if fromDocuments}<Button variant="secondary" aria-expanded={showDocuments} aria-controls="scan-documents" onclick={toggleDocuments}><FileText size={17} aria-hidden="true" />From Documents</Button>{/if}
   </div>
+  {#if ios}<p class="text-muted-foreground text-sm">{screenTip}</p>{/if}
   {#if showDocuments}
     <div id="scan-documents" class="devices grid gap-2">
       <p class="text-muted-foreground text-sm">PDFs and pictures in Documents, newest first. A scan sent from an iPhone is here.</p>
@@ -191,6 +192,7 @@
         <div class="grid justify-items-start gap-2">
           <h2 class="flex items-center gap-2"><Smartphone size={17} aria-hidden="true" />iPhone or iPad</h2>
           <p class="text-muted-foreground text-sm">macOS shows your devices that are nearby, unlocked and signed in to your Apple Account. Choose Scan Documents there.</p>
+          <p class="text-muted-foreground text-sm">{screenTip}</p>
           <Button variant="secondary" size="sm" onclick={() => device(scan.camera)}>Choose a device</Button>
         </div>
         <div class="grid justify-items-start gap-2">
