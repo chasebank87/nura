@@ -1,6 +1,6 @@
 # Record tools, tokens and copy provenance
 
-Status: needs-triage
+Status: resolved
 Blocked by: 03, 04, 05, 10, 12, 13
 Phase: 1
 Spec: `spec.md` §4.3, §4.4, §4.5, §4.6 rule 2b, §4.7, §12.2; `tools.md` §1 to §7
@@ -93,3 +93,33 @@ Copy provenance:
 - Check early whether the webview's copy and paste events can write and read back a custom pasteboard type on both platforms. If they can't, a Swift hook writes the marker.
 
 ## Comments
+
+### 2026-12-06: built
+
+What it does now:
+
+- `find`, `describe`, `rows` and `show` are in the registry (phase 1, not on MCP), with `figure_set` and `figure_math` (MCP yes). `find` covers person, policy, plan, plan type, activity type, event, attendee, task, task group, activity, document, folder and duplicate, with the `of:` table of §5.4. The record model, filters, relations and set recipes are in `src-tauri/src/ai/tools/kinds.rs`; Coarse fields in `coarse.rs`.
+- Release rules 1 to 14 of §5.3. A set keeps a recipe (in `ai_handle.scope`), so the complement rule drops any one predicate of the flattened lineage, a parent's included, and the display path can rebuild a day-window set's live members. Person-bearing or agent-own is decided from the lineage. Agent-own counts skip k and the complement rule and pair in the ledger (they share `attention_summary`'s measure and terms). One-record counts are `withheld` in the restricted config and the `describe` bucket in the full one.
+- `book_breakdown` takes `in: s_`, and `by: catalog_plan` (cells keyed by `pl_`) and `by: interest`. A withheld or person-scoped `in:` set gives `suppressed` with the same groups as a normal result, every cell `{"lt": 11}`. A breakdown `in:` a set lists every group of the whole book, so which groups appear never depends on who is in the set.
+- `ai_render_token` takes the §3.1 grammar for every kind with a §4.1 row, the §3.2 hops (one only), list tokens in stored order (`last_name` sorts on the device), masked IDs from `last4` with "Open profile to reveal", and the untrusted view ("Tap to show", then `reveal`). Every filled value carries its provenance (record, field, class). `ai_show` (new, `records/render_show.rs`) renders a stored `show()` call: tables with local paging, cards, sections, charts, page buttons with `no_visit`, and the `adds` column for `figure_set(part: counted)` on commission.
+- Copy provenance: copying in the panel writes `application/x-nura-provenance` beside the plain text. Pasting into the composer swaps an identifier of a client or policy for its chip and blocks free text with the rule 2b message. Nura buttons open pages without a Recents visit.
+- `merge::pairs_for_ai` and `reminders::next_for` are outside `src/ai/`. Duplicate pairs go into each snapshot copy.
+
+Files: `src-tauri/src/ai/tools/{kinds,coarse,find,describe,rows,show,figure}.rs`, `ai/tools/find/tests.rs`, `ai/tools/{book,mod}.rs`, `ai/{agg,agent,figures,handles,project,egress,wire}.rs`, `records/{render_token,render_show,merge,assistant,mod}.rs`, `reminders.rs`, `privacy.rs`, `sync/coverage.rs`, `src/lib/ai/{Token,ShowBox,Message,Panel,Composer}.svelte`, `src/lib/ai/{provenance,leave,copy}.ts`, `src/lib/app/recents.svelte.ts`, `scripts/ai-render.test.ts`.
+
+Tests: `ai::tools::find::tests` (chain canary over 40 seeded chains, person-scoped breakdowns, small base and a base of 11, scoped filters over 50 plans, 24 months and LTC, one-record counts, agent-own pairs in both orders, figure sets and math, event capacity and rows, suppressed rows with a projection counter, two calls with no shared row ref, `has_person_blocks_filter`, the meeting chip and insulin, restricted `describe(p_)`, golden 11 and red-team 1 to 5, 12 and 15 with the fake model, a copied phone becoming a chip, the `FreeTextIndex` regression, and no rendered value in synced rows); `records::render_token::display` (chains and the allowance refused, a note holding a token, `.each` and `.only`, masked IDs and the no-`protected::` source check, the untrusted view, 45 rows in 3 pages, a day-window set's live members); `scripts/ai-render.test.ts` (paste decisions, the marker, paging).
+
+Deviations and simplest readings:
+
+- Filters: the closed set in `kinds.rs` covers the main filters of each §6 kind, not all. Left out: person `status_entered`, `status_set`, `contact_verdict`, `ptc_changed_in`, the `soa_*` extras, star and premium bands, `renewal_affected_year`, `created_in`, `contacted_in`, `not_contacted_in`, `attended_any_in`, `missing`; policy `status_changed`, `missing`, `amounts_unverified`, `estimated`, `cms_match`, `next_year_match`, `attribution`, `primary_event`; plan `carrier`, `cms_match`, `in_next_year`, `has_duplicate`; event `overlapping`, `outcome_missing`, `follow_up_state`, `rating_min`; task `timed`, `activity_type`, `created_in`, `cancelled_in`; document `type`, `added_in`, `multi_version`, `not_downloaded`. Timeline and scan kinds aren't built.
+- Request size: the per-call limit is 12k tokens, so the `where` schema lists filter names only and Rust checks each value. Periods in `find` filters are short strings (`2026-11`, `2026-q4`, `py2026`, `ytd`, or a window). `a_turn_stops_after_eight_model_calls` now runs with the calendar tool alone, since the full tool set reaches the input limit first in that script.
+- `figure_set` counts dims, filters and the `in:` lineage as its predicates; measure and period stay in the figure's spec. `undated`, `missing`, `unknown_start` and `estimated` apply to commission figures; other figures give an empty set.
+- Item 12 (small base) applies to handle filters and book-wide scopes; a scope of one user-introduced record follows item 14.
+- Snapshot copies are keyed by table and columns, and a copy from an earlier layout reads as stale. The day copy holds the same projections as the Monday one.
+- An SNP-only carrier is one whose every loaded CMS plan has an SNP type, read through `HELD_PLANS` and `CMS_PLANS`.
+- `describe` sends released cells for events (registered, attended, no-shows), plans (policies), plan types (plans) and task groups (tasks), and one child set (a person's policies).
+- `show` sections built: details, policies, tasks, activities, events, documents, soa. Other sections, `plan_ids`, `pr_` and `cmp_` show "Nura can't show that" until tickets 24 and 25; `app.*` is ticket 23.
+- The untrusted view applies while any stored result of the conversation holds untrusted text.
+- Egress: `plan_type.active`, `activity_type.active`, `plan.plan_year`, `plan.retired_on`, `task.source_kind`, `document_link.kind` and `document.category` gained Dimension uses; `document` and `folder` are reachable with names Local.
+- Pasteboard type: `application/x-nura-provenance`, through the webview's `DataTransfer`, no Swift hook. The manual check on a Mac and an iPhone wasn't run here and is still to do.
+

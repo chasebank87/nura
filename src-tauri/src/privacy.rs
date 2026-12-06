@@ -574,14 +574,15 @@ fn only_the_outbound_file_makes_an_outbound_body() {
 }
 
 /// Names that reach the token renderer, which reads record values for the screen (`tools.md` §3.4).
-const RENDERER_WORDS: &[&str] = &["render_token", "ai_render_token"];
+const RENDERER_WORDS: &[&str] = &["render_token", "ai_render_token", "render_show", "ai_show("];
 
 /// Each file under `src/ai/` that names the renderer in its code. Comments may point to it.
 fn calls_the_renderer(files: &[(String, String)]) -> Vec<String> {
     let code: Vec<(String, String)> = files
         .iter()
         .map(|(path, text)| {
-            let lines = text.lines().filter(|line| !line.trim_start().starts_with("//"));
+            // Tests may render a token to check what the user sees; they never build a request body.
+            let lines = code(path, text).lines().filter(|line| !line.trim_start().starts_with("//"));
             (path.clone(), lines.collect::<Vec<_>>().join("\n"))
         })
         .collect();
@@ -611,8 +612,15 @@ fn ai_never_imports_the_renderer() {
         ),
         file("src/ai/other.rs", "use crate::records::render_token as r;"),
         file("src/records/commands.rs", "render_token::render(db, talk, token)"),
+        file(
+            "src/ai/tools/fixture.rs",
+            "let table = crate::records::render_show::show(db, talk, call, true)?;",
+        ),
     ];
-    assert_eq!(calls_the_renderer(&fixture), ["src/ai/leak.rs", "src/ai/other.rs"]);
+    assert_eq!(
+        calls_the_renderer(&fixture),
+        ["src/ai/leak.rs", "src/ai/other.rs", "src/ai/tools/fixture.rs"]
+    );
 }
 
 /// The release policy, and the file that defines `Cell` and tests its form.
@@ -779,6 +787,7 @@ const RECORD_ITEMS: &[&str] = &[
     "cms",
     "counties",
     "matching",
+    "merge",
     "money",
     "parse_date",
     "settings",
@@ -799,6 +808,11 @@ const RECORD_READS: &[(&str, &str)] = &[
     ("cms", "find"),
     ("assistant", "labels"),
     ("ai_index", "entries"),
+    ("merge", "duplicates"),
+    ("merge", "preview"),
+    ("merge", "Index"),
+    ("merge", "merge"),
+    ("merge", "wanted_protected"),
 ];
 
 /// The one file that may call each read above: the Insights page lists a finding's records by name on the

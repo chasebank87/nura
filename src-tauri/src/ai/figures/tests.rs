@@ -20,6 +20,7 @@ fn stored(result: impl Fn(&str, &str) -> Value) -> (Connection, String, String, 
         entity: "book:customers".into(),
         period: "{\"month\":\"2026-11\"}".into(),
         unit: "people".into(),
+        spec: None,
     };
     let f = map.mint(&batch, Minter::Tool, Prefix::Figure, Target::Figure(figure)).unwrap().to_string();
     let src = map

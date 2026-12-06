@@ -122,7 +122,7 @@ export type Block = { kind: "paragraph"; spans: Inline[] } | { kind: "list"; ord
 
 /** One message as `ai_messages` gives it. */
 export type Said = {
-  id: string; role: "user" | "assistant"; turn: string; blocks: Block[]; tools: string[]; charts: string[]; sets: string[];
+  id: string; role: "user" | "assistant"; turn: string; blocks: Block[]; tools: string[]; charts: string[]; sets: string[]; shows: string[];
   notice: { code: string; copy: string; try_again: boolean } | null; cost: number | null;
 };
 /** A conversation as `ai_messages` gives it. */

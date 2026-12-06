@@ -26,6 +26,7 @@ pub mod plan_types;
 pub mod plans;
 pub mod policies;
 pub mod protected;
+pub mod render_show;
 pub mod render_token;
 pub mod reports;
 pub mod settings;

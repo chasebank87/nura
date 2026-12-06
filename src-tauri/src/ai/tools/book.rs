@@ -23,8 +23,8 @@ use crate::{
         handles::{HandleError, Set, Target},
         outbound::Sent,
         project::{
-            ATTENDEES, CMS_DATASETS, CMS_PLANS, CUSTOMERS, EVENT_POLICIES, EVENTS, HELD_PLANS, OUTCOMES,
-            PLAN_TYPES, PLANS, POLICIES, Projection, RESIDUALS, STATUS_STEPS, TASKS, Where,
+            ATTENDEES, CMS_DATASETS, CMS_PLANS, CUSTOMERS, EVENT_POLICIES, EVENTS, HELD_PLANS, INTERESTS,
+            OUTCOMES, PLAN_TYPES, PLANS, POLICIES, Projection, RESIDUALS, STATUS_STEPS, TASKS, Where,
         },
         wire::{
             Band, CarrierId, Cat, Cell, ContractPlanId, Dim, EventKind, Fips, Handle, Outcome, Period,
@@ -79,7 +79,7 @@ fn marks(row: &[Value], read: &Projection) -> Vec<String> {
     text(row, read, "review").and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default()
 }
 
-fn status_of(text: &str) -> Option<Status> {
+pub(in crate::ai) fn status_of(text: &str) -> Option<Status> {
     Some(match text {
         "lead" => Status::Lead,
         "prospect" => Status::Prospect,
@@ -89,7 +89,7 @@ fn status_of(text: &str) -> Option<Status> {
     })
 }
 
-fn kind_of(text: &str) -> Option<EventKind> {
+pub(in crate::ai) fn kind_of(text: &str) -> Option<EventKind> {
     Some(match text {
         "seminar" => EventKind::Seminar,
         "workshop" => EventKind::Workshop,
@@ -101,7 +101,7 @@ fn kind_of(text: &str) -> Option<EventKind> {
 }
 
 /// A plan type's category, from its name. Medicare Advantage with drug coverage is MAPD.
-fn category(plan_type: &str, drugs: Option<bool>) -> Cat {
+pub(in crate::ai) fn category(plan_type: &str, drugs: Option<bool>) -> Cat {
     let name = plan_type.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     if has(&["long-term", "long term", "ltc"]) {
@@ -134,16 +134,18 @@ fn snp_of(text: Option<&str>) -> Snp {
 pub(in crate::ai) struct Person {
     pub(in crate::ai) id: String,
     pub(in crate::ai) county: Option<Fips>,
-    state: Option<Usps>,
-    zip3: Option<Zip3>,
+    pub(in crate::ai) state: Option<Usps>,
+    pub(in crate::ai) zip3: Option<Zip3>,
     pub(in crate::ai) birth: Option<String>,
     pub(in crate::ai) status: Option<Status>,
-    review: bool,
+    pub(in crate::ai) review: bool,
+    /// The plan categories they are interested in.
+    pub(in crate::ai) interests: Vec<Cat>,
 }
 
 impl Person {
     /// Where they live, their age band on `on` and their status.
-    fn dims(&self, on: NaiveDate) -> Vec<Dim> {
+    pub(in crate::ai) fn dims(&self, on: NaiveDate) -> Vec<Dim> {
         let band = self.birth.as_deref().and_then(parse_date).map(|b| Dim::AgeBand(agg::age_band(b, on)));
         [
             self.state.map(Dim::State),
@@ -162,15 +164,18 @@ impl Person {
 pub(in crate::ai) struct Held {
     pub(in crate::ai) money: Policy,
     pub(in crate::ai) customer: Option<String>,
-    cat: Cat,
+    pub(in crate::ai) cat: Cat,
     pub(in crate::ai) carrier: CarrierId,
     /// The carrier as the agent typed it, trimmed. It stays on the device.
     pub(in crate::ai) label: String,
     pub(in crate::ai) cms: Option<ContractPlanId>,
-    snp: Option<Snp>,
+    pub(in crate::ai) snp: Option<Snp>,
     pub(in crate::ai) plan_year: Option<u16>,
-    sale: Option<NaiveDate>,
-    review: bool,
+    pub(in crate::ai) sale: Option<NaiveDate>,
+    pub(in crate::ai) review: bool,
+    pub(in crate::ai) plan_id: Option<String>,
+    /// The catalog plan's handle, set by a breakdown by catalog plan.
+    pub(in crate::ai) catalog: Option<Handle>,
 }
 
 impl Held {
@@ -187,24 +192,26 @@ impl Held {
     }
 }
 
-struct Attendee {
-    customer: Option<String>,
-    role: Option<String>,
-    registered: bool,
-    attended: bool,
+pub(in crate::ai) struct Attendee {
+    pub(in crate::ai) id: String,
+    pub(in crate::ai) customer: Option<String>,
+    pub(in crate::ai) role: Option<String>,
+    pub(in crate::ai) registered: bool,
+    pub(in crate::ai) attended: bool,
 }
 
 pub(in crate::ai) struct Event {
     pub(in crate::ai) id: String,
-    kind: Option<EventKind>,
+    pub(in crate::ai) kind: Option<EventKind>,
     pub(in crate::ai) status: String,
     pub(in crate::ai) date: Option<NaiveDate>,
     pub(in crate::ai) cost: i64,
-    venue: Option<String>,
-    review: bool,
-    attendees: Vec<Attendee>,
+    pub(in crate::ai) venue: Option<String>,
+    pub(in crate::ai) review: bool,
+    pub(in crate::ai) attendees: Vec<Attendee>,
     /// The newest outcome's typed counts: attended and prospects.
-    outcome: Option<(Option<i64>, Option<i64>)>,
+    pub(in crate::ai) outcome: Option<(Option<i64>, Option<i64>)>,
+    pub(in crate::ai) capacity: Option<i64>,
     /// Linked policies, by index into the book's policies, with the link kind and whether it is primary.
     pub(in crate::ai) links: Vec<(usize, String, bool)>,
 }
@@ -214,8 +221,8 @@ pub(in crate::ai) struct Task {
     pub(in crate::ai) row: Row,
     /// The customer it is about, directly or through a policy.
     pub(in crate::ai) customer: Option<String>,
-    completed: Option<NaiveDate>,
-    follow_up: bool,
+    pub(in crate::ai) completed: Option<NaiveDate>,
+    pub(in crate::ai) follow_up: bool,
 }
 
 struct Step {
@@ -299,9 +306,36 @@ impl Book {
                     birth: text(r, &CUSTOMERS, "birth_date").map(str::to_owned),
                     status: text(r, &CUSTOMERS, "status").and_then(status_of),
                     review: !marks(r, &CUSTOMERS).is_empty(),
+                    interests: vec![],
                 }
             })
             .collect();
+
+        let mut people: Vec<Person> = people;
+        let type_cats: BTreeMap<String, Cat> = copy
+            .rows(&PLAN_TYPES)
+            .iter()
+            .map(|r| {
+                let name = text(r, &PLAN_TYPES, "name").unwrap_or_default();
+                (text(r, &PLAN_TYPES, "id").unwrap_or_default().to_owned(), category(name, None))
+            })
+            .collect();
+        let mut interested: BTreeMap<String, Vec<Cat>> = BTreeMap::new();
+        for r in copy.rows(&INTERESTS) {
+            let (Some(who), Some(kind)) =
+                (text(r, &INTERESTS, "customer_id"), text(r, &INTERESTS, "plan_type_id"))
+            else {
+                continue;
+            };
+            let cat = type_cats.get(kind).copied().unwrap_or(Cat::Other);
+            let list = interested.entry(who.to_owned()).or_default();
+            if !list.contains(&cat) {
+                list.push(cat);
+            }
+        }
+        for p in &mut people {
+            p.interests = interested.remove(&p.id).unwrap_or_default();
+        }
 
         // The money facts of each policy, as `money::load` builds them.
         let mut residuals: BTreeMap<String, Vec<(String, Option<i64>)>> = BTreeMap::new();
@@ -398,6 +432,8 @@ impl Book {
                 plan_year,
                 sale: date(r, &POLICIES, "sale_date"),
                 review: !review.is_empty(),
+                plan_id: text(r, &POLICIES, "plan_id").map(str::to_owned),
+                catalog: None,
                 money,
             });
         }
@@ -419,6 +455,7 @@ impl Book {
                 review: !marks(r, &EVENTS).is_empty(),
                 attendees: vec![],
                 outcome: None,
+                capacity: int(r, &EVENTS, "capacity"),
                 links: vec![],
             })
             .collect();
@@ -427,6 +464,7 @@ impl Book {
         for r in copy.rows(&ATTENDEES) {
             if let Some(i) = at(&events, text(r, &ATTENDEES, "event_id")) {
                 events[i].attendees.push(Attendee {
+                    id: text(r, &ATTENDEES, "id").unwrap_or_default().to_owned(),
                     customer: text(r, &ATTENDEES, "customer_id").map(str::to_owned),
                     role: text(r, &ATTENDEES, "role").map(str::to_owned),
                     registered: int(r, &ATTENDEES, "registered") == Some(1),
@@ -512,7 +550,7 @@ impl Book {
 }
 
 /// A venue's local key: its location, trimmed and in lower case with single spaces.
-fn venue_key(location: &str) -> String {
+pub(in crate::ai) fn venue_key(location: &str) -> String {
     location.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
@@ -525,11 +563,18 @@ struct Item {
     dims: Vec<Dim>,
     terms: Vec<String>,
     value: f64,
+    /// The record it counts, for `figure_set` and `in:`.
+    record: Option<String>,
 }
 
 impl Item {
     fn new(person: Option<&str>, dims: Vec<Dim>, value: f64) -> Self {
-        Item { person: person.map(str::to_owned), dims, terms: vec![], value }
+        Item { person: person.map(str::to_owned), dims, terms: vec![], value, record: None }
+    }
+
+    fn of_record(mut self, id: &str) -> Self {
+        self.record = Some(id.to_owned());
+        self
     }
 
     fn term(mut self, term: impl Into<String>) -> Self {
@@ -593,7 +638,8 @@ fn tally<T: Number>(
     let mut lists: Vec<Vec<Dim>> = vec![];
     for (i, axis) in by.iter().enumerate() {
         let mut list = values.get(i).cloned().unwrap_or_default();
-        let mut seen: Vec<Dim> = items.iter().filter_map(|it| it.on(*axis).cloned()).collect();
+        let mut seen: Vec<Dim> =
+            items.iter().flat_map(|it| it.dims.iter().filter(|d| Axis::of(d) == *axis).cloned()).collect();
         seen.sort_by_key(agg::predicate);
         for d in seen {
             if !list.contains(&d) {
@@ -614,7 +660,7 @@ fn tally<T: Number>(
         .into_iter()
         .map(|at| {
             let of: Vec<&Item> =
-                items.iter().copied().filter(|i| at.iter().all(|d| i.on(Axis::of(d)) == Some(d))).collect();
+                items.iter().copied().filter(|i| at.iter().all(|d| i.dims.contains(d))).collect();
             Exact { at, ..exact(&of) }
         })
         .collect();
@@ -709,6 +755,8 @@ struct Run<'c, 'a, 'b> {
     charts: Vec<Value>,
     /// The customers in the copy: the base population of a call with no filter.
     book_people: u64,
+    /// The set a breakdown is `in:`, by its handle.
+    inside: Option<(String, Set)>,
 }
 
 impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
@@ -727,6 +775,7 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
             span: None,
             charts: vec![],
             book_people: book.people.len() as u64,
+            inside: None,
         };
         Ok(Some((run, book)))
     }
@@ -741,16 +790,20 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
     }
 
     fn scope(&self) -> String {
+        let book = match &self.inside {
+            Some((handle, _)) => format!("in:{handle}"),
+            None => "book".to_owned(),
+        };
         match (&self.span, self.when) {
-            (Some(span), _) => format!("book@{span}"),
-            (None, None) => "book".to_owned(),
-            (None, Some(p)) => format!("book@{}", serde_json::to_string(&p).unwrap_or_default()),
+            (Some(span), _) => format!("{book}@{span}"),
+            (None, None) => book,
+            (None, Some(p)) => format!("{book}@{}", serde_json::to_string(&p).unwrap_or_default()),
         }
     }
 
-    /// The people in the base population: the whole book, or those the call's filters keep.
+    /// The people in the base population: the whole book, or those the call's filters and `in:` set keep.
     fn base(&self, spec: &Spec, filtered: u64) -> u64 {
-        if spec.filters.is_empty() { self.book_people } else { filtered }
+        if spec.filters.is_empty() && self.inside.is_none() { self.book_people } else { filtered }
     }
 
     fn ask(&self, spec: &Spec, base: u64) -> Ask {
@@ -768,10 +821,28 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
             when: When::Period(self.when.unwrap_or(Period::Ytd)),
             link: Link::Person,
             base: self.base(spec, base),
-            withheld: false,
-            person_scoped: false,
-            has_person: self.ctx.flags.has_person,
+            withheld: self.inside.as_ref().is_some_and(|(_, set)| set.withheld),
+            person_scoped: self.inside.as_ref().is_some_and(|(_, set)| set.person_scoped),
+            // A breakdown inside a withheld or person-scoped set sends nothing, so it needs no person check.
+            has_person: self.ctx.flags.has_person
+                && !self.inside.as_ref().is_some_and(|(_, set)| set.withheld || set.person_scoped),
         }
+    }
+
+    /// What `figure_set` needs to make a figure's records again.
+    fn spec_of(&self, spec: &Spec, at: &[Dim]) -> Value {
+        let at: Vec<String> = at.iter().map(agg::predicate).collect();
+        json!({
+            "tool": self.tool,
+            "measure": spec.measure,
+            "part": spec.part,
+            "scope": self.scope(),
+            "period": self.when,
+            "predicates": spec.base(),
+            "at": at,
+            "in": self.inside.as_ref().map(|(h, _)| h.clone()),
+            "person_scoped": self.inside.as_ref().is_some_and(|(_, set)| set.person_scoped),
+        })
     }
 
     fn entity(&self, spec: &Spec, at: &[Dim]) -> String {
@@ -817,12 +888,19 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
         let made = || -> Result<Released<T>> {
             let mut cells = vec![];
             for group in &release.data.cells {
-                let value =
-                    self.ctx.figure(group.value, self.entity(spec, &group.at), period.clone(), spec.unit)?;
+                let entity = self.entity(spec, &group.at);
+                let made = Some(self.spec_of(spec, &group.at));
+                let value = self.ctx.spec_figure(group.value, entity, period.clone(), spec.unit, made)?;
                 cells.push(Cut { at: group.at.clone(), value });
             }
-            let total =
-                self.ctx.figure(release.data.total, self.entity(spec, &[]), period.clone(), spec.unit)?;
+            let made = Some(self.spec_of(spec, &[]));
+            let total = self.ctx.spec_figure(
+                release.data.total,
+                self.entity(spec, &[]),
+                period.clone(),
+                spec.unit,
+                made,
+            )?;
             let unknown = match release.data.unknown {
                 Some(u) => {
                     let entity = format!("{}:unknown", self.entity(spec, &[]));
@@ -879,6 +957,7 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
                 .ok()
                 .and_then(|u| u.as_str().map(str::to_owned))
                 .unwrap_or_default(),
+            spec: Some(self.spec_of(spec, &[])),
         };
         Ok(self.ctx.mint(Prefix::Figure, Target::Figure(target)).map(|id| Counted { id, count: counted }))
     }
@@ -949,7 +1028,7 @@ fn stale<T: Wire>(ctx: &Ctx, period: Period) -> Result<Sent> {
 }
 
 /// The first and last day of a period, on a copy taken on `day`. A year to date ends on that day.
-fn span(period: Period, day: NaiveDate) -> (NaiveDate, NaiveDate) {
+pub(in crate::ai) fn span(period: Period, day: NaiveDate) -> (NaiveDate, NaiveDate) {
     let first = |y: u16, m: u8| NaiveDate::from_ymd_opt(i32::from(y), u32::from(m), 1).unwrap_or(day);
     let last = |from: NaiveDate, months: u32| {
         from.checked_add_months(Months::new(months)).map_or(from, |next| next - Days::new(1))
@@ -1001,17 +1080,21 @@ fn axis_of(text: &str) -> Option<Axis> {
         "snp_type" => Axis::SnpType,
         "cms_plan" => Axis::CmsPlan,
         "carrier" => Axis::Carrier,
+        "catalog_plan" => Axis::CatalogPlan,
+        "interest" => Axis::Interest,
         _ => return None,
     })
 }
 
 const PERSON_AXES: &[&str] = &["state", "county", "zip3", "age_band", "status"];
-const POLICY_AXES: &[&str] = &["plan_category", "snp_type", "cms_plan", "carrier"];
+const POLICY_AXES: &[&str] = &["plan_category", "snp_type", "cms_plan", "carrier", "catalog_plan"];
+/// Axes only a count of customers has.
+const CUSTOMER_AXES: &[&str] = &["interest"];
 /// The dimensions a filter can fix. A carrier is grouped by, never typed.
 const FILTER_AXES: &[&str] =
     &["state", "county", "zip3", "age_band", "status", "plan_category", "snp_type", "cms_plan"];
 
-fn band_of(text: &str) -> Option<Band> {
+pub(in crate::ai) fn band_of(text: &str) -> Option<Band> {
     Some(match text {
         "under_65" => Band::Under65,
         "65_69" => Band::From65To69,
@@ -1024,7 +1107,7 @@ fn band_of(text: &str) -> Option<Band> {
     })
 }
 
-fn cat_of(text: &str) -> Option<Cat> {
+pub(in crate::ai) fn cat_of(text: &str) -> Option<Cat> {
     Some(match text {
         "ma" => Cat::Ma,
         "mapd" => Cat::Mapd,
@@ -1085,6 +1168,10 @@ fn enumerated(axis: Axis) -> Vec<Dim> {
         Axis::SnpType => {
             [Snp::Dual, Snp::Chronic, Snp::Institutional, Snp::Standard].map(Dim::SnpType).to_vec()
         }
+        Axis::Interest => {
+            use Cat::*;
+            [Ma, Mapd, Pdp, Supplement, Ltc, Other].map(Dim::Interest).to_vec()
+        }
         _ => vec![],
     }
 }
@@ -1144,18 +1231,27 @@ struct BreakdownArgs {
     filter: Vec<FilterArg>,
     standing: Option<StandingArg>,
     period: Option<Period>,
+    /// A set the breakdown counts inside (`tools.md` §7.1).
+    #[serde(rename = "in")]
+    inside: Option<String>,
 }
 
 /// Every customer, with where they live, their age band and their status.
 fn customers(book: &Book, day: NaiveDate) -> Pop {
-    Pop { items: book.people.iter().map(|p| Item::new(Some(&p.id), p.dims(day), 1.0)).collect() }
+    let items = book.people.iter().map(|p| {
+        let mut dims = p.dims(day);
+        dims.extend(p.interests.iter().map(|c| Dim::Interest(*c)));
+        Item::new(Some(&p.id), dims, 1.0).of_record(&p.id)
+    });
+    Pop { items: items.collect() }
 }
 
 /// A policy's item: its customer's dimensions and its own.
 fn policy_item(book: &Book, held: &Held, day: NaiveDate, value: f64) -> Item {
     let mut dims = book.person(held.customer.as_deref()).map(|p| p.dims(day)).unwrap_or_default();
     dims.extend(held.dims());
-    Item::new(held.customer.as_deref(), dims, value)
+    dims.extend(held.catalog.map(Dim::CatalogPlan));
+    Item::new(held.customer.as_deref(), dims, value).of_record(&held.money.id)
 }
 
 /// Policies of one standing in a period, as the plan mix counts them. In force means on the period's last
@@ -1200,13 +1296,89 @@ fn commission_items(book: &Book, from: NaiveDate, to: NaiveDate, day: NaiveDate)
     Pop { items }
 }
 
+/// The `in:` set of a breakdown: its handle and set. The measure must count the set's kind.
+fn inside_set(ctx: &Ctx, text: &str, measure: Measure) -> std::result::Result<(String, Set), Code> {
+    let set = match ctx.map.resolve(ctx.db(), text, Prefix::Set) {
+        Ok(entry) => match entry.target {
+            Target::Set(set) => set,
+            _ => return Err(Code::UnknownHandle),
+        },
+        Err(HandleError::Vault(_)) => return Err(Code::ToolFailed),
+        Err(_) => return Err(Code::UnknownHandle),
+    };
+    let fits = match measure {
+        Measure::Customers => set.member_kind == Prefix::Person,
+        Measure::Policies | Measure::Commission => set.member_kind == Prefix::Policy,
+    };
+    if !fits {
+        return Err(Code::InvalidInput);
+    }
+    Ok((text.to_owned(), set))
+}
+
+/// Gives each item the `in:` set's lineage as terms, so the base filters to the members and the complement
+/// rule can drop one predicate of the lineage: an item in the set has all of it; one that only the set
+/// made without one predicate has the rest.
+fn within(ctx: &Ctx, pin: &Pin, set: &Set, pop: &mut Pop) -> Result<()> {
+    let members: BTreeSet<&String> = set.members.iter().collect();
+    let recipe = super::kinds::Recipe::of_set(set);
+    let mut without: Vec<(String, BTreeSet<String>)> = vec![];
+    if let (Some(recipe), Some(copy)) = (&recipe, agg::read(ctx.db(), pin, Link::Person)?) {
+        let records = super::kinds::Records::read(ctx.db(), &copy, pin.week)?;
+        for p in &set.lineage {
+            if let Ok(Some(found)) = recipe.members(ctx.db(), &ctx.map, &records, Some(p)) {
+                without.push((p.clone(), found.into_iter().collect()));
+            }
+        }
+    }
+    for item in &mut pop.items {
+        let Some(id) = item.record.clone() else { continue };
+        if members.contains(&id) {
+            item.terms.extend(set.lineage.iter().cloned());
+            continue;
+        }
+        let only: Vec<&String> = without.iter().filter(|(_, m)| m.contains(&id)).map(|(p, _)| p).collect();
+        if let [dropped] = only[..] {
+            item.terms.extend(set.lineage.iter().filter(|l| *l != dropped).cloned());
+        }
+    }
+    Ok(())
+}
+
+/// Every value an axis takes in the whole population, so a breakdown `in:` a set lists the same groups
+/// whoever is in the set.
+fn all_values(book: &Book, day: NaiveDate, by: &[Axis]) -> Vec<Vec<Dim>> {
+    // Every customer and every policy of the book, whatever the measure counts, so no group appears or
+    // goes because of who holds what.
+    let mut everyone = customers(book, day);
+    everyone.items.extend(book.policies.iter().map(|h| policy_item(book, h, day, 0.0)));
+    by.iter()
+        .map(|axis| {
+            let mut list = enumerated(*axis);
+            let mut seen: Vec<Dim> = everyone
+                .items
+                .iter()
+                .flat_map(|it| it.dims.iter().filter(|d| Axis::of(d) == *axis).cloned())
+                .collect();
+            seen.sort_by_key(agg::predicate);
+            for d in seen {
+                if !list.contains(&d) {
+                    list.push(d);
+                }
+            }
+            list
+        })
+        .collect()
+}
+
 fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
     let Some(a) = args::<BreakdownArgs>(input) else { return refuse(Code::InvalidInput) };
     let person_measure = a.measure == Measure::Customers;
-    let names_ok =
-        a.by.iter().chain(a.filter.iter().map(|f| &f.dim)).all(|n| {
-            PERSON_AXES.contains(&n.as_str()) || (!person_measure && POLICY_AXES.contains(&n.as_str()))
-        });
+    let names_ok = a.by.iter().chain(a.filter.iter().map(|f| &f.dim)).all(|n| {
+        PERSON_AXES.contains(&n.as_str())
+            || (!person_measure && POLICY_AXES.contains(&n.as_str()))
+            || (person_measure && CUSTOMER_AXES.contains(&n.as_str()))
+    });
     let by: Option<Vec<Axis>> = a.by.iter().map(|n| axis_of(n)).collect();
     let filters: Option<Vec<Dim>> = a.filter.iter().map(FilterArg::dim).collect();
     let (true, Some(by), Some(filters)) = (names_ok, by, filters) else { return refuse(Code::InvalidInput) };
@@ -1220,7 +1392,11 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
     if a.measure == Measure::Commission && !config.commission {
         return refuse(Code::CommissionOff);
     }
-    let Some((mut run, book)) = Run::start(ctx, "book_breakdown")? else {
+    let inside = match a.inside.as_deref().map(|t| inside_set(ctx, t, a.measure)).transpose() {
+        Ok(inside) => inside,
+        Err(code) => return refuse(code),
+    };
+    let Some((mut run, mut book)) = Run::start(ctx, "book_breakdown")? else {
         return stale::<Table<u64>>(ctx, a.period.unwrap_or_else(|| last_month(ctx.today)));
     };
     let period = a.period.unwrap_or_else(|| last_month(ctx.today));
@@ -1228,9 +1404,25 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
         return refused(rejected);
     }
     run.when = Some(period);
+    run.inside = inside.clone();
+    if by.contains(&Axis::CatalogPlan) {
+        // Each catalog plan goes as its own handle; a plan has no customer, so tools may mint one.
+        let mut minted: BTreeMap<String, Option<Handle>> = BTreeMap::new();
+        for held in &mut book.policies {
+            let Some(plan) = held.plan_id.clone() else { continue };
+            let handle = match minted.get(&plan) {
+                Some(h) => *h,
+                None => {
+                    let h = ctx.mint(Prefix::Plan, Target::Record(plan.clone())).ok();
+                    minted.insert(plan, h);
+                    h
+                }
+            };
+            held.catalog = handle;
+        }
+    }
     let (from, to) = span(period, run.cut());
     let day = run.cut();
-    let values: Vec<Vec<Dim>> = by.iter().map(|a| enumerated(*a)).collect();
     let standing = a.standing.unwrap_or(StandingArg::InForce);
     let measure = match (a.measure, standing) {
         (Measure::Customers, _) => "customers",
@@ -1241,23 +1433,28 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
         (Measure::Policies, StandingArg::Cancelled) => "policies:cancelled",
         (Measure::Policies, StandingArg::Ended) => "policies:ended",
     };
+    let (mut pop, unit) = match a.measure {
+        Measure::Customers => (customers(&book, day), Unit::People),
+        Measure::Policies => (standing_policies(&book, standing, from, to, day), Unit::Policies),
+        Measure::Commission => (commission_items(&book, from, to, day), Unit::Dollars),
+    };
+    let values: Vec<Vec<Dim>> = match &inside {
+        Some(_) => all_values(&book, day, &by),
+        None => by.iter().map(|a| enumerated(*a)).collect(),
+    };
+    let lineage = inside.as_ref().map(|(_, set)| set.lineage.clone()).unwrap_or_default();
+    if let Some((_, set)) = &inside {
+        within(ctx, &run.pin, set, &mut pop)?;
+    }
+    let spec = Spec::new(measure, unit).by(by.clone()).filters(filters.clone()).terms(lineage);
     let (released, warnings) = match a.measure {
         Measure::Customers | Measure::Policies => {
-            let (pop, unit) = match a.measure {
-                Measure::Customers => (customers(&book, day), Unit::People),
-                _ => (standing_policies(&book, standing, from, to, day), Unit::Policies),
-            };
-            let spec = Spec::new(measure, unit).by(by.clone()).filters(filters.clone());
             let released = released!(run.release(&spec, &pop, &values, count));
-            let warnings = gaps(&mut run, &spec, &pop);
-            (Figures::Count(released), warnings)
+            (Figures::Count(released), gaps(&mut run, &spec, &pop))
         }
         Measure::Commission => {
-            let pop = commission_items(&book, from, to, day);
-            let spec = Spec::new(measure, Unit::Dollars).by(by.clone()).filters(filters.clone());
             let released = released!(run.release(&spec, &pop, &values, sum));
-            let warnings = gaps(&mut run, &spec, &pop);
-            (Figures::Money(released), warnings)
+            (Figures::Money(released), gaps(&mut run, &spec, &pop))
         }
     };
     let warnings = match warnings {
@@ -1269,6 +1466,80 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
         Figures::Count(r) => ctx.warned(r.status, period, Some(r.table(chart)), warnings),
         Figures::Money(r) => ctx.warned(r.status, period, Some(r.table(chart)), warnings),
     })
+}
+
+/// Records with what each adds to a figure.
+pub(in crate::ai) type Amounts = Vec<(String, f64)>;
+
+/// The records a book figure counted, made again from its spec on the pinned copy, for `figure_set`
+/// (`tools.md` §7.1): the kind, and each record with what it adds. `counted` is the figure's own records,
+/// `base` the population it was cut from. For a commission figure, `undated`, `unknown_start`, `missing`
+/// and `estimated` are the policies its warnings counted. `None` for a figure no projection made.
+pub(in crate::ai) fn figure_records(
+    ctx: &Ctx,
+    pin: &Pin,
+    book: &Book,
+    spec: &Value,
+    part: &str,
+) -> Result<Option<(Prefix, Amounts)>> {
+    let day = pin.week;
+    let period: Option<Period> = serde_json::from_value(spec["period"].clone()).ok();
+    let (from, to) = period.map_or((day, day), |p| span(p, day));
+    let strings = |key: &str| -> Vec<String> {
+        spec[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+    };
+    let Some(measure) = spec["measure"].as_str() else { return Ok(None) };
+    let standing = match measure.strip_prefix("policies:") {
+        Some("in_force") => Some(StandingArg::InForce),
+        Some("pending") => Some(StandingArg::Pending),
+        Some("active") => Some(StandingArg::Active),
+        Some("cancelled") => Some(StandingArg::Cancelled),
+        Some("ended") => Some(StandingArg::Ended),
+        Some(_) => return Ok(None),
+        None => None,
+    };
+    let money_part = matches!(part, "undated" | "unknown_start" | "missing" | "estimated");
+    let (mut pop, prefix) = match (measure, standing) {
+        ("customers", _) => (customers(book, day), Prefix::Person),
+        ("commission", _) if money_part => (
+            Pop { items: book.policies.iter().map(|h| policy_item(book, h, day, 0.0)).collect() },
+            Prefix::Policy,
+        ),
+        ("commission", _) => (commission_items(book, from, to, day), Prefix::Policy),
+        (_, Some(standing)) => (standing_policies(book, standing, from, to, day), Prefix::Policy),
+        _ => return Ok(None),
+    };
+    if money_part && measure != "commission" {
+        return Ok(Some((prefix, vec![])));
+    }
+    if let Some(handle) = spec["in"].as_str() {
+        let Ok((_, set)) = inside_set(
+            ctx,
+            handle,
+            if prefix == Prefix::Person { Measure::Customers } else { Measure::Policies },
+        ) else {
+            return Ok(None);
+        };
+        within(ctx, pin, &set, &mut pop)?;
+    }
+    let mut predicates = strings("predicates");
+    if part != "base" {
+        predicates.extend(strings("at"));
+    }
+    let items = pop.of(&predicates);
+    if !money_part {
+        return Ok(Some((prefix, items.iter().filter_map(|i| Some((i.record.clone()?, i.value))).collect())));
+    }
+    let ids: BTreeSet<String> = items.iter().filter_map(|i| i.record.clone()).collect();
+    let held: Vec<Policy> =
+        book.policies.iter().filter(|h| ids.contains(&h.money.id)).map(|h| h.money.clone()).collect();
+    let total = money::commission(&held, from, to, day);
+    let picked = match part {
+        "undated" | "unknown_start" => total.undated_ids,
+        "missing" => total.missing_ids,
+        _ => total.estimated_ids,
+    };
+    Ok(Some((prefix, picked.into_iter().map(|id| (id, 0.0)).collect())))
 }
 
 /// A breakdown of a count or of money.
@@ -1286,7 +1557,7 @@ fn filter_schema() -> Value {
 }
 
 fn breakdown_input() -> Value {
-    let axes: Vec<&str> = PERSON_AXES.iter().chain(POLICY_AXES).copied().collect();
+    let axes: Vec<&str> = PERSON_AXES.iter().chain(POLICY_AXES).chain(CUSTOMER_AXES).copied().collect();
     s::object(
         &[
             ("measure", s::one_of(&["customers", "policies", "commission"])),
@@ -1294,6 +1565,7 @@ fn breakdown_input() -> Value {
             ("filter", filter_schema()),
             ("standing", s::one_of(&["in_force", "pending", "active", "cancelled", "ended"])),
             ("period", s::period()),
+            ("in", s::handle("s")),
         ],
         &["measure"],
     )
@@ -1318,6 +1590,8 @@ fn dim_schema() -> Value {
         one("month", s::month()),
         one("quarter", s::record(&[("year", s::year()), ("q", s::integer(1, 4))])),
         one("status", s::one_of(&["lead", "prospect", "client", "inactive"])),
+        one("interest", s::one_of(&["ma", "mapd", "pdp", "supplement", "ltc", "other"])),
+        one("catalog_plan", s::handle("pl")),
     ] })
 }
 
@@ -2063,7 +2337,13 @@ fn turning_65(ctx: &Ctx, input: Value) -> Result<Sent> {
             item_terms.push(term.clone());
             members.push(person.id.clone());
         }
-        items.push(Item { person: Some(person.id.clone()), dims, terms: item_terms, value: 1.0 });
+        items.push(Item {
+            person: Some(person.id.clone()),
+            dims,
+            terms: item_terms,
+            value: 1.0,
+            record: None,
+        });
     }
     let mut months = vec![];
     let mut at = day.with_day(1).unwrap_or(day);

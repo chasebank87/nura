@@ -730,8 +730,9 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("ai_messages", ai::agent::ai_messages(st(), talk.clone()));
     run.ok(
         "ai_render_token",
-        records::render_token::ai_render_token(st(), talk.clone(), "p_abcdef.phone".into()),
+        records::render_token::ai_render_token(st(), talk.clone(), "p_abcdef.phone".into(), None),
     );
+    run.ok("ai_show", records::render_show::ai_show(st(), talk.clone(), "no-call".into(), None));
     run.ok("ai_show_set", records::render_token::ai_show_set(st(), talk.clone(), "s_abcdef".into()));
     run.ok("ai_show_chart", records::render_token::ai_show_chart(st(), talk.clone(), "ch_abcdef".into()));
     run.ok("ai_labels", records::render_token::ai_labels(st(), "customer".into(), vec![ann.clone()]));

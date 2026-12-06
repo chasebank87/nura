@@ -13,6 +13,7 @@
   import History from "./History.svelte";
   import Message from "./Message.svelte";
   import { panel } from "./chat.svelte";
+  import { encode, fromAttrs, MARKER, type Marked } from "./provenance";
   import SetList from "./SetList.svelte";
 
   type Delta = { conversation: string; seq: number; text: string; done: boolean; failure: string | null };
@@ -29,6 +30,22 @@
   let showing = $state<string | null>(null);
   let scroller = $state<HTMLElement>();
   const announcer = new Announcer();
+
+  /** Copying values Nura filled in puts a marker beside the plain text, so a paste into the composer knows where they came from. */
+  function copied(event: ClipboardEvent) {
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed || !event.clipboardData || !scroller) return;
+    const marked: Marked[] = [];
+    for (const el of scroller.querySelectorAll<HTMLElement>("[data-nura-record]")) {
+      if (!selection.containsNode(el, true)) continue;
+      const found = fromAttrs((name) => el.getAttribute(name), el.textContent ?? "");
+      if (found) marked.push(found);
+    }
+    if (!marked.length) return;
+    event.clipboardData.setData("text/plain", selection.toString());
+    event.clipboardData.setData(MARKER, encode(marked));
+    event.preventDefault();
+  }
 
   async function load(conversation: string | null) {
     if (!conversation) return void (view = null);
@@ -140,7 +157,7 @@
   {:else if panel.history}
     <div class="body"><History /></div>
   {:else}
-    <div class="body" bind:this={scroller}>
+    <div class="body" bind:this={scroller} oncopy={copied}>
       {#if panel.stopped && panel.stopped === panel.conversation}
         <div class="note" role="status"><p>{LOCKED}</p><Button size="sm" variant="secondary" onclick={again}>Ask again</Button></div>
       {/if}

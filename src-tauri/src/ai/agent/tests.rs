@@ -726,7 +726,10 @@ fn an_action_waits_for_confirmation_and_carries_on_with_the_answer() {
 
 #[test]
 fn a_turn_stops_after_eight_model_calls() {
-    let room = Room::new(memory());
+    // The calendar alone, so the step limit trips before the per-call input limit does, whatever the size of
+    // the full tool set.
+    static CALENDAR: &[Tool] = &[crate::ai::compliance::ENROLLMENT_CALENDAR];
+    let room = Room::new(memory()).with(CALENDAR);
     let t = scripted(&["calendar_call"; 8]);
     let (talk, end) = room.ask(&t, None, "Keep checking the calendar.");
     assert_eq!(end, End::Stopped(Notice::Stopped));

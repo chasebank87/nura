@@ -85,6 +85,9 @@ pub struct Figure {
     pub entity: String,
     pub period: String,
     pub unit: String,
+    /// For a book figure: the tool, measure, part, scope, period and predicates that made it, so
+    /// `figure_set` can make its records again (`tools.md` §7.1).
+    pub spec: Option<Value>,
 }
 
 /// What a handle stands for.
@@ -385,7 +388,11 @@ fn store<'a>(row: &mut Row, target: &'a Target) -> Option<(&'a Value, &'a str)> 
             put("scope", set.scope.clone().map_or(Value::Null, Value::String));
         }
         Target::Figure(f) => {
-            let figure = json!({"result": f.result, "entity": f.entity, "period": f.period, "unit": f.unit});
+            let mut figure =
+                json!({"result": f.result, "entity": f.entity, "period": f.period, "unit": f.unit});
+            if let Some(spec) = &f.spec {
+                figure["spec"] = spec.clone();
+            }
             put("figure", figure.to_string().into());
         }
         Target::Chart { figures, as_of } => return Some((figures, as_of)),
@@ -429,6 +436,7 @@ fn load(db: &rusqlite::Connection, kind: Prefix, row: &Row, id: &str) -> Result<
                 entity: part("entity")?,
                 period: part("period")?,
                 unit: part("unit")?,
+                spec: figure.get("spec").cloned(),
             })
         }
         Prefix::Source => Target::Source(spec()?),

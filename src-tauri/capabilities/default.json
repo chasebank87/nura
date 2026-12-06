@@ -42,6 +42,7 @@
     "allow-ai-sent-delete-all",
     "allow-ai-sent-list",
     "allow-ai-sent-months-set",
+    "allow-ai-show",
     "allow-ai-show-chart",
     "allow-ai-show-set",
     "allow-ai-stop",

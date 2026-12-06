@@ -92,34 +92,47 @@ fn stamp(at: NaiveDateTime) -> String {
     at.format("%Y-%m-%dT%H:%M").to_string()
 }
 
+/// Timed open tasks and planned events, each with its date and time.
+const TIMED_TASKS: &str = "SELECT id, due_date AS date, due_time AS time FROM task
+    WHERE state = 'open' AND due_time IS NOT NULL AND deleted_at IS NULL";
+const TIMED_EVENTS: &str = "SELECT id, date, start_time AS time FROM event
+    WHERE status = 'planned' AND start_time IS NOT NULL AND deleted_at IS NULL";
+
+/// When a notice for this row goes: its day and time less the lead.
+fn notice_at(row: &crate::records::Row, lead: i64) -> Option<NaiveDateTime> {
+    let day = row["date"].as_str().and_then(parse_date)?;
+    let time = row["time"].as_str().and_then(clock)?;
+    Duration::try_minutes(lead).and_then(|l| day.and_time(time).checked_sub_signed(l))
+}
+
+/// When the reminder for one task or event goes, as the schedule plans it, or `None` when reminders of
+/// its kind are off or it has no time. `kind` is `task` or `event`. The record pages and the assistant's
+/// display path show it; nothing about it is sent.
+pub fn next_for(db: &Connection, kind: &str, id: &str) -> Result<Option<NaiveDateTime>> {
+    let prefs = load(db)?;
+    let (on, sql, lead) = match kind {
+        "task" => (prefs.tasks, TIMED_TASKS, prefs.task_lead),
+        "event" => (prefs.events, TIMED_EVENTS, prefs.event_lead),
+        _ => return invalid("kind", Reason::NotAllowed),
+    };
+    if !on {
+        return Ok(None);
+    }
+    let found = rows(db, &format!("SELECT * FROM ({sql}) WHERE id = ?1"), [id])?;
+    Ok(found.first().and_then(|row| notice_at(row, lead)))
+}
+
 fn plan(db: &Connection, prefs: &Prefs, now: NaiveDateTime) -> Result<Plan> {
     let mut times = BTreeSet::new();
     let mut add = |sql: &str, lead: i64| -> Result<()> {
-        for row in rows(db, sql, [])? {
-            let day = row["date"].as_str().and_then(parse_date);
-            let time = row["time"].as_str().and_then(clock);
-            if let (Some(day), Some(time)) = (day, time)
-                && let Some(at) =
-                    Duration::try_minutes(lead).and_then(|l| day.and_time(time).checked_sub_signed(l))
-            {
-                times.insert(at);
-            }
-        }
+        times.extend(rows(db, sql, [])?.iter().filter_map(|row| notice_at(row, lead)));
         Ok(())
     };
     if prefs.tasks {
-        add(
-            "SELECT due_date AS date, due_time AS time FROM task
-             WHERE state = 'open' AND due_time IS NOT NULL AND deleted_at IS NULL",
-            prefs.task_lead,
-        )?;
+        add(TIMED_TASKS, prefs.task_lead)?;
     }
     if prefs.events {
-        add(
-            "SELECT date, start_time AS time FROM event
-             WHERE status = 'planned' AND start_time IS NOT NULL AND deleted_at IS NULL",
-            prefs.event_lead,
-        )?;
+        add(TIMED_EVENTS, prefs.event_lead)?;
     }
     let mut out = Plan { title: TITLE, notices: vec![], valid: BTreeSet::new() };
     // A notice that already appeared may be snoozed, so recent ones stay valid for a week.

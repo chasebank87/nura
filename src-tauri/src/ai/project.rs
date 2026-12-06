@@ -62,6 +62,7 @@ pub const ON_DEVICE: &[(&str, &str, &str)] = &[
     ("cms_plan_detail", "plan", "to find a policy's plan by its CMS id"),
     ("cms_plan_detail", "segment", "to find a policy's plan by its CMS id"),
     ("cms_plan_detail", "drugs", "whether a policy's plan covers drugs, which puts it in MA or MAPD"),
+    ("task", "source_ref", "to group a batch's tasks under one `tg_` handle"),
 ];
 
 /// Whether a `Local` column may be read for use on the device: a record id, a link to one, or a column in
@@ -74,9 +75,28 @@ fn on_device(table: &str, column: &str) -> bool {
 /// contacted.
 pub const CUSTOMERS: Projection = Projection {
     table: "customer",
-    columns: &["county_fips", "birth_date", "status", "zip", "permission", "do_not_contact"],
+    columns: &[
+        "county_fips",
+        "birth_date",
+        "status",
+        "zip",
+        "permission",
+        "do_not_contact",
+        "join_date",
+        "was_client",
+        "had_in_force",
+        "permission_channels",
+    ],
     use_: Purpose::Aggregate,
     local: &["id", "review"],
+};
+
+/// The plan types each customer is interested in, as categories.
+pub const INTERESTS: Projection = Projection {
+    table: "customer_interest",
+    columns: &["plan_type_id"],
+    use_: Purpose::Aggregate,
+    local: &["customer_id"],
 };
 
 /// Policies for book aggregates: category, carrier, CMS plan, dates, status and commission.
@@ -105,26 +125,39 @@ pub const RESIDUALS: Projection = Projection {
     local: &["policy_id", "from_month"],
 };
 
-/// Catalog plans' default amounts. Names and CMS ids stay.
+/// Catalog plans' default amounts, year and retirement month. Names and CMS ids stay.
 pub const PLANS: Projection = Projection {
     table: "plan",
-    columns: &["default_commission", "default_residual"],
+    columns: &["default_commission", "default_residual", "plan_year", "retired_on"],
     use_: Purpose::Aggregate,
     local: &["id", "plan_type_id", "review"],
 };
 
-/// Plan types' stand-in amounts.
+/// Plan types' stand-in amounts and whether they are in use.
 pub const PLAN_TYPES: Projection = Projection {
     table: "plan_type",
-    columns: &["stand_in_commission", "stand_in_residual"],
+    columns: &["stand_in_commission", "stand_in_residual", "active"],
     use_: Purpose::Aggregate,
     local: &["id", "name"],
 };
 
+/// Activity types: whether each is in use. Names, icons and colours stay.
+pub const ACTIVITY_TYPES: Projection =
+    Projection { table: "activity_type", columns: &["active"], use_: Purpose::Aggregate, local: &["id"] };
+
 /// Events: kind, status, month and costs.
 pub const EVENTS: Projection = Projection {
     table: "event",
-    columns: &["kind", "status", "date", "cost_marketing", "cost_booth", "cost_giveaway", "cost_other"],
+    columns: &[
+        "kind",
+        "status",
+        "date",
+        "cost_marketing",
+        "cost_booth",
+        "cost_giveaway",
+        "cost_other",
+        "capacity",
+    ],
     use_: Purpose::Aggregate,
     local: &["id", "location", "review"],
 };
@@ -134,7 +167,7 @@ pub const ATTENDEES: Projection = Projection {
     table: "event_attendee",
     columns: &["role", "attended"],
     use_: Purpose::Aggregate,
-    local: &["event_id", "customer_id", "registered"],
+    local: &["id", "event_id", "customer_id", "registered"],
 };
 
 /// The counts the agent typed in for an event.
@@ -156,9 +189,9 @@ pub const EVENT_POLICIES: Projection = Projection {
 /// Tasks: when they are due, what for and their state.
 pub const TASKS: Projection = Projection {
     table: "task",
-    columns: &["due_date", "priority", "purpose", "state"],
+    columns: &["due_date", "priority", "purpose", "state", "source_kind"],
     use_: Purpose::Aggregate,
-    local: &["id", "customer_id", "event_id", "policy_id", "completed_at", "is_follow_up"],
+    local: &["id", "customer_id", "event_id", "policy_id", "completed_at", "is_follow_up", "source_ref"],
 };
 
 /// Each customer's status steps, for the funnel.
@@ -169,13 +202,33 @@ pub const STATUS_STEPS: Projection = Projection {
     local: &["customer_id", "created_at"],
 };
 
-/// Activities: the day of each contact and who it was with, for the digest's follow-up backlog.
+/// Activities: the day and type of each contact and who or what it was with.
 pub const ACTIVITIES: Projection = Projection {
     table: "activity",
-    columns: &["date"],
+    columns: &["date", "type_id"],
     use_: Purpose::Aggregate,
-    local: &["customer_id", "policy_id"],
+    local: &["id", "customer_id", "policy_id", "event_id"],
 };
+
+/// Documents: the category only. Names, descriptions and files stay.
+pub const DOCUMENTS: Projection = Projection {
+    table: "document",
+    columns: &["category"],
+    use_: Purpose::Aggregate,
+    local: &["id", "folder_id"],
+};
+
+/// What each document is linked to.
+pub const DOCUMENT_LINKS: Projection = Projection {
+    table: "document_link",
+    columns: &["kind"],
+    use_: Purpose::Aggregate,
+    local: &["document_id", "record_id"],
+};
+
+/// The folder tree, by id only. Folder names stay.
+pub const FOLDERS: Projection =
+    Projection { table: "folder", columns: &[], use_: Purpose::Aggregate, local: &["id", "parent_id"] };
 
 /// Each customer's Scopes of Appointment, for the digest. Only the date is read, on the device.
 pub const PROOFS: Projection = Projection {
@@ -185,9 +238,10 @@ pub const PROOFS: Projection = Projection {
     local: &["customer_id", "date"],
 };
 
-/// What the book tools and the digest read, in the Monday copy.
+/// What the book and record tools and the digest read, in each copy.
 pub const BOOK: &[Projection] = &[
     CUSTOMERS,
+    INTERESTS,
     POLICIES,
     RESIDUALS,
     PLANS,
@@ -200,6 +254,10 @@ pub const BOOK: &[Projection] = &[
     STATUS_STEPS,
     ACTIVITIES,
     PROOFS,
+    ACTIVITY_TYPES,
+    DOCUMENTS,
+    DOCUMENT_LINKS,
+    FOLDERS,
 ];
 
 /// Public CMS plans.
@@ -277,6 +335,11 @@ pub const CMS_DATASETS: Projection = Projection {
 /// Every declared projection. A test checks each one against the egress map.
 pub const ALL: &[Projection] = &[
     CUSTOMERS,
+    INTERESTS,
+    ACTIVITY_TYPES,
+    DOCUMENTS,
+    DOCUMENT_LINKS,
+    FOLDERS,
     POLICIES,
     RESIDUALS,
     PLANS,
@@ -511,7 +574,7 @@ mod tests {
         assert_eq!(
             CUSTOMERS.sql(),
             "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"permission\", \"do_not_contact\", \
-             \"id\", \"review\" FROM \"customer\" WHERE deleted_at IS NULL"
+             \"join_date\", \"was_client\", \"had_in_force\", \"permission_channels\", \"id\", \"review\" FROM \"customer\" WHERE deleted_at IS NULL"
         );
         assert!(!CMS_PLANS.sql().contains("WHERE"));
         let db = memory();
@@ -533,6 +596,10 @@ mod tests {
                 Value::Null,
                 text("unknown"),
                 Value::Integer(0),
+                Value::Null,
+                Value::Integer(0),
+                Value::Integer(0),
+                text("[]"),
                 text("c1"),
                 text("[]")
             ]]
@@ -549,7 +616,7 @@ mod tests {
         assert_eq!(
             CUSTOMERS.sql_where(&["status"]).unwrap(),
             "SELECT \"county_fips\", \"birth_date\", \"status\", \"zip\", \"permission\", \"do_not_contact\", \
-             \"id\", \"review\" FROM \"customer\" WHERE \"status\" = ?1 AND deleted_at IS NULL"
+             \"join_date\", \"was_client\", \"had_in_force\", \"permission_channels\", \"id\", \"review\" FROM \"customer\" WHERE \"status\" = ?1 AND deleted_at IS NULL"
         );
         assert_eq!(CMS_DATASETS.sql_where(&["source"]), None);
         assert!(CMS_DATASETS.distinct(&memory(), "files", &[]).is_err());

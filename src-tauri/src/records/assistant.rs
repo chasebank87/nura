@@ -559,6 +559,18 @@ pub fn insights(db: &Connection) -> Result<Vec<Row>> {
     )
 }
 
+/// Every row of the assistant's synced tables as text, for tests that check nothing rendered was stored.
+#[cfg(test)]
+pub fn stored_text(db: &Connection) -> Result<String> {
+    let mut out = String::new();
+    for table in ["ai_message", "ai_handle", "ai_chart", "ai_release", "ai_conversation"] {
+        for row in rows(db, &format!("SELECT * FROM {table}"), [])? {
+            out.push_str(&serde_json::to_string(&row).unwrap_or_default());
+        }
+    }
+    Ok(out)
+}
+
 /// The live records of a kind among `ids`, as (id, label), in the order given. A kind is `customer`,
 /// `policy`, `task` or `event`. This is for the user's own screen: the label is the record's name.
 pub fn labels(db: &Connection, kind: &str, ids: &[String]) -> Result<Vec<(String, String)>> {

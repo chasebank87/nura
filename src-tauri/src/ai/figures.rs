@@ -111,6 +111,16 @@ impl Results {
         self.by_call.iter().find(|(id, _)| id == call).map(|(_, r)| r)
     }
 
+    /// Whether any stored result holds untrusted public text, which goes back to the model in every later
+    /// request of the conversation.
+    pub fn holds_untrusted(&self) -> bool {
+        self.by_call.iter().any(|(_, result)| {
+            let mut texts = vec![];
+            untrusted(result, &mut texts);
+            !texts.is_empty()
+        })
+    }
+
     /// Each news result's untrusted texts, with the chip of its first news source.
     fn news(&self) -> Vec<(Vec<String>, Option<String>)> {
         let mut out = vec![];
@@ -126,6 +136,13 @@ impl Results {
         }
         out
     }
+}
+
+/// The value a figure went out with in a call's result: a number, `{"lt": 11}` or `withheld`. `None` when
+/// the result is gone or never named the figure.
+pub fn sent_value(results: &Results, call: &str, handle: &str) -> Option<Value> {
+    let found = with_id(results.of_call(call)?, handle)?;
+    found.get("value").or_else(|| found.get("count")).cloned()
 }
 
 /// The chart handles in a result, in order.

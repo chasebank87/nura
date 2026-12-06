@@ -423,7 +423,15 @@ fn person_scoped_and_withheld_inputs_give_the_same_suppressed_envelope() {
         json!({
             "status": "suppressed",
             "as_of": "ytd",
-            "data": {"cells": [], "total": {"lt": 11}, "unknown": {"lt": 11}},
+            // The groups the call would have had, every one hidden: never which ones the input holds.
+            "data": {
+                "cells": [
+                    {"at": [{"status": "lead"}], "value": {"lt": 11}},
+                    {"at": [{"status": "client"}], "value": {"lt": 11}}
+                ],
+                "total": {"lt": 11},
+                "unknown": {"lt": 11}
+            },
             "sources": [],
             "warnings": []
         })

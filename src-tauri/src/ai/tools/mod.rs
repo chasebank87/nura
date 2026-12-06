@@ -8,7 +8,14 @@
 
 pub mod book;
 pub mod cms;
+pub mod coarse;
+pub mod describe;
+pub mod figure;
+pub mod find;
+pub mod kinds;
+pub mod rows;
 pub mod schema;
+pub mod show;
 
 use std::cell::{Cell as Counter, RefCell};
 
@@ -83,6 +90,12 @@ pub const TOOLS: &[Tool] = &[
     book::ATTENTION_SUMMARY,
     book::EVENT_PERFORMANCE,
     book::BOOK_AREAS,
+    find::FIND,
+    describe::DESCRIBE,
+    rows::ROWS,
+    show::SHOW,
+    figure::FIGURE_SET,
+    figure::FIGURE_MATH,
 ];
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
@@ -135,6 +148,15 @@ pub fn description(name: &str) -> &'static str {
         "attention_summary" => "Released counts of overdue tasks, follow-ups and items that need review.",
         "event_performance" => "Released results of the agent's events by event, venue or weekday.",
         "book_areas" => "The states and counties where the book has enough people to report.",
+        "find" => {
+            "A set of records of one kind and its released count. Periods: 2026-11, 2026-q4, py2026, ytd, \
+             today, last_7_days."
+        }
+        "describe" => "Coarse facts about one record the user introduced.",
+        "rows" => "Coarse fields of a set's records: agent-own ones, or one client's own.",
+        "show" => "Shows a table, card or section on the device.",
+        "figure_set" => "The records behind a released figure, as a set.",
+        "figure_math" => "Ratio, difference, change, sum or average of two figures.",
         _ => "",
     }
 }
@@ -161,6 +183,10 @@ pub enum Code {
     PeriodOutOfRange,
     /// The response held more than one tool call. Only the first runs (spec §6.1).
     OneAtATime,
+    /// Rows of a person-bearing set need a scope of one record the user introduced (`tools.md` §5.2).
+    RowsNeedPersonScope,
+    /// A figure `figure_math` made has no records to make again.
+    FigureMathResult,
     /// The tool couldn't read the vault. Nothing it made was kept.
     ToolFailed,
 }
@@ -179,6 +205,8 @@ pub const CODES: &[&str] = &[
     "ltc_with_age_or_county",
     "period_out_of_range",
     "one_at_a_time",
+    "rows_need_person_scope",
+    "figure_math_result",
     "tool_failed",
 ];
 
@@ -314,7 +342,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     pub fn num<T: Number>(&self, value: T, entity: String, period: String, unit: Unit) -> Result<Num<T>> {
         let unit =
             serde_json::to_value(unit).ok().and_then(|u| u.as_str().map(str::to_owned)).unwrap_or_default();
-        let target = Target::Figure(Figure { result: self.call.clone(), entity, period, unit });
+        let target = Target::Figure(Figure { result: self.call.clone(), entity, period, unit, spec: None });
         Ok(Num { id: self.mint(Prefix::Figure, target)?, value: agg::public(value) })
     }
 
@@ -326,9 +354,21 @@ impl<'a, 'b> Ctx<'a, 'b> {
         period: String,
         unit: Unit,
     ) -> Result<Num<T>> {
+        self.spec_figure(value, entity, period, unit, None)
+    }
+
+    /// A released book figure that keeps the spec `figure_set` makes its records again from.
+    pub fn spec_figure<T: Number>(
+        &self,
+        value: Cell<T>,
+        entity: String,
+        period: String,
+        unit: Unit,
+        spec: Option<Value>,
+    ) -> Result<Num<T>> {
         let unit =
             serde_json::to_value(unit).ok().and_then(|u| u.as_str().map(str::to_owned)).unwrap_or_default();
-        let target = Target::Figure(Figure { result: self.call.clone(), entity, period, unit });
+        let target = Target::Figure(Figure { result: self.call.clone(), entity, period, unit, spec });
         Ok(Num { id: self.mint(Prefix::Figure, target)?, value })
     }
 

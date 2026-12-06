@@ -86,6 +86,7 @@ pub enum Axis {
     Event,
     Venue,
     Weekday,
+    CatalogPlan,
 }
 
 impl Axis {
@@ -112,6 +113,7 @@ impl Axis {
             Dim::Event(_) => Axis::Event,
             Dim::Venue(_) => Axis::Venue,
             Dim::Weekday(_) => Axis::Weekday,
+            Dim::CatalogPlan(_) => Axis::CatalogPlan,
         }
     }
 
@@ -527,6 +529,13 @@ pub fn warn(make: fn(Cell<u64>) -> Warning, people: u64, base: u64) -> Warning {
     make(Cell::released((!hidden).then_some(people)))
 }
 
+/// A figure `figure_math` works out from figures the model already received (`tools.md` §7.5). It is
+/// released when every operand was, and hidden when any was hidden, so it adds nothing the model couldn't
+/// work out itself.
+pub fn derived(value: Option<f64>) -> Cell<f64> {
+    Cell::released(value)
+}
+
 /// A figure from public data, such as a CMS premium or a count of public plans. No customer is behind it,
 /// so k and the ledger don't apply.
 pub fn public<T: Figure>(value: T) -> Cell<T> {
@@ -849,7 +858,11 @@ fn run<T: Figure>(
         .collect();
     let chart = Some(chart(data, unknown));
     if blocked {
-        return Ok((Release { chart, ..blank(ask, Outcome::Suppressed) }, false));
+        // The same shape as a release, every cell hidden: the groups the call would have had, never which.
+        let under = || Cell::released(None);
+        let groups = data.cells.iter().map(|c| Group { at: c.at.clone(), value: under() }).collect();
+        let data = Breakdown { cells: groups, total: under(), unknown: unknown_at.map(|_| under()) };
+        return Ok((Release { status: Outcome::Suppressed, data, chart }, false));
     }
     for (i, key) in keys.into_iter().enumerate() {
         if fixed[i].is_none() {
@@ -972,12 +985,10 @@ impl Link {
         }
     }
 
-    /// The projections a copy of this kind holds. Tools that read unlinked kinds add theirs to the day copy.
+    /// The projections a copy of this kind holds. Both hold the book's: the record tools read agent-own
+    /// kinds from the day copy and person-linked ones from the Monday copy.
     fn reads(self) -> &'static [Projection] {
-        match self {
-            Link::Person => project::BOOK,
-            Link::Unlinked => &[],
-        }
+        project::BOOK
     }
 
     fn cut(self, today: NaiveDate) -> NaiveDate {
@@ -1007,13 +1018,8 @@ pub fn keep_copies(db: &Connection, today: NaiveDate) -> Result<()> {
         if assistant::snapshot(db, &cut, link.kind())?.is_some() {
             continue;
         }
-        let mut tables = BTreeMap::new();
-        for read in link.reads() {
-            let rows: Vec<Vec<Value>> =
-                read.read(db)?.into_iter().map(|row| row.into_iter().map(plain).collect()).collect();
-            tables.insert(read.table, rows);
-        }
-        let projections = serde_json::to_string(&tables).map_err(|_| AppError::Storage)?;
+        let projections = serde_json::to_string(&Snapshot::live(db, link.reads())?.tables)
+            .map_err(|_| AppError::Storage)?;
         assistant::keep_snapshot(db, &cut, link.kind(), &mark, &projections)?;
     }
     let weeks = week_cut(today) - Days::new(7 * WEEKS_KEPT);
@@ -1090,9 +1096,18 @@ pub fn own_copy(db: &Connection, week: NaiveDate) -> Result<Option<Snapshot>> {
     let Some((_, projections)) = assistant::snapshot(db, &week.to_string(), Link::Person.kind())? else {
         return Ok(None);
     };
-    let tables = serde_json::from_str(&projections).map_err(|_| AppError::Storage)?;
-    Ok(Some(Snapshot { tables }))
+    Ok(Snapshot::parse(&projections, Link::Person.reads()))
 }
+
+/// The name a projection's rows go under in a copy: its table and columns, so a copy taken by a build
+/// that read other columns is never read by position.
+fn layout(read: &Projection) -> String {
+    let columns: Vec<&str> = read.columns.iter().chain(read.local).copied().collect();
+    format!("{}:{}", read.table, columns.join(","))
+}
+
+/// Where the likely duplicate pairs go in a copy: the pair's two customers and how they match.
+const DUPLICATES: &str = "duplicate_pair";
 
 /// This device's copy of the projections at a cut.
 #[derive(Debug, Clone, PartialEq)]
@@ -1101,9 +1116,37 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// A copy read from the vault now, as a cut would take it. The record tools' display path reads it for
+    /// the live members of a day-window set; nothing in it goes out.
+    pub fn live(db: &Connection, reads: &[Projection]) -> Result<Self> {
+        let mut tables = BTreeMap::new();
+        for read in reads {
+            let rows: Vec<Vec<Value>> =
+                read.read(db)?.into_iter().map(|row| row.into_iter().map(plain).collect()).collect();
+            tables.insert(layout(read), rows);
+        }
+        let pairs = crate::records::merge::pairs_for_ai(db)?;
+        let rows = pairs.into_iter().map(|(a, b, why)| vec![json!(a), json!(b), json!(why)]).collect();
+        tables.insert(DUPLICATES.to_owned(), rows);
+        Ok(Snapshot { tables })
+    }
+
+    /// A stored copy. `None` when it doesn't parse or lacks one of `reads` in this build's layout.
+    fn parse(text: &str, reads: &[Projection]) -> Option<Self> {
+        let tables: BTreeMap<String, Vec<Vec<Value>>> = serde_json::from_str(text).ok()?;
+        reads.iter().all(|r| tables.contains_key(&layout(r))).then_some(Snapshot { tables })
+    }
+
     /// The rows of one projection, one value per column in order.
     pub fn rows(&self, read: &Projection) -> &[Vec<Value>] {
-        self.tables.get(read.table).map_or(&[], Vec::as_slice)
+        self.tables.get(&layout(read)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The likely duplicate pairs: two customer ids and the match kind, as `merge::pairs_for_ai` gives them.
+    pub fn duplicates(&self) -> Vec<(String, String, String)> {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let rows = self.tables.get(DUPLICATES).map_or(&[][..], Vec::as_slice);
+        rows.iter().filter(|r| r.len() == 3).map(|r| (text(&r[0]), text(&r[1]), text(&r[2]))).collect()
     }
 }
 
@@ -1120,8 +1163,7 @@ pub fn read(db: &Connection, pin: &Pin, link: Link) -> Result<Option<Snapshot>> 
     if behind(&watermark, mark) {
         return Ok(None);
     }
-    let tables = serde_json::from_str(&projections).map_err(|_| AppError::Storage)?;
-    Ok(Some(Snapshot { tables }))
+    Ok(Snapshot::parse(&projections, link.reads()))
 }
 
 #[cfg(test)]

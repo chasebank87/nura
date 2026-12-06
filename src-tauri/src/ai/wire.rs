@@ -210,9 +210,16 @@ pub enum Prefix {
     Device,
     Egress,
     ReleaseReview,
+    /// An attendee row. Only a set's member kind: never a handle the model sees (`tools.md` §2.3).
+    Attendee,
+    /// A likely duplicate pair. Only a set's member kind, like `Attendee`.
+    Duplicate,
 }
 
 impl Prefix {
+    /// Kinds a set can hold that never get a handle of their own.
+    pub const MEMBERS_ONLY: [Prefix; 2] = [Prefix::Attendee, Prefix::Duplicate];
+
     /// Every prefix, in the order of the table.
     pub const ALL: [Prefix; 27] = {
         use Prefix::*;
@@ -249,7 +256,7 @@ impl Prefix {
 
     /// The prefix with this text, such as `pol`.
     pub fn from_text(text: &str) -> Option<Prefix> {
-        Prefix::ALL.into_iter().find(|p| p.text() == text)
+        Prefix::ALL.into_iter().chain(Prefix::MEMBERS_ONLY).find(|p| p.text() == text)
     }
 
     pub fn text(self) -> &'static str {
@@ -282,6 +289,8 @@ impl Prefix {
             Device => "dev",
             Egress => "eg",
             ReleaseReview => "cr",
+            Attendee => "ea",
+            Duplicate => "dp",
         }
     }
 }
@@ -306,7 +315,8 @@ impl Handle {
     pub(super) fn parse(text: &str) -> Option<Self> {
         let (prefix, code) = text.split_once('_')?;
         let code: [u8; 6] = code.as_bytes().try_into().ok()?;
-        Handle::minted(Prefix::from_text(prefix)?, code)
+        let prefix = Prefix::ALL.into_iter().find(|p| p.text() == prefix)?;
+        Handle::minted(prefix, code)
     }
 
     /// The prefix of text written as a handle, such as `p_k3f7ab`, without making one. The redactor uses it
@@ -332,6 +342,35 @@ impl fmt::Display for Handle {
     }
 }
 
+/// A row of a `rows()` view, written `s_k3f2ab#3`: the view's handle and the row's place in it, from 1.
+/// Each call makes a new view, so two calls never share a row ref (`tools.md` §2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowRef {
+    view: Handle,
+    at: u16,
+}
+
+impl RowRef {
+    /// A row of a view. Only a set handle has rows, and places start at 1.
+    pub fn new(view: Handle, at: usize) -> Option<Self> {
+        let at = u16::try_from(at).ok().filter(|n| *n >= 1)?;
+        (view.prefix == Prefix::Set).then_some(RowRef { view, at })
+    }
+
+    /// Reads a row ref as the model wrote it. The view is then looked up in its conversation.
+    pub fn parse(text: &str) -> Option<(String, usize)> {
+        let (view, at) = text.split_once('#')?;
+        let at: usize = at.parse().ok().filter(|n| *n >= 1)?;
+        (Handle::shape(view) == Some(Prefix::Set)).then(|| (view.to_owned(), at))
+    }
+}
+
+impl fmt::Display for RowRef {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}#{}", self.view, self.at)
+    }
+}
+
 /// Serializes a checked code as its text.
 macro_rules! as_text {
     ($($name:ty),*) => {
@@ -344,7 +383,7 @@ macro_rules! as_text {
         )*
     };
 }
-as_text!(Handle, Usps, Fips, Zip3, ContractPlanId, YearMonth);
+as_text!(Handle, RowRef, Usps, Fips, Zip3, ContractPlanId, YearMonth);
 
 fn text_of(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap_or_default()
@@ -726,6 +765,8 @@ pub enum Dim {
     /// The events at one venue, in `event_performance` only.
     Venue(Handle),
     Weekday(Weekday),
+    /// One of the agent's catalog plans.
+    CatalogPlan(Handle),
 }
 
 /// A day of the week.
@@ -807,6 +848,7 @@ impl<T: Wire> Wire for Envelope<T> {}
 wire_types!(
     RefText,
     Handle,
+    RowRef,
     Usps,
     Fips,
     Zip3,
@@ -1184,8 +1226,18 @@ mod tests {
 
     /// Types that may hold a number: a figure, the checked codes a dimension uses, a handle and the typed
     /// dates. `Dim` and `Period` hold these types, never a bare number.
-    const NUMBER_HOLDERS: &[&str] =
-        &["Cell", "Usps", "Fips", "Zip3", "ContractPlanId", "Handle", "YearMonth", "Year", "Quarter"];
+    const NUMBER_HOLDERS: &[&str] = &[
+        "Cell",
+        "Usps",
+        "Fips",
+        "Zip3",
+        "ContractPlanId",
+        "Handle",
+        "RowRef",
+        "YearMonth",
+        "Year",
+        "Quarter",
+    ];
     const NUMBERS: &[&str] = &[
         "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64",
     ];

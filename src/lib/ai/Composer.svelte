@@ -5,6 +5,7 @@
   import { Button } from "$lib/components/ui/button";
   import { ANSWERING, chipsIn, HINT, mentionAt, STARTERS, withTokens } from "./copy";
   import { panel } from "./chat.svelte";
+  import { decide, decode, MARKER } from "./provenance";
 
   type Hit = { kind: string; id: string; title: string; detail: string | null };
   type Named = { id: string; label: string };
@@ -117,6 +118,30 @@
     }
   }
 
+  /** A paste of text Nura filled in: an identifier becomes its chip, text from a note is blocked (rule 2b). */
+  async function pasted(event: ClipboardEvent) {
+    const what = decide(decode(event.clipboardData?.getData(MARKER)));
+    if (what.action === "plain") return;
+    event.preventDefault();
+    if (what.action === "block") return void (blocked = what.copy);
+    const at = field?.selectionStart ?? panel.draft.length;
+    const end = field?.selectionEnd ?? at;
+    const labels: string[] = [];
+    try {
+      for (const c of what.chips) {
+        const made = await call<{ conversation: string; handle: string }>("ai_chip", { conversation: panel.conversation, kind: c.kind, record: c.record, via: "picker" });
+        panel.conversation = made.conversation;
+        const named = await call<Named[]>("ai_labels", { kind: c.kind, ids: [c.record] }).catch(() => []);
+        const label = named[0]?.label ?? (c.kind === "policy" ? "Policy" : "Client");
+        panel.chips = [...panel.chips, { label, handle: made.handle }];
+        labels.push(`@${label}`);
+      }
+      panel.draft = `${panel.draft.slice(0, at)}${labels.join(" ")} ${panel.draft.slice(end)}`;
+    } catch (error) {
+      blocked = explain(asError(error));
+    }
+  }
+
   function keys(event: KeyboardEvent) {
     if (hits.length && mention) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -177,7 +202,7 @@
     </ul>
   {/if}
   <label class="sr-only" for="{uid}-text">Ask Nura</label>
-  <textarea id="{uid}-text" bind:this={field} bind:value={panel.draft} rows="3" placeholder="Ask about your book or the Medicare market" oninput={typed} onkeydown={keys} onclick={typed}
+  <textarea id="{uid}-text" bind:this={field} bind:value={panel.draft} rows="3" placeholder="Ask about your book or the Medicare market" oninput={typed} onkeydown={keys} onclick={typed} onpaste={pasted}
     aria-describedby="{uid}-hint" aria-controls={hits.length ? `${uid}-people` : undefined} aria-activedescendant={hits.length && mention ? `${uid}-p${active}` : undefined} autocomplete="off"></textarea>
   <div class="row">
     <p id="{uid}-hint" class="text-muted-foreground text-xs">{publicOnly ? "This conversation is for public plan data." : HINT}</p>

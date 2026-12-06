@@ -58,10 +58,14 @@ fn every_tool_has_closed_schemas_and_its_hints() {
     }
     assert_eq!(mcp("event_performance"), Mcp::No);
     assert!(TOOLS.iter().filter(|t| t.mcp == Mcp::Yes).all(|t| t.name != "event_performance"));
-    // Phase 1 tools come with ticket 22.
-    for later in ["find", "describe", "rows", "show", "figure_set", "figure_math", "app_status"] {
-        assert!(super::tool(later).is_none(), "{later}");
+    // The record tools of ticket 22 are phase 1 and not on MCP, apart from `figure_math`.
+    for name in ["find", "describe", "rows", "show", "figure_set", "figure_math"] {
+        assert_eq!(super::tool(name).unwrap().phase, 1, "{name}");
     }
+    for name in ["find", "describe", "rows", "show", "figure_set"] {
+        assert_eq!(mcp(name), Mcp::No, "{name}");
+    }
+    assert!(super::tool("app_status").is_none(), "ticket 23");
 }
 
 /// A conversation, and the result of one call in it, as JSON. Handle codes count up from the start.

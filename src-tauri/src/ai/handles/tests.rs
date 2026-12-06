@@ -59,6 +59,7 @@ fn figure() -> Target {
         entity: "book".into(),
         period: "2026-11".into(),
         unit: "people".into(),
+        spec: None,
     })
 }
 

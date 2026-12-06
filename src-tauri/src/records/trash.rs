@@ -1092,7 +1092,8 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(left, ["2026-11-23:week", "2026-11-30:day"], "only copies without them are left");
+        // The day copy holds the book's projections too, so it goes with the Monday one.
+        assert_eq!(left, ["2026-11-23:week"], "only copies without them are left");
     }
 
     #[test]

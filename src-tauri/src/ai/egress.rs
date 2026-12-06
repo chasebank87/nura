@@ -170,12 +170,21 @@ pub const TABLES: &[Table] = &[
         [
             ("name", LOCAL),
             ("description", LOCAL),
-            ("active", LOCAL),
+            ("active", DIMENSION_COARSE),
             ("stand_in_commission", MONEY),
             ("stand_in_residual", MONEY),
         ]
     ),
-    record!("activity_type", local ["name", "description", "icon", "color", "active"]),
+    record!(
+        "activity_type",
+        [
+            ("name", LOCAL),
+            ("description", LOCAL),
+            ("icon", LOCAL),
+            ("color", LOCAL),
+            ("active", DIMENSION_COARSE)
+        ]
+    ),
     record!(
         "customer",
         [
@@ -238,7 +247,7 @@ pub const TABLES: &[Table] = &[
             ("name", LOCAL),
             ("plan_type_id", LOCAL),
             ("carrier", LOCAL),
-            ("plan_year", LOCAL),
+            ("plan_year", DIMENSION_COARSE),
             ("cms_contract", LOCAL),
             ("cms_plan", LOCAL),
             ("cms_segment", LOCAL),
@@ -248,7 +257,7 @@ pub const TABLES: &[Table] = &[
             ("document_url", LOCAL),
             ("default_commission", MONEY),
             ("default_residual", MONEY),
-            ("retired_on", LOCAL),
+            ("retired_on", MONTH),
             ("retired_reason", LOCAL),
             ("review", LOCAL),
         ]
@@ -364,11 +373,24 @@ pub const TABLES: &[Table] = &[
             ("customer_id", LOCAL),
             ("event_id", LOCAL),
             ("policy_id", LOCAL),
-            ("source_kind", LOCAL),
+            ("source_kind", DIMENSION_COARSE),
             ("source_ref", LOCAL),
         ]
     ),
-    record!("document_link", local ["document_id", "kind", "record_id"]),
+    record!("document_link", [("document_id", LOCAL), ("kind", DIMENSION_COARSE), ("record_id", LOCAL)]),
+    // A document's category maps onto a closed set; its name, description and files stay.
+    record!(
+        "document",
+        [
+            ("name", LOCAL),
+            ("category", DIMENSION_COARSE),
+            ("description", LOCAL),
+            ("folder_id", LOCAL),
+            ("current_version_id", LOCAL),
+        ]
+    ),
+    // Folders are named after clients, so only the tree's shape is read.
+    record!("folder", [("name", LOCAL), ("parent_id", LOCAL)]),
     // Public plan data. When and from which files the agent imported it stays.
     reference!(
         "cms_dataset",
@@ -424,9 +446,7 @@ pub const TABLES: &[Table] = &[
     unreachable("protected"),
     unreachable("protected_undo"),
     unreachable("allowance_undo"),
-    unreachable("document"),
     unreachable("document_version"),
-    unreachable("folder"),
     unreachable("draft"),
     unreachable("setting"),
     unreachable("change"),
@@ -633,11 +653,9 @@ mod tests {
     fn unreachable_groups_and_the_allowance_stay_out_of_projections() {
         let db = memory();
         let tables = tables(&db);
-        let groups =
-            ["protected", "document", "folder", "scan", "draft", "change", "sync_", "setting", "ai_"];
+        let groups = ["protected", "document_version", "scan", "draft", "change", "sync_", "setting", "ai_"];
         let mut seen = 0;
-        for name in tables.iter().filter(|n| groups.iter().any(|g| n.starts_with(g)) && *n != "document_link")
-        {
+        for name in tables.iter().filter(|n| groups.iter().any(|g| n.starts_with(g))) {
             for column in columns(&db, name) {
                 assert!(!reachable(name, &column), "{name}.{column}");
                 assert_eq!(uses(name, &column), LOCAL, "{name}.{column}");
@@ -656,8 +674,11 @@ mod tests {
             only_local(table, column);
         }
         assert!(reachable("customer", "status") && reachable("policy", "plan_type"));
-        // `document_link` holds only ids, so it stays reachable for counting.
-        assert!(reachable("document_link", "kind"));
+        // Links, a document's category and the folder tree are reachable for counting; names stay.
+        assert!(reachable("document_link", "kind") && reachable("document", "category"));
+        for (table, column) in [("document", "name"), ("document", "description"), ("folder", "name")] {
+            only_local(table, column);
+        }
     }
 
     #[test]

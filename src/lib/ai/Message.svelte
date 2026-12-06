@@ -6,6 +6,7 @@
   import ChartBox from "./ChartBox.svelte";
   import { CAPTION, FOOTER, OTHER_DEVICE, setButton, toolName, type Said } from "./copy";
   import { costText, sentLine, type Answer } from "./sent";
+  import ShowBox from "./ShowBox.svelte";
   import Spans from "./Spans.svelte";
 
   let { conversation, said, last, onset }: { conversation: string; said: Said; last: boolean; onset: (handle: string) => void } = $props();
@@ -49,6 +50,7 @@
   {/each}
   {#if said.notice}<p class="note bad" role="alert">{said.notice.copy}</p>{/if}
   {#each said.charts as ch (ch)}<ChartBox {conversation} handle={ch} />{/each}
+  {#each said.shows ?? [] as call (call)}<ShowBox {conversation} {call} />{/each}
   {#if said.sets.length}
     <div class="flex flex-wrap gap-2">{#each said.sets as s (s)}<button type="button" class="see" onclick={() => onset(s)}>{setButton(null)}</button>{/each}</div>
   {/if}
