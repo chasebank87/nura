@@ -1,0 +1,124 @@
+// Words for "Fill in missing info". Pure, so scripts/fill.test.ts can check them.
+import { day, plural } from "../app/format";
+import type { Candidate, Diff, Entry, Fill, FillDetail, Plan } from "./api";
+
+type Summary = Plan["summary"];
+
+const names: Record<string, string> = {
+  zip: "ZIP", county_fips: "County", address: "Address", phone: "Phone", email: "Email", birth_date: "Birth date", member_id: "Member ID",
+  join_date: "Join date", current_coverage: "Current coverage", notes: "Notes", name: "Name",
+};
+
+/** A customer field as the user reads it. */
+export const fieldName = (field: string) => names[field] ?? field;
+
+/** "Nura can fill 42 customers." */
+export function headline(s: Summary): string {
+  if (s.customers) return `Nura can fill ${plural(s.customers, "customer")}.`;
+  if (s.questions + s.checks + s.changed) return "Nothing is ready to fill yet.";
+  return "Nothing to fill.";
+}
+
+/** "ZIP for 40, County for 31, Phone for 3." */
+export function fieldLine(byField: [string, number][]): string {
+  if (!byField.length) return "";
+  return `${byField.map(([field, n]) => `${fieldName(field)} for ${n.toLocaleString()}`).join(", ")}.`;
+}
+
+export type Open = { key: "questions" | "checks" | "changed"; text: string };
+
+/** What still needs the user, as chips that lead to their part of the page. */
+export function openItems(s: Summary): Open[] {
+  const out: Open[] = [];
+  if (s.questions) out.push({ key: "questions", text: plural(s.questions, "question") });
+  if (s.checks) out.push({ key: "checks", text: plural(s.checks, "value to check", "values to check") });
+  if (s.changed) out.push({ key: "changed", text: `${s.changed.toLocaleString()} changed` });
+  return out;
+}
+
+/** "12 rows skipped: 10 aren't in Nura, 2 have no name Nura could read." Empty when none were. */
+export function skippedLine(s: Summary): string {
+  const { not_in_nura: missing, no_name: nameless, by_you: you } = s.skipped;
+  const total = missing + nameless + you;
+  if (!total) return "";
+  const parts = [
+    missing ? `${missing.toLocaleString()} ${missing === 1 ? "isn't" : "aren't"} in Nura` : "",
+    nameless ? `${nameless.toLocaleString()} ${nameless === 1 ? "has" : "have"} no name Nura could read` : "",
+    you ? `${you.toLocaleString()} skipped by you` : "",
+  ].filter(Boolean);
+  return `${plural(total, "row")} skipped: ${parts.join(", ")}.`;
+}
+
+/** "3 printed lines couldn't be read." */
+export const unreadLine = (n: number) => (n ? `${plural(n, "printed line")} couldn't be read.` : "");
+
+const details: Record<FillDetail, string> = { birth_date: "birth date", phone: "phone", street: "street", zip: "ZIP", medicare_id: "Medicare ID" };
+
+/** "Same ZIP and phone. Birth date differs." or "Only the name matches." */
+export function candidateLine(c: Candidate): string {
+  const list = (all: string[]) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
+  const agree = c.agree.map((d) => details[d]);
+  const hints = c.hints.map((h) => (h === "email" ? "email" : "member ID"));
+  const parts: string[] = [];
+  if (agree.length) parts.push(`Same ${list(agree)}.`);
+  if (hints.length) parts.push(`Same ${list(hints)}.`);
+  if (c.fit === "near") parts.push("Suffix differs.");
+  for (const d of c.differ) parts.push(`${details[d][0].toUpperCase()}${details[d].slice(1)} differs.`);
+  if (!agree.length && !hints.length && c.fit !== "near" && !c.differ.length) parts.push("Only the name matches.");
+  return parts.join(" ");
+}
+
+/** What a screen reader says for one candidate of a question. */
+export function questionLabel(entry: Entry, c: Candidate): string {
+  const agree = c.agree.map((d) => `same ${details[d]}`).join(", ");
+  return `Is this the same person? ${title(entry.paper_name)} on paper. ${c.name} in Nura${agree ? `, ${agree}` : ""}.`;
+}
+
+/** Names on printed lists are often in capitals. */
+export function title(name: string): string {
+  if (name !== name.toUpperCase()) return name;
+  return name.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (_, start: string, letter: string) => start + letter.toUpperCase());
+}
+
+/** "ZIP 45040, from the address" or "County Warren County, OH, from the ZIP". */
+export function fillLine(f: Fill): string {
+  const raw = f.value ?? f.printed;
+  const value = f.field === "county_fips" ? (f.shown ?? raw) : f.field.endsWith("_date") && f.value ? day(f.value, "long") : raw;
+  const from = f.from === "address" ? ", from the address" : f.from === "zip" ? ", from the ZIP" : "";
+  return `${fieldName(f.field)} ${value}${from}`;
+}
+
+/** "Phone. In Nura: (555) 010-0100. On paper: (555) 555-0142" */
+export const differLine = (d: Diff) => `${fieldName(d.field)}. In Nura: ${d.now}. On paper: ${d.paper}`;
+
+/** The differences and choices between rows that a printed row takes from paper now. */
+export function usedOf(plan: Plan, row: string): string[] {
+  const out = new Set<string>();
+  for (const e of plan.entries) {
+    for (const d of e.differences) if (d.row === row && d.used) out.add(d.field);
+    for (const c of e.conflicts) if (c.chosen === row) out.add(c.field);
+  }
+  return [...out];
+}
+
+/** The fields a toggle leaves: one more, or one less. */
+export const toggled = (used: string[], field: string) => (used.includes(field) ? used.filter((f) => f !== field) : [...used, field]);
+
+/** Entries that the review shows in each part, in the order of the page. */
+export function parts(plan: Plan) {
+  const of = (...kinds: Entry["kind"][]) => plan.entries.filter((e) => kinds.includes(e.kind));
+  return {
+    questions: of("question"),
+    checks: plan.entries.filter((e) => (e.kind === "ready" || e.kind === "check") && e.fills.some((f) => !ready(f))),
+    changed: of("changed", "gone"),
+    ready: of("ready"),
+    nothing: of("nothing"),
+    skipped: of("skipped"),
+  };
+}
+
+/** A value that fills without another look. */
+export const ready = (f: Fill) => f.value !== null && (f.marks.length === 0 || f.settled);
+
+/** The field the user answers for a value to check: a ZIP from the address is checked as the address. */
+export const checkedAs = (f: Fill) => (f.from === "address" ? "address" : f.field);

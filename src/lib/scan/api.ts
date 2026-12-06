@@ -18,7 +18,8 @@ export type Group = {
 export type Lines = Record<"printed" | "records" | "left" | "unclear" | "unread" | "typed" | "dismissed", number>;
 export type Totals = Record<"pages" | "read" | "unread" | "waiting" | "found" | "added" | "updated" | "skipped" | "approved" | "open" | "people" | "people_approved" | "policies_added" | "policies_updated" | "policies_none", number> & { lines: Lines };
 export type LeftOut = { page: string; text: string; why: "title" | "heading" | "footer" | "total" | "no_record" };
-export type Status = { started: boolean; running: boolean; pages: Page[]; groups: Group[]; left_out: LeftOut[]; totals: Totals };
+export type Mode = "add" | "fill";
+export type Status = { started: boolean; mode: Mode | null; running: boolean; pages: Page[]; groups: Group[]; left_out: LeftOut[]; totals: Totals };
 export type Added = { pages: number; problem: string | null };
 export type State = "open" | "approved" | "skipped" | "added" | "updated";
 export type Summary = { id: string; name: string; state: State; signature: string; page: string; open: number; twins: number; clear: boolean; lines: number; policies: number };
@@ -48,11 +49,33 @@ export type Outcome = { receipt: Receipt | null; totals: Totals; reopened: numbe
 export type Word = { t: string; x: number; y: number; w: number; h: number; hidden: boolean };
 export type Line = { text: string; y: number; words: Word[] };
 export type Manual = { dividers: number[]; starts: number[]; heading: number | null };
+/** Fill in missing info: what a printed list fills for customers already in Nura. */
+export type FillKind = "ready" | "check" | "question" | "changed" | "gone" | "nothing" | "not_in_nura" | "no_name" | "skipped";
+export type FillDetail = "birth_date" | "phone" | "street" | "zip" | "medicare_id";
+export type Fill = {
+  row: string; field: string; value: string | null; printed: string; from: "paper" | "address" | "zip"; marks: string[]; settled: boolean;
+  /** The county by name. */
+  shown: string | null; spots: Spot[];
+};
+export type Diff = { row: string; field: string; now: string; paper: string; used: boolean; spots: Spot[] };
+export type Candidate = { id: string; name: string; fit: "same" | "near" | "no"; agree: FillDetail[]; differ: FillDetail[]; hints: ("email" | "member_id")[] };
+export type Conflict = { field: string; values: [string, string][]; chosen: string | null };
+export type Entry = {
+  id: string; kind: FillKind; how: "auto" | "confirmed" | null; paper_name: string; paper: [string, string][]; customer: Near | null;
+  fills: Fill[]; differences: Diff[]; candidates: Candidate[]; conflicts: Conflict[]; rows: string[]; spots: Spot[];
+};
+export type Plan = {
+  summary: {
+    customers: number; values: number; by_field: [string, number][]; questions: number; checks: number; changed: number; nothing: number;
+    skipped: { not_in_nura: number; no_name: number; by_you: number; unread_lines: number };
+  };
+  entries: Entry[];
+};
 export type Devices = { state: "idle" | "opening" | "scanning"; problem: string | null; scanners: { id: string; name: string }[]; waiting: number; added: number; problems: string[] };
 
 export const scan = {
   status: () => call<Status>("scan_status"),
-  start: (confirmed: boolean) => call<void>("scan_start", { confirmed }),
+  start: (confirmed: boolean, mode: Mode = "add") => call<void>("scan_start", { confirmed, mode }),
   add: (token: string) => call<Added>("scan_add", { token }),
   image: (page: string) => call<ArrayBuffer>("scan_page_image", { page }),
   move: (page: string, to: number) => call<void>("scan_page_move", { page, to }),
@@ -86,6 +109,13 @@ export const scan = {
   send: (name: string) => call<Receipt>("scan_send", { name }),
   /** Adds the pages of a document, such as a scan sent from an iPhone. */
   addDocument: (version: string) => call<Added>("scan_add_document", { version }),
+  /** Brings the decisions of a fill scan up to date and says what Nura would fill. */
+  fillReview: () => call<Plan>("scan_fill_review"),
+  /** The same person (`approved` with a customer), not to fill (`skipped`), or back to what Nura found (`open`). */
+  fillDecide: (id: string, target: string | null, state: "approved" | "skipped" | "open", used: string[] = []) =>
+    call<void>("scan_fill_decide", { id, target, state, used }),
+  /** `expected` is the number of customers the button showed. */
+  fillApply: (expected: number, keep: boolean, finish: boolean) => call<Outcome>("scan_fill_apply", { expected, keep, finish }),
 };
 
 export function explainScan(raw: unknown): string {
@@ -95,6 +125,7 @@ export function explainScan(raw: unknown): string {
   if (error.code === "damaged") return "A page picture is missing or damaged. Remove that page and add it again.";
   if (error.code === "not_downloaded") return "That document is still in iCloud. Open it in Documents once so it downloads, then add its pages.";
   if (error.code !== "invalid") return explain(error);
+  if (error.field === "mode") return "This scan is for another job. Finish or discard it first.";
   if (error.field === "record") return "Some values still need a look.";
   if (error.field === "action") return "This may be someone you already have. Choose what to do first.";
   if (error.field === "fields") return "Choose at least one value to change.";
