@@ -81,9 +81,10 @@ pub struct Ask {
     pub web_searches: u32,
 }
 
-/// The worst case a call could cost, in US dollars, or `None` when a model has no known price.
+/// The worst case a call could cost, in US dollars, or `None` when a model has no known price. A call
+/// with no `max_tokens` has no worst case, so it gets none either.
 pub fn reserve(input_tokens: u64, ask: &Ask, prices: &[Model]) -> Option<f64> {
-    if ask.models.is_empty() {
+    if ask.models.is_empty() || ask.max_tokens == 0 {
         return None;
     }
     let mut prompt = 0f64;

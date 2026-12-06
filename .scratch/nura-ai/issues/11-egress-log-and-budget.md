@@ -77,3 +77,12 @@ Choices and deviations:
 - The real `Db` for `Shared` doesn't check the lock epoch. Ticket 12 passes `current` for that.
 
 Full lib suite: 975 passed, 9 ignored. Clippy, fmt, `bun run check` and `bun test scripts` (127 passed) are clean. An OCR review of the change found one medium problem, which is fixed: a 200 reply without `usage.cost` released its reserve and charged nothing. It now keeps the reserve.
+
+### 2026-12-06: review fixes
+
+An OCR review of 539cb98 found two medium problems, both fixed with tests:
+
+- `budget::reserve` priced a call with `max_tokens` 0 at its input alone, so an unbounded reply could pass the cap. Such a call now has no reserve and is held as unpriced.
+- `ai_sent_list` returned the newest 1,000 rows and no more, so Settings couldn't list every request over 13 months. It now takes an optional `offset` and returns pages of 200, newest first. A page shorter than 200 is the last.
+
+Left as low: `costText` shows a cost under $0.001 as "$0.000".

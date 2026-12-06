@@ -706,7 +706,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("ai_enabled_set", ai::ai_enabled_set(st(), false));
     run.ok("ai_budget_get", ai::budget::ai_budget_get(st()));
     run.ok("ai_budget_set", ai::budget::ai_budget_set(st(), 7.5));
-    run.ok("ai_sent_list", sent::ai_sent_list(st(), false));
+    run.ok("ai_sent_list", sent::ai_sent_list(st(), false, None));
     run.ok("ai_sent_answer", sent::ai_sent_answer(st(), "no-turn".into()));
     run.any("ai_sent_body", sent::ai_sent_body(st(), 1));
     run.ok("ai_sent_months_set", sent::ai_sent_months_set(st(), 13));

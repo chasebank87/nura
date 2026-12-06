@@ -279,12 +279,12 @@ fn listed(r: &rusqlite::Row) -> rusqlite::Result<Listed> {
     })
 }
 
-/// The newest rows first. `blocked` keeps only blocked requests.
-pub fn list(db: &Connection, blocked: bool, limit: u32) -> Result<Vec<Listed>> {
+/// The newest rows first, `limit` of them after skipping `offset`. `blocked` keeps only blocked requests.
+pub fn list(db: &Connection, blocked: bool, limit: u32, offset: u32) -> Result<Vec<Listed>> {
     let filter = if blocked { " WHERE status = 'blocked'" } else { "" };
-    let sql = format!("{LISTED}{filter} ORDER BY at DESC, id DESC LIMIT ?2");
+    let sql = format!("{LISTED}{filter} ORDER BY at DESC, id DESC LIMIT ?2 OFFSET ?3");
     let mut query = db.prepare_cached(&sql)?;
-    let found = query.query_map(params![device(db)?, limit], listed)?;
+    let found = query.query_map(params![device(db)?, limit, offset], listed)?;
     Ok(found.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -426,8 +426,20 @@ mod tests {
             .unwrap();
         assert_eq!(spend(&db, "2026-12").unwrap().total(), 0.75);
         assert_eq!(delete_all(&mut db).unwrap(), 2);
-        assert!(list(&db, false, 10).unwrap().is_empty());
+        assert!(list(&db, false, 10, 0).unwrap().is_empty());
         assert_eq!(spend(&db, "2026-12").unwrap().total(), 0.75);
+    }
+
+    #[test]
+    fn the_list_pages_past_its_first_page() {
+        let mut db = memory();
+        let ids: Vec<i64> =
+            (0..5).map(|_| reserve(&mut db, &row("2026-12", 0.01), 5.0).unwrap().unwrap()).collect();
+        let page =
+            |offset| list(&db, false, 2, offset).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(page(0), [ids[4], ids[3]]);
+        assert_eq!(page(2), [ids[2], ids[1]]);
+        assert_eq!(page(4), [ids[0]]);
     }
 
     #[test]
@@ -437,7 +449,8 @@ mod tests {
         set_at(&db, old, 1_000);
         let new = reserve(&mut db, &row("2026-12", 0.25), 5.0).unwrap().unwrap();
         assert_eq!(unknown_since(&db, 2_000).unwrap(), 1);
-        let statuses: Vec<_> = list(&db, false, 10).unwrap().into_iter().map(|r| (r.id, r.status)).collect();
+        let statuses: Vec<_> =
+            list(&db, false, 10, 0).unwrap().into_iter().map(|r| (r.id, r.status)).collect();
         assert_eq!(statuses, [(new, "prepared".to_owned()), (old, "delivery_unknown".to_owned())]);
         assert_eq!(spend(&db, "2026-12").unwrap().held, 0.5);
     }

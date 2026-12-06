@@ -471,10 +471,16 @@ pub fn answer(db: &Connection, turn: &str) -> Result<Answer> {
     })
 }
 
-/// Every request this vault recorded, newest first. `blocked` keeps the blocked ones only.
+/// Rows in one page of the list.
+pub const PAGE: u32 = 200;
+
+/// The requests this vault recorded, newest first, one page from `offset` on. `blocked` keeps the blocked
+/// ones only. A page shorter than `PAGE` is the last.
 #[tauri::command]
-pub async fn ai_sent_list(shared: App<'_>, blocked: bool) -> Result<Vec<Row>> {
-    read(&shared, move |db| Ok(ai_sent::list(db, blocked, 1000)?.into_iter().map(shown).collect())).await
+pub async fn ai_sent_list(shared: App<'_>, blocked: bool, offset: Option<u32>) -> Result<Vec<Row>> {
+    let offset = offset.unwrap_or(0);
+    read(&shared, move |db| Ok(ai_sent::list(db, blocked, PAGE, offset)?.into_iter().map(shown).collect()))
+        .await
 }
 
 /// The exact JSON one request sent, in token form. A blocked request has none.

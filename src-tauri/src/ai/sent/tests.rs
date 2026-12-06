@@ -73,7 +73,7 @@ pub(crate) fn db() -> Mutex<Connection> {
 }
 
 pub(crate) fn rows(db: &Mutex<Connection>) -> Vec<Listed> {
-    let mut all = ai_sent::list(&db.lock().unwrap(), false, 100).unwrap();
+    let mut all = ai_sent::list(&db.lock().unwrap(), false, 100, 0).unwrap();
     all.reverse();
     all
 }
@@ -194,7 +194,7 @@ fn a_tripwire_block_writes_its_kind_and_no_bytes() {
     assert_eq!(row.bytes, 0);
     assert_eq!(row.reserve, 0.0);
     assert_eq!(ai_sent::body(&db.lock().unwrap(), row.id).unwrap(), None);
-    let blocked = ai_sent::list(&db.lock().unwrap(), true, 10).unwrap();
+    let blocked = ai_sent::list(&db.lock().unwrap(), true, 10, 0).unwrap();
     assert_eq!(blocked.len(), 1, "the blocked filter finds it");
 }
 
@@ -205,8 +205,8 @@ fn the_blocked_filter_keeps_only_blocked_rows() {
     go(&db, &fake, true);
     send(&db, &fake, &prices(), &call(), Err(Blocked::Tripwire(Match::Name)), false, &|| true, &mut |_| {});
     let conn = db.lock().unwrap();
-    assert_eq!(ai_sent::list(&conn, false, 10).unwrap().len(), 2);
-    let blocked = ai_sent::list(&conn, true, 10).unwrap();
+    assert_eq!(ai_sent::list(&conn, false, 10, 0).unwrap().len(), 2);
+    let blocked = ai_sent::list(&conn, true, 10, 0).unwrap();
     assert_eq!(blocked.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["blocked"]);
 }
 
@@ -293,7 +293,7 @@ fn a_settle_the_lock_refused_is_written_at_the_next_unlock() {
     assert_eq!(rows(&locking.db)[0].status, "sent");
     let mut conn = locking.db.lock().unwrap();
     recover(&mut conn, 1_797_000_010).unwrap();
-    let row = &ai_sent::list(&conn, false, 1).unwrap()[0];
+    let row = &ai_sent::list(&conn, false, 1, 0).unwrap()[0];
     assert_eq!((row.status.as_str(), row.cost), ("response_discarded", Some(0.003)));
 }
 
@@ -407,8 +407,8 @@ fn rows_from_another_device_are_marked_and_old_rows_expire() {
     go(&db, &fake, true);
     let conn = db.lock().unwrap();
     ai_sent::hand_to_other_device(&conn, "00000000000000ff");
-    assert!(ai_sent::list(&conn, false, 10).unwrap()[0].other_device);
-    let id = ai_sent::list(&conn, false, 10).unwrap()[0].id;
+    assert!(ai_sent::list(&conn, false, 10, 0).unwrap()[0].other_device);
+    let id = ai_sent::list(&conn, false, 10, 0).unwrap()[0].id;
     // 13 months by default.
     let now = 1_797_000_000;
     ai_sent::set_at(&conn, id, now - 12 * 31 * 86_400);

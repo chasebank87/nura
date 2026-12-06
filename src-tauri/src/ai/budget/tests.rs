@@ -59,6 +59,8 @@ fn the_reserve_is_input_plus_max_output_plus_search_fees_at_the_dearest_model() 
     assert!(near(reserve(1000, &ask(&["test/cheap"], 2), &prices), 0.03 + 0.04));
     assert_eq!(reserve(1000, &ask(&["test/cheap", "test/missing"], 0), &prices), None);
     assert_eq!(reserve(1000, &ask(&[], 0), &prices), None);
+    let unbounded = Ask { max_tokens: 0, ..ask(&["test/cheap"], 0) };
+    assert_eq!(reserve(1000, &unbounded, &prices), None, "a call with no output limit has no worst case");
     assert_eq!(tokens(3000), 1000);
     assert_eq!(tokens(3001), 1001);
 }
