@@ -971,9 +971,13 @@ fn as_of(year: u16) -> Period {
 
 /// A value filter keeps a plan whose value is unknown or doesn't apply. A plan with no limit is never
 /// under one. The logic of `compare::at_most`.
+///
+/// A limit is in dollars, or in stars for a rating. A figure such as a specialist visit can be a copay or
+/// a coinsurance percent, and a percent can't be compared with dollars, so both `max` and `min` keep a
+/// plan whose value is a percent, as they keep one whose value is unknown.
 fn at_most(stored: &Stored, limit: Option<i64>) -> bool {
     match (limit, stored.kind.as_str()) {
-        (Some(limit), "amount" | "amount_range") => stored.low.is_some_and(|low| low <= limit),
+        (Some(limit), "amount" | "amount_range" | "stars") => stored.low.is_some_and(|low| low <= limit),
         (Some(_), "none") => stored.note.as_deref() != Some("no_limit"),
         _ => true,
     }
@@ -981,9 +985,7 @@ fn at_most(stored: &Stored, limit: Option<i64>) -> bool {
 
 fn at_least(stored: &Stored, floor: Option<i64>) -> bool {
     match (floor, stored.kind.as_str()) {
-        (Some(floor), "amount" | "amount_range" | "percent" | "percent_range" | "stars") => {
-            stored.low.is_some_and(|low| low >= floor)
-        }
+        (Some(floor), "amount" | "amount_range" | "stars") => stored.low.is_some_and(|low| low >= floor),
         _ => true,
     }
 }
@@ -1174,10 +1176,17 @@ fn keeps(plan: &Plan, filters: &AreaFilters, figure_filters: &[FigureFilter]) ->
 fn plans_in_area(ctx: &Ctx, input: Value) -> Result<Sent> {
     let Some(a) = args::<AreaArgs>(input) else { return refuse(Code::InvalidInput) };
     let limit = a.limit.unwrap_or(20);
-    let mismatched = a.figure_filters.iter().any(|f| {
-        matches!((f.op, &f.value), (Op::Is, Wanted::Number(_)) | (Op::Max | Op::Min, Wanted::Kind(_)))
+    // `is` takes only the four kinds the schema lists. `ValueKind` reads any other string as `Unknown`.
+    let mismatched = a.figure_filters.iter().any(|f| match (f.op, &f.value) {
+        (Op::Is, Wanted::Kind(kind)) => {
+            !matches!(kind, ValueKind::Yes | ValueKind::No | ValueKind::None | ValueKind::NotCovered)
+        }
+        (Op::Max | Op::Min, Wanted::Number(_)) => false,
+        _ => true,
     });
     let long = |t: &Option<String>, most: usize| t.as_ref().is_some_and(|t| t.chars().count() > most);
+    // The schema asks for at least one character.
+    let empty = |t: &Option<String>| t.as_ref().is_some_and(String::is_empty);
     if Year::new(a.year).is_none()
         || !(1..=MOST).contains(&limit)
         || a.figure_filters.len() > 3
@@ -1185,6 +1194,8 @@ fn plans_in_area(ctx: &Ctx, input: Value) -> Result<Sent> {
         || mismatched
         || long(&a.filters.plan_type, 40)
         || long(&a.filters.carrier, 120)
+        || empty(&a.filters.plan_type)
+        || empty(&a.filters.carrier)
     {
         return refuse(Code::InvalidInput);
     }
@@ -2163,9 +2174,11 @@ fn plan_service_area(ctx: &Ctx, input: Value) -> Result<Sent> {
     let served: BTreeSet<String> =
         CMS_AREAS.read_where(ctx.db(), &tests)?.iter().filter_map(|r| text(&r[4])).collect();
     let mut by_state: BTreeMap<&'static str, Vec<Fips>> = BTreeMap::new();
+    let mut known = 0;
     for fips in served.iter().filter_map(|f| Fips::parse(f)) {
         if let Some((_, state)) = counties::find(&fips.to_string()) {
             by_state.entry(state).or_default().push(fips);
+            known += 1;
         }
     }
     let mut whole_states = vec![];
@@ -2178,12 +2191,9 @@ fn plan_service_area(ctx: &Ctx, input: Value) -> Result<Sent> {
         }
     }
     let mut values = Values::new(ctx);
-    let count = values.count(
-        served.len(),
-        format!("{}:service_area:counties", p.id),
-        a.year.to_string(),
-        Unit::Counties,
-    )?;
+    // Only counties the list knows, so the count matches the states and counties it names.
+    let count =
+        values.count(known, format!("{}:service_area:counties", p.id), a.year.to_string(), Unit::Counties)?;
     values.source(a.year, false)?;
     ok(ctx, a.year, ServiceArea { id: p.id, year: year(a.year), count, whole_states, counties: listed })
 }
@@ -2353,7 +2363,7 @@ fn data_freshness(ctx: &Ctx, input: Value) -> Result<Sent> {
             dismissed: review.dismissed,
             lost_plans: count(lost.plans, "lost_plans", Unit::Plans)?,
             lost_counties: count(lost.counties, "lost_counties", Unit::Counties)?,
-            lost_figures: count(lost.figures, "lost_figures", Unit::Plans)?,
+            lost_figures: count(lost.figures, "lost_figures", Unit::Figures)?,
             loses_pbp: lost.pbp,
         });
     }

@@ -266,6 +266,7 @@ pub const SYNCED: &[Table] = &[
             "person_scoped",
             "scope",
             "spec",
+            "former",
         ]
     ),
     record!("ai_chart", ["handle_id", "figures", "as_of"]),

@@ -700,3 +700,78 @@ fn a_conversation_whose_monday_copy_is_gone_is_stale() {
     assert_eq!(stale.status, Outcome::Stale);
     assert_eq!(to_json(&stale.data), json!({"cells": [], "total": {"lt": 11}, "unknown": {"lt": 11}}));
 }
+
+#[test]
+fn a_ledger_row_that_does_not_parse_fails_the_load() {
+    let mut db = memory();
+    let which = Which::Digest("2026-W49");
+    let mut ledger = Ledger::default();
+    assert_eq!(counted(&mut ledger, &ask("find", "customers"), 40, 40, far), json!(40));
+    let batch = records::Batch::begin(&mut db, "Nura").unwrap();
+    ledger.save(&batch, which).unwrap();
+    batch.commit(None).unwrap();
+    assert_eq!(Ledger::load(&db, which).unwrap().entries.len(), 1);
+    let batch = records::Batch::begin(&mut db, "Nura").unwrap();
+    records::assistant::release(&batch, which, "{\"from\":\"a newer build\"}", &json!({ "cell": 3 }))
+        .unwrap();
+    batch.commit(None).unwrap();
+    assert!(matches!(Ledger::load(&db, which), Err(AppError::Storage)), "a forgotten cell fails closed");
+}
+
+#[test]
+fn a_grid_line_with_nothing_else_to_hide_holds_its_total_for_later_calls() {
+    use Cat::*;
+    use Status::*;
+    // Lead × MA fails the complement rule against the MA column. The rest of the lead row is zero, so the
+    // grid can't hide another cell there, and a later breakdown by status alone would give it away.
+    let grid = [
+        (Lead, Ma, 25),
+        (Lead, Pdp, 0),
+        (Lead, Supplement, 0),
+        (Prospect, Ma, 5),
+        (Prospect, Pdp, 30),
+        (Prospect, Supplement, 35),
+        (Client, Ma, 40),
+        (Client, Pdp, 45),
+        (Client, Supplement, 50),
+    ];
+    let cells: Vec<Exact<u64>> = grid.iter().map(|(s, c, n)| people(vec![status(*s), cat(*c)], *n)).collect();
+    let mut ledger = Ledger::default();
+    let a = Ask { by: vec![Axis::Status, Axis::PlanCategory], ..ask("book_breakdown", "customers") };
+    let data = Data { cells: cells.clone(), unknown: None, total: people(vec![], 230) };
+    let released = release(&mut ledger, &a, &data, margins(&cells)).unwrap();
+    assert_eq!(to_json(&released.data.cells[0].value), json!({"lt": 11}));
+
+    let rows: Vec<Exact<u64>> = [(Lead, 25), (Prospect, 70), (Client, 135)]
+        .iter()
+        .map(|(s, n)| people(vec![status(*s)], *n))
+        .collect();
+    let b = Ask { by: vec![Axis::Status], ..ask("book_breakdown", "customers") };
+    let data = Data { cells: rows, unknown: None, total: people(vec![], 230) };
+    let by_status = release(&mut ledger, &b, &data, margins(&cells)).unwrap();
+    assert_eq!(to_json(&by_status.data.cells[0].value), json!({"lt": 11}), "the held lead total");
+
+    let leads = Ask { filters: vec![status(Lead)], ..ask("find", "customers") };
+    assert_ne!(counted(&mut ledger, &leads, 25, 25, margins(&cells)), json!(25), "another tool");
+    let mut fresh = Ledger::default();
+    assert_eq!(counted(&mut fresh, &leads, 25, 25, margins(&cells)), json!(25), "without the grid it goes");
+}
+
+#[test]
+fn a_copy_newer_on_its_own_device_but_without_the_pinning_devices_changes_is_stale() {
+    let (mut a, mut b) = pair();
+    settle(&mut [&mut a, &mut b]);
+    add_people(&mut a.db, 20, "1962-02-10");
+    let conversation = start(&mut a.db);
+    let pinned = pin_on(&mut a.db, &conversation, "2026-11-30");
+    // The iPhone hasn't merged the Mac's 20 people, but edits after it, so its newest clock is later.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    add_people(&mut b.db, 1, "1962-02-11");
+    keep_copies(&b.db, day("2026-11-30")).unwrap();
+    assert!(crate::sync::last_clock(&b.db).unwrap() > crate::sync::last_clock(&a.db).unwrap());
+    assert_eq!(read(&b.db, &pinned, Link::Person).unwrap(), None, "behind the Mac's own clock");
+    assert!(read(&a.db, &pinned, Link::Person).unwrap().is_some());
+    assert!(behind("not a vector", ""), "an unreadable watermark is behind");
+    assert!(!behind("", ""));
+    assert!(behind("{}", "{\"01\":\"x\"}"));
+}

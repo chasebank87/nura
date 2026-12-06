@@ -753,6 +753,43 @@ fn event_performance_hides_a_venue_used_only_by_meetings_with_10_people() {
 }
 
 #[test]
+fn event_performance_hides_a_weekday_or_an_unknown_venue_that_holds_a_meeting_with_few_people() {
+    let mut db = book();
+    // A meeting of 3 with no place, on Tuesday 3 November, the week of the hall seminar.
+    let batch = Batch::begin(&mut db, "Add").unwrap();
+    let row = row! { "name" => "Synthetic call", "kind" => "meeting", "date" => "2026-11-03", "status" => "completed" };
+    let meeting = batch.create("event", row).unwrap();
+    for i in 0..3 {
+        let row = row! { "event_id" => meeting, "name" => format!("Synthetic Guest {i}"), "attended" => 1 };
+        batch.create("event_attendee", row).unwrap();
+    }
+    batch.commit(None).unwrap();
+    let line = |row: &Value| {
+        ["events", "registered", "attended", "prospects", "policies"]
+            .map(|k| row[k]["value"].clone())
+            .to_vec()
+    };
+    let rows_of = |out: &Value| out["data"]["rows"].as_array().unwrap_or_else(|| panic!("{out:#}")).clone();
+
+    // Thursday holds only the office meeting of 10. Tuesday holds a meeting too, but 33 people.
+    let out =
+        fresh(&mut db, "event_performance", json!({ "from": "2026-11", "to": "2026-11", "by": "weekday" }));
+    let rows = rows_of(&out);
+    let day = |d: &str| rows.iter().find(|r| r["key"]["at"]["weekday"] == json!(d)).unwrap().clone();
+    assert_eq!(line(&day("thu")), vec![lt(); 5], "{out:#}");
+    assert_eq!(day("tue")["attended"]["value"], json!(33), "{out:#}");
+
+    // By venue, the meeting with no place is the unknown row.
+    let out =
+        fresh(&mut db, "event_performance", json!({ "from": "2026-11", "to": "2026-11", "by": "venue" }));
+    let rows = rows_of(&out);
+    let keyed =
+        |k: &str| rows.iter().find(|r| r["key"] == json!(k)).unwrap_or_else(|| panic!("{k}: {out:#}"));
+    assert_eq!(line(keyed("unknown")), vec![lt(); 5], "{out:#}");
+    assert_eq!(keyed("all")["events"]["value"], json!(4), "{out:#}");
+}
+
+#[test]
 fn book_areas_lists_states_and_in_the_full_config_counties() {
     let mut db = book();
     let out = fresh(&mut db, "book_areas", json!({}));

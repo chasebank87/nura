@@ -7,7 +7,10 @@
 //! - A conversation reads one pinned snapshot, from a copy each device keeps at the cut.
 //! - Each release also keeps the exact figures for the local chart.
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use chrono::{Datelike, Days, NaiveDate};
 use rusqlite::Connection;
@@ -309,6 +312,8 @@ pub enum Unit {
     Bytes,
     /// Public CMS plans.
     Plans,
+    /// Stored figures of public CMS plans.
+    Figures,
     Counties,
     Stars,
     Percent,
@@ -584,6 +589,10 @@ struct Entry {
     by_ledger: bool,
     value: Option<f64>,
     people: Option<u64>,
+    /// A row or column total of a grid that was never released but must stay hidden: the grid hid one cell
+    /// in that line and had nothing else in it to hide, so the total would give the cell away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
 }
 
 /// The release ledger of one conversation, or of one week's digest. Load it before a release and save it
@@ -596,13 +605,16 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// A row that doesn't parse, from a corrupt vault or a newer build, fails the load: skipping it would
+    /// forget a released cell, and a later release could then be subtracted from it.
     pub fn load(db: &Connection, which: assistant::Ledger) -> Result<Self> {
         let entries: Vec<(Key, Entry)> = assistant::released(db, which)?
             .into_iter()
-            .filter_map(|(key, value)| {
-                Some((serde_json::from_str(&key).ok()?, serde_json::from_str(&value).ok()?))
+            .map(|(key, value)| {
+                let key = serde_json::from_str(&key).map_err(|_| AppError::Storage)?;
+                Ok((key, serde_json::from_str(&value).map_err(|_| AppError::Storage)?))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let saved = entries.len();
         Ok(Ledger { entries, saved })
     }
@@ -627,10 +639,14 @@ impl Ledger {
         serde_json::from_value(entry.cell.clone()).ok().map(|v| (Cell::released(Some(v)), false))
     }
 
-    /// Whether a released neighbour differs from this figure by a group of 1 to 10.
+    /// Whether a released neighbour differs from this figure by a group of 1 to 10, or a held line total of
+    /// another tool has these same predicates.
     fn clashes(&self, key: &Key, value: f64, people: u64) -> bool {
         let gap = |d: f64| (1.0..K as f64).contains(&d);
-        self.entries.iter().filter(|(k, _)| k.neighbours(key)).any(|(_, e)| {
+        self.entries.iter().filter(|(k, _)| k.neighbours(key)).any(|(k, e)| {
+            if e.held && k.predicates == key.predicates {
+                return true;
+            }
             let by_value = key.unit.counts() && e.value.is_some_and(|v| gap((v - value).abs()));
             let by_people = key.unit != Unit::Rate && e.people.is_some_and(|p| small(p.abs_diff(people)));
             by_value || by_people
@@ -644,6 +660,22 @@ impl Ledger {
             by_ledger,
             value: released.then(|| exact.value.amount()),
             people: (released && key.unit != Unit::Rate).then_some(exact.people),
+            held: false,
+        };
+        self.entries.push((key, entry));
+    }
+
+    /// Holds a grid line's total hidden for later calls, unless the ledger already has it.
+    fn hold(&mut self, key: Key) {
+        if self.entries.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        let entry = Entry {
+            cell: serde_json::to_value(Cell::<u64>::released(None)).unwrap_or(Value::Null),
+            by_ledger: true,
+            value: None,
+            people: None,
+            held: true,
         };
         self.entries.push((key, entry));
     }
@@ -667,10 +699,10 @@ fn passes<T: Figure>(exact: &Exact<T>, predicates: &[String], parent: &impl Fn(&
 
 /// The rows and columns of a breakdown, as item indices. With one dimension the cells and the unknown cell
 /// form one row. With two, every row and column counts as having a total: a breakdown by one of the two
-/// dimensions could release it.
-fn lines<T>(data: &Data<T>, by: usize, unknown: Option<usize>) -> Vec<Vec<usize>> {
+/// dimensions could release it. A grid's line comes with the predicate its cells share.
+fn lines<T>(data: &Data<T>, by: usize, unknown: Option<usize>) -> Vec<(Option<String>, Vec<usize>)> {
     match by {
-        1 => vec![(0..data.cells.len()).chain(unknown).collect()],
+        1 => vec![(None, (0..data.cells.len()).chain(unknown).collect())],
         2 => {
             let mut out: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
             for (i, cell) in data.cells.iter().enumerate() {
@@ -678,7 +710,7 @@ fn lines<T>(data: &Data<T>, by: usize, unknown: Option<usize>) -> Vec<Vec<usize>
                     out.entry((side, predicate(dim))).or_default().push(i);
                 }
             }
-            out.into_values().collect()
+            out.into_iter().map(|((_, shared), line)| (Some(shared), line)).collect()
         }
         _ => vec![],
     }
@@ -741,9 +773,11 @@ fn run<T: Figure>(
     // Secondary suppression: a row or column with a total and one hidden cell loses its next-smallest.
     let hidden_at = |i: usize, hidden: &[bool]| fixed[i].map_or(hidden[i], |c| c.value().is_none());
     let total_known = |hidden: &[bool]| !hidden_at(total_at, hidden);
+    // Grid lines with one hidden cell and nothing else to hide. Their totals are held in the ledger.
+    let mut held: BTreeSet<String> = BTreeSet::new();
     loop {
         let mut changed = false;
-        for line in lines(data, ask.by.len(), unknown_at) {
+        for (shared, line) in lines(data, ask.by.len(), unknown_at) {
             if ask.by.len() == 1 && !total_known(&hidden) {
                 continue;
             }
@@ -768,6 +802,9 @@ fn run<T: Figure>(
                 // Nothing else in the row can hide, so the total would give the hidden cell away.
                 hidden[total_at] = true;
                 changed = true;
+            } else if let Some(shared) = shared {
+                // The grid has no line total to hide, but a later breakdown by one dimension would.
+                held.insert(shared);
             }
         }
         if !changed {
@@ -791,6 +828,9 @@ fn run<T: Figure>(
         if fixed[i].is_none() {
             ledger.record(key, cells[i], by_ledger[i], items[i].0);
         }
+    }
+    for shared in held {
+        ledger.hold(ask.key(canonical(base.iter().cloned().chain([shared]).collect())));
     }
     let groups = data.cells.iter().zip(&cells).map(|(c, cell)| Group { at: c.at.clone(), value: *cell });
     let release = Release {
@@ -893,7 +933,7 @@ fn plain(value: rusqlite::types::Value) -> Value {
 /// Writes this device's copies for the cuts that `today` falls in, when they are missing, and removes
 /// Monday copies older than 8 weeks and day copies older than 7 days. A cut keeps its first copy.
 pub fn keep_copies(db: &Connection, today: NaiveDate) -> Result<()> {
-    let mark = sync::last_clock(db)?;
+    let mark = serde_json::to_string(&sync::seen_clocks(db)?).map_err(|_| AppError::Storage)?;
     for link in [Link::Person, Link::Unlinked] {
         let cut = link.cut(today).to_string();
         if assistant::snapshot(db, &cut, link.kind())?.is_some() {
@@ -912,6 +952,18 @@ pub fn keep_copies(db: &Connection, today: NaiveDate) -> Result<()> {
     assistant::drop_snapshots(db, Link::Person.kind(), &weeks.to_string())?;
     assistant::drop_snapshots(db, Link::Unlinked.kind(), &(today - Days::new(DAYS_KEPT)).to_string())?;
     Ok(())
+}
+
+/// Whether a copy whose watermark is `copy` lacks changes that the device which pinned `pinned` had merged.
+/// Each watermark is the newest clock seen from each device; an empty one has seen nothing. A copy is
+/// behind when it is older for any device the pin names, even if it is newer for others. A watermark that
+/// doesn't parse, such as one from an earlier build, counts as behind.
+fn behind(copy: &str, pinned: &str) -> bool {
+    let parse = |text: &str| -> Option<BTreeMap<String, String>> {
+        if text.is_empty() { Some(BTreeMap::new()) } else { serde_json::from_str(text).ok() }
+    };
+    let (Some(copy), Some(pinned)) = (parse(copy), parse(pinned)) else { return true };
+    pinned.iter().any(|(device, clock)| copy.get(device).is_none_or(|have| have < clock))
 }
 
 /// The watermarks of the device that pinned a snapshot, one per cut.
@@ -997,7 +1049,7 @@ pub fn read(db: &Connection, pin: &Pin, link: Link) -> Result<Option<Snapshot>> 
     let Some((watermark, projections)) = assistant::snapshot(db, &cut.to_string(), link.kind())? else {
         return Ok(None);
     };
-    if watermark < *mark {
+    if behind(&watermark, mark) {
         return Ok(None);
     }
     let tables = serde_json::from_str(&projections).map_err(|_| AppError::Storage)?;

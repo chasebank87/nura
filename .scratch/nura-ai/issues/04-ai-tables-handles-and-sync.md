@@ -97,3 +97,5 @@ Deviations and readings:
 An OCR review of the ticket's commit found one High issue. A meeting linked to a customer only through a sold policy (`event_policy`), or through an activity or task that names a policy, didn't set `has_person`. `tools.md` §2.1 and the person-bearing row in §5 count those links, so the conversation stayed out of person mode. `records::assistant::meeting_with_customer` now counts them, and the `has_person` test covers both.
 
 Left open (Medium): after a rename repair, messages that the losing device wrote before sync still show the old name, and it now resolves to the winning handle. This is the reading noted above. It needs the same 6 characters drawn in one conversation on two devices before sync.
+
+2026-12-06, phase 0 review fix: the rename repair keeps the losing handle's old name in a new synced column, `ai_handle.former`. A name that any handle of the conversation lists as `former` resolves to no handle, because earlier messages use it for two different rows. A lookup gets `unknown_handle`, never the wrong record. Also added `every_prefix_is_listed_once` for `Prefix::ALL`.

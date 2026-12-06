@@ -190,6 +190,15 @@ fn renewal_exposure_fires_when_next_years_premium_rises_and_not_when_it_stays() 
 }
 
 #[test]
+fn a_cms_id_that_matches_no_plan_this_year_is_not_renewal_exposure() {
+    let mut v = renewal(0);
+    let who = v.person(Some(WARREN), Some("1950-03-10"), "client");
+    // A mistyped id: no 2026 plan and no 2027 plan has it.
+    v.sold(&who, "Example Health", Some("H0001-099-000"), None);
+    assert_eq!(found(&mut v.db, JUNE, Detector::RenewalExposure), None);
+}
+
+#[test]
 fn renewal_exposure_needs_next_years_data_and_counts_a_plan_that_leaves_the_county() {
     let mut v = Vault::new();
     fixture::dataset(&v.db, 2026, "2026-09", false);
@@ -287,6 +296,29 @@ fn consent_fires_for_an_expiring_scope_and_a_client_without_permission() {
     );
     v.add("appointment_proof", row! { "customer_id" => fine, "date" => "2026-01-01" });
     assert_eq!(found(&mut v.db, JUNE, Detector::ConsentAndScope), None);
+}
+
+#[test]
+fn a_scope_of_appointment_is_valid_expiring_expired_undated_or_none() {
+    let day = day(JUNE);
+    let held = |newest: Option<&str>, undated: bool| {
+        Some(Proofs { newest: newest.map(|d| parse_date(d).unwrap()), undated })
+    };
+    let cases = [
+        (None, "none"),
+        (held(Some("2026-01-01"), false), "valid"),
+        (held(Some("2025-06-20"), false), "expiring_30_days"),
+        (held(Some("2025-06-10"), false), "expiring_30_days"),
+        (held(Some("2025-06-09"), false), "expired"),
+        (held(Some("2025-06-09"), true), "date_unknown"),
+        (held(None, true), "date_unknown"),
+        (held(Some("2026-01-01"), true), "valid"),
+    ];
+    for (proofs, state) in cases {
+        assert_eq!(proof_state(proofs, day), state, "{proofs:?}");
+        assert!(crate::ai::egress::Form::ProofState.values().unwrap().contains(&state));
+    }
+    assert_eq!(crate::ai::egress::Form::ProofState.values().unwrap().len(), 5, "tools.md §6.1 lists five");
 }
 
 // ---- 7. Event return ----

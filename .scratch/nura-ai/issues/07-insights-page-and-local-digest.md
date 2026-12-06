@@ -88,3 +88,9 @@ Readings and deviations:
 - The chart library shows the digests' charts. Saved insights list their title and body; their chart copies render when ticket 15 defines their shape.
 - The insights on/off switch is on the Insights page. Ticket 13 adds it to the Nura settings page as well.
 
+
+2026-12-06, phase 0 review fixes:
+- The weekly insights notice is set for the digest's minute plus 2, so it is at least a minute ahead while the unlock purges Trash and plans the reminders.
+- Renewal exposure counts "leaves" only when this year's CMS data has the plan. A CMS id that matches no plan this year counts nowhere.
+- Detector 6 uses `proof_state`. Undated scopes now count as `date_unknown`, not as no scope.
+- `assistant::labels` leaves out a policy whose customer is in Trash.

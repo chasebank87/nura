@@ -501,10 +501,17 @@ fn two_devices_minting_the_same_handle_end_with_two_after_sync() {
     let names: BTreeSet<&str> = on_a.iter().filter(|h| h.2).map(|h| h.1.as_str()).collect();
     assert_eq!(names.len(), 2, "{on_a:?}");
     assert!(on_a.contains(&(first.clone(), "f_k3f7ab".to_owned(), true)), "the first one keeps its name");
+    let second = ids.iter().find(|id| *id != first).unwrap();
     for replica in [&a, &b] {
-        for name in names.iter() {
-            assert!(map.resolve(&replica.db, name, Prefix::Figure).is_ok(), "{} {name}", replica.name);
+        // Each device's messages used the old name for its own handle, so it resolves to neither.
+        let contested = map.resolve(&replica.db, "f_k3f7ab", Prefix::Figure);
+        assert!(matches!(contested, Err(HandleError::UnknownHandle)), "{}", replica.name);
+        for name in names.iter().filter(|n| **n != "f_k3f7ab") {
+            let entry = map.resolve(&replica.db, name, Prefix::Figure).unwrap();
+            assert_eq!(&entry.id, second, "{} {name}", replica.name);
         }
+        let former = records::image(&replica.db, "ai_handle", second).unwrap()["former"].clone();
+        assert_eq!(former, "f_k3f7ab", "{}", replica.name);
         assert!(sync::dirty(&replica.db).unwrap().is_empty(), "{}", replica.name);
     }
 }

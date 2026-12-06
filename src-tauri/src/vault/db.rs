@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS ai_handle (
     id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES ai_conversation ON DELETE CASCADE,
     handle TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL CHECK (origin IN ('user', 'tool')),
     records TEXT, figure TEXT, lineage TEXT, member_kind TEXT, sort TEXT,
-    withheld INTEGER NOT NULL DEFAULT 0, person_scoped INTEGER NOT NULL DEFAULT 0, scope TEXT, spec TEXT,
+    withheld INTEGER NOT NULL DEFAULT 0, person_scoped INTEGER NOT NULL DEFAULT 0, scope TEXT, spec TEXT, former TEXT,
     version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS ai_handle_name ON ai_handle (conversation_id, handle) WHERE deleted_at IS NULL;

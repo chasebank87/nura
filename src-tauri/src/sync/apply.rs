@@ -823,8 +823,13 @@ fn lost_values(
             vec![("deleted_at", Sql::Integer(now)), ("deleted_batch", Sql::Text(repair::batch_of(table, id)))]
         }
         repair::Loss::Unflag => vec![("is_primary", Sql::Integer(0))],
+        // The old name stays in `former`, so it resolves to neither handle (`assistant::handle`).
         repair::Loss::Rename => {
-            vec![("handle", Sql::Text(records::assistant::free_handle(tx, row, id)?))]
+            let former = row.get("handle").and_then(serde_json::Value::as_str).map(str::to_owned);
+            vec![
+                ("handle", Sql::Text(records::assistant::free_handle(tx, row, id)?)),
+                ("former", former.map_or(Sql::Null, Sql::Text)),
+            ]
         }
     })
 }

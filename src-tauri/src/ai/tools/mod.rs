@@ -149,7 +149,8 @@ pub const RELEASE_CONFIG: &str = "ai.release_config";
 pub struct Config {
     /// Geography is state and ZIP3 only, and the tools that need more are off.
     pub restricted: bool,
-    /// Commission, residual and other money totals may go (R3). On unless turned off.
+    /// Commission, residual and other money totals may go (R3). On unless turned off: unset or `"1"` is on,
+    /// and any other value, such as one from a newer build, is off.
     pub commission: bool,
 }
 
@@ -157,7 +158,7 @@ impl Config {
     pub fn read(db: &Connection) -> Result<Self> {
         Ok(Config {
             restricted: settings::get(db, RELEASE_CONFIG)?.as_deref() != Some("full"),
-            commission: settings::get(db, super::egress::COMMISSION)?.as_deref() != Some("0"),
+            commission: matches!(settings::get(db, super::egress::COMMISSION)?.as_deref(), None | Some("1")),
         })
     }
 }

@@ -145,13 +145,15 @@ fn plan(db: &Connection, prefs: &Prefs, now: NaiveDateTime) -> Result<Plan> {
             out.valid.insert(id);
         }
     }
-    // The week's insights, once, a minute after the digest was written, when the user has reminders on.
+    // The week's insights, once, when the user has reminders on: at the minute after next from when the
+    // digest was written, so the notice is always at least a minute ahead while the unlock that wrote it
+    // goes on to purge Trash and plan the reminders.
     if (prefs.tasks || prefs.events || prefs.daily)
         && let Some((week, made)) = crate::ai::insights::ready(db, now.date())?
         && let Some(made) = DateTime::from_timestamp(made, 0)
     {
         let made = made.with_timezone(&Local).naive_local();
-        let at = made.with_second(0).unwrap_or(made) + Duration::minutes(1);
+        let at = made.with_second(0).unwrap_or(made) + Duration::minutes(2);
         let id = format!("insights-{week}");
         if at > now {
             out.notices.push(Notice { id: id.clone(), at: stamp(at), body: INSIGHTS });
@@ -353,6 +355,23 @@ mod tests {
         assert!(insights(&db, &Prefs::default()).is_empty(), "reminders off");
         crate::ai::insights::set_on(&db, false).unwrap();
         assert!(insights(&db, &all()).is_empty(), "insights off");
+    }
+
+    #[test]
+    fn the_weekly_insights_notice_is_still_ahead_a_minute_after_the_digest() {
+        let mut db = memory();
+        let week = crate::ai::insights::week_of(crate::ai::agg::week_cut(tasks::local_now().date()));
+        let batch = Batch::begin(&mut db, "Nura's week").unwrap();
+        let finding = serde_json::json!([{ "id": "calendar" }]);
+        crate::records::assistant::add_digest(&batch, &week, &finding).unwrap();
+        batch.commit(None).unwrap();
+        // An unlock that takes 59 seconds between writing the digest and planning still schedules it.
+        let later = tasks::local_now() + Duration::seconds(59);
+        let plan = plan(&db, &all(), later).unwrap();
+        let at: Vec<&str> =
+            plan.notices.iter().filter(|n| n.body == INSIGHTS).map(|n| n.at.as_str()).collect();
+        assert_eq!(at.len(), 1, "{:?}", plan.notices);
+        assert!(at[0] > stamp(later).as_str());
     }
 
     #[test]

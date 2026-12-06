@@ -85,3 +85,8 @@ Left for later tickets:
 
 - `cms_plan_detail.snp_type` allows `Reference` as rows and `Dimension` as `SnpType`. The map can't tell a direct CMS read from one joined to a policy, so ticket 02's projections must not take the `Reference` use on a policy join.
 - `appointment_proof.date` keeps the ticket's `valid | expiring_30_days | none`. `tools.md` §6.1 also lists `expired` and `date_unknown`. Ticket 02 should settle which set is right.
+
+2026-12-06, phase 0 review fixes:
+- `snp_type` beside a policy: book tools now read a policy's CMS plan through `project::HELD_PLANS`, an `Aggregate` read that takes `snp_type` only as a `Dimension`. The plan key and drug flag are read on the device. `CMS_DETAILS`, the `Reference` read, is left to the CMS tools, and `privacy::no_file_joins_a_reference_snp_type_to_the_book` fails if a file that reads the book names it. The digest reads plan types through `CMS_TYPES`, which has no `snp_type`.
+- `Form::ProofState` now has the five values in `tools.md` §6.1: `valid | expiring_30_days | expired | date_unknown | none`. `insights::proof_state` computes them, using 12 months of validity.
+- `Form::can_share_breakdown` has a doc comment.

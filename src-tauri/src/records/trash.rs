@@ -308,6 +308,8 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
         [id],
     )?;
     forget_visits(db, table, id)?;
+    // The assistant's copies hold projected columns of customers, policies and the rest by id.
+    super::assistant::drop_snapshots_holding(db, id)?;
     // A saved view can hold a customer's name as its search text.
     if table == "customer" {
         let name = image(db, table, id)?["name"].as_str().unwrap_or_default().to_lowercase();
@@ -705,8 +707,11 @@ impl crate::vault::Vault {
         // Old assistant conversations go to Trash first, so their rows leave with the rest of it later.
         let _ = super::assistant::expire(db, now() as i64);
         // The assistant's snapshot copies for this week and this day, on a device that turned it on.
+        // With both the assistant and the weekly insights off, nothing reads them, so none are kept.
         if crate::ai::enabled(db).unwrap_or(false) {
             let _ = crate::ai::agg::keep_copies(db, super::today());
+        } else if !crate::ai::insights::on(db).unwrap_or(true) {
+            let _ = super::assistant::drop_all_snapshots(db);
         }
         // This week's insights, with the assistant on or off. Another device may have built them already.
         let _ = crate::ai::insights::ensure(db, super::today());
@@ -1061,6 +1066,46 @@ mod tests {
         assert!(recent.contains(&kept), "{recent}");
         assert_eq!(count(&db, "SELECT count(*) FROM draft WHERE key = 'pins:v1'", []).unwrap(), 0);
         assert!(live(&db, "customer", &gone).is_err(), "{batch}");
+    }
+
+    #[test]
+    fn purging_a_customer_drops_the_assistants_copies_that_hold_them() {
+        let mut db = memory();
+        let gone = add(&mut db, "customer", row! { "name" => "Synthetic Gone", "county_fips" => "39049" });
+        add(&mut db, "customer", row! { "name" => "Synthetic Kept", "county_fips" => "39061" });
+        crate::ai::agg::keep_copies(&db, crate::records::parse_date("2026-11-30").unwrap()).unwrap();
+        crate::records::assistant::keep_snapshot(&db, "2026-11-23", "week", "", "{\"customer\":[]}").unwrap();
+        let copies = |db: &Connection| count(db, "SELECT count(*) FROM ai_snapshot", []).unwrap();
+        assert_eq!(copies(&db), 3);
+        trash(&mut db, "customer", &gone);
+        assert_eq!(copies(&db), 3, "Trash can still be undone");
+        age(&db, "customer", DAYS + 1);
+        purge_expired(&mut db, now() as i64).unwrap();
+        let left: Vec<String> = db
+            .prepare("SELECT cut || ':' || cut_kind FROM ai_snapshot ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, ["2026-11-23:week", "2026-11-30:day"], "only copies without them are left");
+    }
+
+    #[test]
+    fn with_the_assistant_and_insights_off_an_unlock_keeps_no_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_owned()).unwrap();
+        vault.create("orchard teacup sunday").unwrap();
+        let copies = |vault: &mut Vault| {
+            let (db, _, _) = vault.workspace().unwrap();
+            count(db, "SELECT count(*) FROM ai_snapshot", []).unwrap()
+        };
+        vault.clean_up();
+        assert_eq!(copies(&mut vault), 2, "insights are on by default, so the week has copies");
+        let (db, _, _) = vault.workspace().unwrap();
+        crate::ai::insights::set_on(db, false).unwrap();
+        vault.clean_up();
+        assert_eq!(copies(&mut vault), 0);
     }
 
     #[test]

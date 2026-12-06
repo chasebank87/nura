@@ -99,11 +99,13 @@ pub fn add_handle(batch: &Batch, row: Row) -> Result<String> {
     batch.create(HANDLE, row)
 }
 
-/// The live row of a handle in one conversation. A handle of another conversation is `None`.
+/// The live row of a handle in one conversation. A handle of another conversation is `None`, and so is a
+/// name that a sync repair took from another handle: earlier messages use it for two different rows.
 pub fn handle(db: &Connection, conversation: &str, handle: &str) -> Result<Option<Row>> {
     let found = rows(
         db,
-        "SELECT * FROM ai_handle WHERE conversation_id = ?1 AND handle = ?2 AND deleted_at IS NULL",
+        "SELECT * FROM ai_handle WHERE conversation_id = ?1 AND handle = ?2 AND deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM ai_handle o WHERE o.conversation_id = ?1 AND o.former = ?2)",
         [conversation, handle],
     )?;
     Ok(found.into_iter().next())
@@ -251,6 +253,17 @@ pub fn keep_snapshot(
 /// Removes the copies of one kind whose cut is before `before`. Returns how many.
 pub fn drop_snapshots(db: &Connection, kind: &str, before: &str) -> Result<usize> {
     Ok(db.execute("DELETE FROM ai_snapshot WHERE cut_kind = ?1 AND cut < ?2", [kind, before])?)
+}
+
+/// Removes every copy that holds this record id, so a purged record's projected columns (a county, a birth
+/// date, a status) don't outlive it. A conversation pinned to such a copy gets `stale`. Returns how many.
+pub fn drop_snapshots_holding(db: &Connection, id: &str) -> Result<usize> {
+    Ok(db.execute("DELETE FROM ai_snapshot WHERE instr(projections, ?1) > 0", [format!("\"{id}\"")])?)
+}
+
+/// Removes every copy, for a device where neither the assistant nor the weekly insights are on.
+pub fn drop_all_snapshots(db: &Connection) -> Result<usize> {
+    Ok(db.execute("DELETE FROM ai_snapshot", [])?)
 }
 
 /// Whether a live record of a record table has this id.
@@ -431,7 +444,7 @@ pub fn labels(db: &Connection, kind: &str, ids: &[String]) -> Result<Vec<(String
         "customer" => "SELECT name AS label FROM customer WHERE id = ?1 AND deleted_at IS NULL",
         "policy" => {
             "SELECT p.plan_name || ', ' || c.name AS label FROM policy p JOIN customer c ON c.id = p.customer_id
-             WHERE p.id = ?1 AND p.deleted_at IS NULL"
+             WHERE p.id = ?1 AND p.deleted_at IS NULL AND c.deleted_at IS NULL"
         }
         "task" => "SELECT title AS label FROM task WHERE id = ?1 AND deleted_at IS NULL",
         "event" => "SELECT name AS label FROM event WHERE id = ?1 AND deleted_at IS NULL",
@@ -464,6 +477,26 @@ mod tests {
             .unwrap();
         batch.commit(None).unwrap();
         id
+    }
+
+    #[test]
+    fn a_policy_label_never_names_a_customer_in_trash() {
+        let mut db = memory();
+        let batch = Batch::begin(&mut db, "Add").unwrap();
+        let who = batch.create("customer", row! { "name" => "Synthetic Trashed" }).unwrap();
+        let row = row! {
+            "customer_id" => who, "plan_name" => "Example Gold", "plan_type" => "Medicare Advantage",
+            "carrier" => "Example Health", "status" => "active",
+        };
+        let policy = batch.create("policy", row).unwrap();
+        batch.commit(None).unwrap();
+        let ids = [policy.clone()];
+        assert_eq!(
+            labels(&db, "policy", &ids).unwrap(),
+            [(policy, "Example Gold, Synthetic Trashed".into())]
+        );
+        db.execute("UPDATE customer SET deleted_at = 1 WHERE id = ?1", [&who]).unwrap();
+        assert_eq!(labels(&db, "policy", &ids).unwrap(), Vec::<(String, String)>::new());
     }
 
     #[test]

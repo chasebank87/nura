@@ -168,7 +168,7 @@ fn without_markup(text: &str) -> String {
 
 /// Cleans public text before it can go out: control and direction characters and markup are removed,
 /// whitespace is collapsed, and the length is capped. The result is marked untrusted when sent.
-pub fn sanitize(kind: Public, text: &str) -> RefText {
+pub(in crate::ai) fn sanitize(kind: Public, text: &str) -> RefText {
     let visible: String = text
         .chars()
         .filter(|c| !invisible(*c))
@@ -960,6 +960,12 @@ mod tests {
                 "warnings": [{ "code": "unknown_county", "count": { "lt": 11 } }]
             })
         );
+    }
+
+    #[test]
+    fn every_prefix_is_listed_once() {
+        let listed: std::collections::BTreeSet<&str> = Prefix::ALL.iter().map(|p| p.text()).collect();
+        assert_eq!(listed.len(), Prefix::ALL.len(), "a prefix is listed twice");
     }
 
     #[test]

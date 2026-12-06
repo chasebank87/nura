@@ -65,7 +65,7 @@ impl Form {
             Form::Category => Some(&["ma", "mapd", "pdp", "supplement", "ltc", "other"]),
             Form::PersonCategory => Some(&["ma", "mapd", "pdp", "supplement", "other"]),
             Form::CapacityBand => Some(&["under_11", "11_25", "26_50", "over_50", "none"]),
-            Form::ProofState => Some(&["valid", "expiring_30_days", "none"]),
+            Form::ProofState => Some(&["valid", "expiring_30_days", "expired", "date_unknown", "none"]),
             _ => None,
         }
     }
@@ -75,6 +75,7 @@ impl Form {
         (self == Form::Money).then_some(COMMISSION)
     }
 
+    /// Whether two forms may be dimensions of one breakdown. `NEVER_TOGETHER` lists the pairs that can't.
     pub fn can_share_breakdown(self, other: Form) -> bool {
         !NEVER_TOGETHER.iter().any(|&(a, b)| (a, b) == (self, other) || (b, a) == (self, other))
     }

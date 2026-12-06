@@ -18,7 +18,7 @@ use super::{
     agg::{self, Ask, Axis, Data, Exact, Ledger, Link, Unit, When},
     compliance::{self, AEP, MA_OEP},
     outbound::Detector,
-    project::{ACTIVITIES, CMS_AREAS, CMS_DATASETS, CMS_DETAILS, CMS_FIGURES, CMS_PLANS, CUSTOMERS, PROOFS},
+    project::{ACTIVITIES, CMS_AREAS, CMS_DATASETS, CMS_FIGURES, CMS_PLANS, CMS_TYPES, CUSTOMERS, PROOFS},
     tools::book::Book,
     wire::{Dim, Fips, Period, Status},
 };
@@ -143,10 +143,31 @@ struct Facts<'b> {
     book: &'b Book,
     /// The last day of contact with each customer.
     contact: BTreeMap<String, NaiveDate>,
-    /// The newest Scope of Appointment date of each customer.
-    proofs: BTreeMap<String, NaiveDate>,
+    /// Each customer's Scopes of Appointment.
+    proofs: BTreeMap<String, Proofs>,
     /// Each customer's contact permission.
     permission: BTreeMap<String, String>,
+}
+
+/// A customer's Scopes of Appointment: the newest dated one, and whether any has no readable date.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ai) struct Proofs {
+    pub(in crate::ai) newest: Option<NaiveDate>,
+    pub(in crate::ai) undated: bool,
+}
+
+/// A customer's Scope of Appointment state on `day`, one of `egress::Form::ProofState`'s values
+/// (`tools.md` §6.1). A scope is valid for 12 months from its date (42 CFR 422.2264(c)(3)); it is
+/// `expiring_30_days` when that ends within 30 days. When the newest dated scope has expired, an undated
+/// one makes the state `date_unknown`, since it might still be valid.
+pub(in crate::ai) fn proof_state(proofs: Option<Proofs>, day: NaiveDate) -> &'static str {
+    let Some(proofs) = proofs else { return "none" };
+    match proofs.newest.and_then(|d| d.checked_add_months(Months::new(12))) {
+        Some(ends) if day <= ends && ends < day + Days::new(30) => "expiring_30_days",
+        Some(ends) if day <= ends => "valid",
+        Some(_) if !proofs.undated => "expired",
+        _ => "date_unknown",
+    }
 }
 
 impl<'b> Facts<'b> {
@@ -171,12 +192,14 @@ impl<'b> Facts<'b> {
                 *last = (*last).max(on);
             }
         }
-        let mut proofs: BTreeMap<String, NaiveDate> = BTreeMap::new();
+        let mut proofs: BTreeMap<String, Proofs> = BTreeMap::new();
         for row in copy.rows(&PROOFS) {
+            let Some(who) = text(row, &PROOFS, "customer_id") else { continue };
             let on = text(row, &PROOFS, "date").as_deref().and_then(parse_date);
-            if let (Some(who), Some(on)) = (text(row, &PROOFS, "customer_id"), on) {
-                let last = proofs.entry(who).or_insert(on);
-                *last = (*last).max(on);
+            let held = proofs.entry(who).or_default();
+            match on {
+                Some(on) => held.newest = held.newest.max(Some(on)),
+                None => held.undated = true,
             }
         }
         let permission = copy
@@ -537,7 +560,7 @@ fn public(db: &Connection, year: i32, key: &PlanKey) -> Result<Option<Public>> {
         t
     };
     let Some(plan) = CMS_PLANS.read_where(db, &tests(None))?.into_iter().next() else { return Ok(None) };
-    let detail = CMS_DETAILS.read_where(db, &tests(None))?.into_iter().next();
+    let detail = CMS_TYPES.read_where(db, &tests(None))?.into_iter().next();
     let figure = |name: &str| -> Result<Option<i64>> {
         let row = CMS_FIGURES.read_where(db, &tests(Some(("figure", name))))?.into_iter().next();
         Ok(row
@@ -551,7 +574,7 @@ fn public(db: &Connection, year: i32, key: &PlanKey) -> Result<Option<Public>> {
         .collect();
     Ok(Some(Public {
         premium: int(&plan, &CMS_PLANS, "premium"),
-        plan_type: detail.and_then(|d| texts(&d, &CMS_DETAILS, "plan_type")),
+        plan_type: detail.and_then(|d| texts(&d, &CMS_TYPES, "plan_type")),
         moop: figure("moop_in")?,
         stars: figure("stars_overall")?,
         counties,
@@ -578,9 +601,12 @@ fn renewal_exposure(db: &Connection, f: &Facts, r: &mut Releaser) -> Result<Opti
             let now = public(db, i32::from(y), &key)?;
             let next = public(db, year + 1, &key)?;
             let county = held.customer.as_deref().and_then(|c| homes.get(c).copied());
+            // A plan only leaves when it is in this year's data. An id that matches no plan this year,
+            // such as a mistyped one, says nothing about next year.
             let why = match (now, next) {
-                (_, None) => Some("leaves"),
-                (_, Some(n))
+                (None, _) => None,
+                (Some(_), None) => Some("leaves"),
+                (Some(_), Some(n))
                     if county
                         .is_some_and(|c| !n.counties.is_empty() && !n.counties.contains(&c.to_string())) =>
                 {
@@ -806,13 +832,11 @@ fn capital(text: String) -> String {
 /// Detector 6: Scopes of Appointment that expire in the next 30 days, and clients without contact
 /// permission.
 fn consent_and_scope(f: &Facts, r: &mut Releaser) -> Option<Draft> {
-    let until = f.day + Days::new(30);
     let mut pop = vec![];
     let (mut expiring, mut unasked) = (vec![], vec![]);
     for person in &f.book.people {
         let mut item = Item::new(Some(&person.id), vec![]);
-        let expires = f.proofs.get(&person.id).and_then(|d| d.checked_add_months(Months::new(12)));
-        if expires.is_some_and(|e| f.day <= e && e < until) {
+        if proof_state(f.proofs.get(&person.id).copied(), f.day) == "expiring_30_days" {
             item.terms.push("soa=expiring_30_days".to_owned());
             expiring.push(person.id.clone());
         }

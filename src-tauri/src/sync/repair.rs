@@ -59,12 +59,12 @@ pub enum Loss {
 }
 
 impl Loss {
-    /// The clock that the repair moves.
-    pub fn register(self) -> &'static str {
+    /// The clocks that the repair moves. A rename also keeps the old name in `former`.
+    pub fn registers(self) -> &'static [&'static str] {
         match self {
-            Loss::Trash => "trash",
-            Loss::Unflag => "is_primary",
-            Loss::Rename => "handle",
+            Loss::Trash => &["trash"],
+            Loss::Unflag => &["is_primary"],
+            Loss::Rename => &["handle", "former"],
         }
     }
 }
@@ -119,9 +119,11 @@ pub fn make_room(
                     Ok(())
                 }
                 Loss::Rename => {
+                    // The old name stays in `former`: messages written before sync use it for this row,
+                    // and others for the winner, so it resolves to neither from now on.
                     let name = records::assistant::free_handle(tx, &row, &rival)?;
                     tx.execute(
-                        "UPDATE ai_handle SET handle = ?2, version = version + 1 WHERE id = ?1",
+                        "UPDATE ai_handle SET former = handle, handle = ?2, version = version + 1 WHERE id = ?1",
                         [&rival, &name],
                     )?;
                     Ok(())
@@ -372,7 +374,7 @@ pub fn arrived(tx: &Connection, table: &str, row_id: &str) -> Result<()> {
 
 /// Gives the row the loss it took in `make_room` a clock of this device, so it goes to the others.
 pub fn restamp_loss(tx: &Connection, table: &str, id: &str, loss: Loss) -> Result<()> {
-    in_batch(tx, &batch_of(table, id), REPAIRED, || restamp(tx, table, id, &[loss.register()]))
+    in_batch(tx, &batch_of(table, id), REPAIRED, || restamp(tx, table, id, loss.registers()))
 }
 
 /// Keeps a row that an expiry purge from another device would remove while a record here uses it. Its

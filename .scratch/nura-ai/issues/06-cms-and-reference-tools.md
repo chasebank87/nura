@@ -94,3 +94,9 @@ Deviations and readings:
 - `geo_lookup` by name matches the normalized county name, in one state or all.
 - Each list has at most 50 plans with a count cell for the full number.
 
+
+2026-12-06, phase 0 review fixes:
+- `plans_in_area` refuses an `is` filter whose value isn't one of yes, no, none or not_covered, and an empty `plan_type` or `carrier`.
+- `max` and `min` compare dollar amounts and stars. Both keep a plan whose value is a coinsurance percent, as they keep an unknown value, because a percent can't be compared with a dollar limit.
+- `lost_figures` uses a new `Unit::Figures`. The `plan_service_area` count leaves out county codes the county list doesn't know, so it matches the listed counties and states.
+- Skipped: number coercion (JSON numbers are finite, and a huge limit only keeps every plan), the 422.62 citation (needs a legal check), and `data_freshness` reading whole rows to count them.

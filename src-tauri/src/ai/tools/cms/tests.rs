@@ -510,6 +510,8 @@ fn a_typed_zip_works_without_a_person_and_is_refused_once_there_is_one() {
 #[test]
 fn plan_service_area_lists_counties_and_their_count() {
     let mut db = loaded();
+    // A county code the list doesn't know counts nowhere, so the count matches what is listed.
+    fixture::area(&db, 2027, ["H0001", "001", "000"], "99999");
     let talk = conversation(&mut db);
     let out = run(&mut db, &talk, "plan_service_area", json!({ "plan_id": "H0001-001-000", "year": 2027 }));
     let data = &out["data"];
@@ -680,6 +682,60 @@ fn data_freshness_lists_the_years_and_pending_reviews_but_never_the_states() {
     let pending = &download["pending_reviews"][0];
     assert!(pending["id"].as_str().unwrap().starts_with("cr_"));
     assert_eq!((&pending["lost_plans"]["value"], &pending["loses_pbp"]), (&json!(3), &json!(true)));
+    let lost = pending["lost_figures"]["id"].as_str().unwrap();
+    let entry = HandleMap::new(&talk).resolve(&db, lost, Prefix::Figure).unwrap();
+    let Target::Figure(figure) = entry.target else { panic!("{lost}") };
+    assert_eq!(figure.unit, "figures", "lost figures aren't plans");
     let text = out.to_string();
     assert!(!text.contains("states") && !text.contains("CANARY_SOURCE_FILE"));
+}
+
+#[test]
+fn an_is_filter_outside_the_four_kinds_or_empty_filter_text_is_invalid_input() {
+    let mut db = loaded();
+    let talk = conversation(&mut db);
+    let with = |filter: Value| json!({ "county_fips": WARREN, "year": 2027, "figure_filters": [filter] });
+    for value in [json!("foo"), json!("amount"), json!("unknown")] {
+        let out = run(
+            &mut db,
+            &talk,
+            "plans_in_area",
+            with(json!({ "figure": "drugs", "op": "is", "value": value })),
+        );
+        assert_eq!(out, json!({ "status": "error", "error": "invalid_input" }), "{value}");
+    }
+    let yes =
+        run(&mut db, &talk, "plans_in_area", with(json!({ "figure": "drugs", "op": "is", "value": "yes" })));
+    assert_eq!(yes["status"], "ok");
+    let bad = [
+        json!({ "county_fips": WARREN, "year": 2027, "filters": { "carrier": "" } }),
+        json!({ "county_fips": WARREN, "year": 2027, "filters": { "plan_type": "" } }),
+    ];
+    for args in bad {
+        let out = run(&mut db, &talk, "plans_in_area", args.clone());
+        assert_eq!(out, json!({ "status": "error", "error": "invalid_input" }), "{args}");
+    }
+}
+
+#[test]
+fn max_and_min_compare_dollars_and_stars_and_keep_a_percent_alike() {
+    use super::{Stored, at_least, at_most};
+    let value = |kind: &str, low: i64| Stored {
+        kind: kind.into(),
+        low: Some(low),
+        high: None,
+        per: None,
+        days: None,
+        note: None,
+    };
+    // A $20 limit, in cents. A 50% coinsurance is stored as 5000 and can't be compared with dollars.
+    let (copay_25, copay_10, coins_50, coins_10) =
+        (value("amount", 2500), value("amount", 1000), value("percent", 5000), value("percent", 1000));
+    assert!(!at_most(&copay_25, Some(2000)) && at_most(&copay_10, Some(2000)));
+    assert!(at_least(&copay_25, Some(2000)) && !at_least(&copay_10, Some(2000)));
+    for coins in [&coins_50, &coins_10] {
+        assert!(at_most(coins, Some(2000)) && at_least(coins, Some(2000)), "{coins:?}");
+    }
+    // Stars, in tenths, both ways.
+    assert!(!at_most(&value("stars", 45), Some(40)) && at_least(&value("stars", 45), Some(40)));
 }

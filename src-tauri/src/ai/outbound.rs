@@ -149,13 +149,10 @@ enum Body<'a> {
     WebResearch { research: &'a ResearchArgs },
 }
 
-/// The bytes of one request body. Only `build` makes one, so the transport can send nothing else.
-///
-/// Code outside this module can't make one:
-///
-/// ```compile_fail
-/// let body = nura_lib::ai::outbound::Outbound { bytes: b"{}".to_vec() };
-/// ```
+/// The bytes of one request body. Only `build` makes one, so the transport can send nothing else. Its
+/// field is private, and `privacy::only_the_outbound_file_makes_an_outbound_body` fails if another file
+/// writes `Outbound {`. (A compile-fail doc test can't show this: `ai` is a private module, so any path
+/// to it from a doc test fails to compile whatever the field's visibility.)
 #[derive(Debug)]
 pub struct Outbound {
     bytes: Vec<u8>,

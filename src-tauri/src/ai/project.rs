@@ -56,7 +56,12 @@ pub const ON_DEVICE: &[(&str, &str, &str)] = &[
     ("event_policy", "is_primary", "to total commission from the event a policy counts for"),
     ("event_outcome", "created_at", "to find an event's newest outcome"),
     ("status_history", "created_at", "to put steps entered at the same time in order"),
-    ("appointment_proof", "date", "whether a Scope of Appointment expires within 30 days, for the digest"),
+    ("appointment_proof", "date", "a Scope of Appointment's state: valid, expiring, expired or undated"),
+    ("cms_plan_detail", "plan_year", "to find a policy's plan in the CMS data of its year"),
+    ("cms_plan_detail", "contract", "to find a policy's plan by its CMS id"),
+    ("cms_plan_detail", "plan", "to find a policy's plan by its CMS id"),
+    ("cms_plan_detail", "segment", "to find a policy's plan by its CMS id"),
+    ("cms_plan_detail", "drugs", "whether a policy's plan covers drugs, which puts it in MA or MAPD"),
 ];
 
 /// Whether a `Local` column may be read for use on the device: a record id, a link to one, or a column in
@@ -213,7 +218,27 @@ pub const CMS_AREAS: Projection = Projection {
     local: &[],
 };
 
-/// The plan type, special needs type and drug coverage of each public CMS plan.
+/// The CMS plan of each policy, for book aggregates: its special needs type as a dimension. The plan's
+/// key and drug coverage are read on the device to find and place it. A read that joins a policy to its
+/// CMS plan uses this, never `CMS_DETAILS`, whose `Reference` use of `snp_type` would let one person's
+/// special needs type go out as a row.
+pub const HELD_PLANS: Projection = Projection {
+    table: "cms_plan_detail",
+    columns: &["snp_type"],
+    use_: Purpose::Aggregate,
+    local: &["plan_year", "contract", "plan", "segment", "drugs"],
+};
+
+/// The plan type of each public CMS plan, without its special needs type. Reads beside the book use it.
+pub const CMS_TYPES: Projection = Projection {
+    table: "cms_plan_detail",
+    columns: &["plan_year", "contract", "plan", "segment", "plan_type"],
+    use_: Purpose::Reference,
+    local: &[],
+};
+
+/// The plan type, special needs type and drug coverage of each public CMS plan. Only the CMS tools read
+/// it; no file that reads the book may (a source test in `privacy.rs` checks).
 pub const CMS_DETAILS: Projection = Projection {
     table: "cms_plan_detail",
     columns: &["plan_year", "contract", "plan", "segment", "plan_type", "snp_type", "drugs", "pbp"],
@@ -267,6 +292,8 @@ pub const ALL: &[Projection] = &[
     CMS_PLANS,
     CMS_AREAS,
     CMS_DETAILS,
+    HELD_PLANS,
+    CMS_TYPES,
     CMS_FIGURES,
     CMS_DATASETS,
 ];
@@ -533,6 +560,23 @@ mod tests {
             CMS_AREAS.read_where(&db, &[("plan_year", Value::Integer(2027))]).unwrap(),
             Vec::<Vec<Value>>::new()
         );
+    }
+
+    #[test]
+    fn snp_type_goes_out_as_rows_only_from_the_cms_tools_projection() {
+        let reads: Vec<(&str, Purpose)> = ALL
+            .iter()
+            .filter(|p| p.columns.contains(&"snp_type") || p.local.contains(&"snp_type"))
+            .map(|p| (p.table, p.use_))
+            .collect();
+        assert_eq!(reads, [("cms_plan_detail", Purpose::Reference), ("cms_plan_detail", Purpose::Aggregate)]);
+        assert_eq!(CMS_DETAILS.use_, Purpose::Reference);
+        assert_eq!(HELD_PLANS.use_, Purpose::Aggregate);
+        assert!(!CMS_TYPES.columns.contains(&"snp_type"));
+        assert_eq!(HELD_PLANS.problems(), Vec::<String>::new());
+        // Read for rows beside a policy, the key and drug columns are refused on the device.
+        let joined = Projection { use_: Purpose::Reference, ..HELD_PLANS };
+        assert_eq!(joined.problems().len(), HELD_PLANS.local.len());
     }
 
     #[test]

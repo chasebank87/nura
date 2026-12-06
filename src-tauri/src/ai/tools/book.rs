@@ -23,7 +23,7 @@ use crate::{
         handles::{HandleError, Set, Target},
         outbound::Sent,
         project::{
-            ATTENDEES, CMS_DATASETS, CMS_DETAILS, CMS_PLANS, CUSTOMERS, EVENT_POLICIES, EVENTS, OUTCOMES,
+            ATTENDEES, CMS_DATASETS, CMS_PLANS, CUSTOMERS, EVENT_POLICIES, EVENTS, HELD_PLANS, OUTCOMES,
             PLAN_TYPES, PLANS, POLICIES, Projection, RESIDUALS, STATUS_STEPS, TASKS, Where,
         },
         wire::{
@@ -253,9 +253,9 @@ fn cms_plan(
     if let Some(segment) = parts.get(2) {
         tests.push(("segment", Sql::Text((*segment).to_owned())));
     }
-    let found = CMS_DETAILS.read_where(db, &tests)?;
+    let found = HELD_PLANS.read_where(db, &tests)?;
     let [row] = &found[..] else { return Ok(None) };
-    let at = |c: &str| CMS_DETAILS.at(c).and_then(|i| row.get(i));
+    let at = |c: &str| HELD_PLANS.at(c).and_then(|i| row.get(i));
     let part = |c: &str| match at(c) {
         Some(Sql::Text(t)) => t.clone(),
         _ => String::new(),
@@ -1082,7 +1082,9 @@ fn check_dims(config: Config, by: &[Axis], filters: &[Dim]) -> Option<Code> {
     (config.restricted && county).then_some(Code::OffInRestrictedConfig)
 }
 
-/// Warnings for the people a breakdown by area or age band can't place.
+/// Warnings for the people a breakdown by area or age band can't place. The count is of the whole book,
+/// not of the breakdown's population: a population count would equal the breakdown's unknown cell without
+/// going through the ledger, so it could show a cell that secondary suppression hid.
 fn gaps(book: &Book, by: &[Axis], base: u64) -> Vec<Warning> {
     let mut out = vec![];
     if by.iter().any(|a| matches!(a, Axis::County | Axis::State)) {
@@ -2545,7 +2547,8 @@ struct Tally {
     cost: i64,
     commission: i64,
     owners: BTreeSet<String>,
-    /// Its cells need 11 attendees: a meeting, or a venue used only by meetings.
+    /// Its cells need 11 attendees: a meeting, a group or total that holds one, or a venue used only by
+    /// meetings.
     strict: bool,
     basis: Option<Basis>,
 }
@@ -2560,6 +2563,8 @@ impl Tally {
         self.cost += other.cost;
         self.commission += other.commission;
         self.owners.extend(other.owners.iter().cloned());
+        // A group that holds a meeting needs 11 attendees, or the meeting's figures would show in it.
+        self.strict |= other.strict;
     }
 
     /// The people behind a figure: each attendee is one, a policy's are its customers, and an event count
@@ -2692,14 +2697,11 @@ fn event_performance(ctx: &Ctx, input: Value) -> Result<Sent> {
         };
         let first = groups.len();
         let entry = groups.entry(key).or_insert_with(|| (Some(dim), Tally::default(), first));
-        let strict = match a.by {
-            None | Some(EventBy::EventKind) => tally.strict,
-            Some(EventBy::Venue) => e.venue.as_ref().is_some_and(|v| meetings_only.contains(v)),
-            Some(EventBy::Weekday) => false,
-        };
         let basis = tally.basis;
         entry.1.add(&tally);
-        entry.1.strict = strict;
+        if matches!(a.by, Some(EventBy::Venue)) {
+            entry.1.strict = e.venue.as_ref().is_some_and(|v| meetings_only.contains(v));
+        }
         entry.1.basis = if a.by.is_none() { basis } else { None };
     }
     // Rows in the order their first event came.

@@ -84,3 +84,10 @@ Deviations and readings:
 - `sanitize()` also removes Unicode tag characters (U+E0000 to U+E007F), interlinear annotation marks and U+180E. Tag characters can spell hidden instructions.
 - Left open: `sanitize()` takes any `&str`, so the type doesn't prove a `RefText` came from public data. Tickets that read `cms_*`, counties or news should call it only on those reads.
 - Left open: the SQL check keeps queries out of `src/ai/`, but nothing yet stops `src/ai/` from calling a `records::` reader that returns a whole row.
+
+2026-12-06, phase 0 review fixes:
+- `sanitize()` is `pub(in crate::ai)`. `privacy::only_reference_reads_are_sanitized` lists each call outside tests (CMS names, county names, the CMS source label), so a new call needs review.
+- `privacy::ai_reaches_records_only_through_listed_modules` lists the `records` items `src/ai/` may name. Modules that read whole records, such as `customers` or `reports`, and `money::load` fail it.
+- The compile-fail doc test on `Outbound` is gone, because it passed for the wrong reason. The source test now also checks that `Outbound`'s field is private.
+- The `Cell` maker check catches a turbofish call (`Cell::<T>::released(`).
+- Still open (Low): `Sent::of` writes `Null` on a serialization error, `sanitize()` doesn't decode HTML entities, and a `Year` can still carry 0 to 99.

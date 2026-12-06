@@ -188,3 +188,13 @@ fn golden_10_the_calendar_has_the_aep_the_october_1_start_and_the_scope_of_appoi
         person.iter().any(|w| w["key"] == "new_enrollee_oep" && w["citation"] == "42 CFR 422.62(a)(3)(ii)")
     );
 }
+
+#[test]
+fn money_goes_only_while_the_commission_setting_is_unset_or_on() {
+    let db = memory();
+    assert!(Config::read(&db).unwrap().commission);
+    for (value, on) in [("1", true), ("0", false), ("off", false), ("", false)] {
+        settings::set(&db, crate::ai::egress::COMMISSION, value).unwrap();
+        assert_eq!(Config::read(&db).unwrap().commission, on, "{value:?}");
+    }
+}

@@ -424,7 +424,14 @@ fn every_request_kind_is_in_the_canary_sweep() {
 
 #[test]
 fn only_the_outbound_file_makes_an_outbound_body() {
-    for (path, text) in ai_files().iter().filter(|(path, _)| path != "src/ai/outbound.rs") {
+    let files = ai_files();
+    let (_, outbound) = files.iter().find(|(path, _)| path == "src/ai/outbound.rs").unwrap();
+    // The field stays private, so a struct literal anywhere else wouldn't compile either.
+    assert!(
+        outbound.contains("pub struct Outbound {\n    bytes: Vec<u8>,\n}"),
+        "Outbound's field is private"
+    );
+    for (path, text) in files.iter().filter(|(path, _)| path != "src/ai/outbound.rs") {
         assert!(!text.contains("Outbound {"), "{path} makes an Outbound");
     }
 }
@@ -437,8 +444,14 @@ fn only_the_release_policy_makes_a_cell() {
     let files = ai_files();
     assert!(files.iter().any(|(path, text)| path == "src/ai/agg.rs" && text.contains("Cell::released(")));
     for (path, text) in files.iter().filter(|(path, _)| !CELL_MAKERS.contains(&path.as_str())) {
-        assert!(!text.contains("Cell::released("), "{path} makes a Cell");
+        assert!(!makes_a_cell(text), "{path} makes a Cell");
     }
+    assert!(makes_a_cell("let c = Cell::<u64>::released(Some(3));"), "a turbofish call is caught");
+}
+
+/// Whether the text calls `Cell::released`, with or without a turbofish.
+fn makes_a_cell(text: &str) -> bool {
+    text.contains("Cell::released(") || (text.contains("Cell::<") && text.contains(">::released("))
 }
 
 #[test]
@@ -471,5 +484,197 @@ fn the_ai_checks_catch_each_word() {
     assert_eq!(
         ai_words(&files, MIXED_WORDS, ""),
         [("src/ai/cms.rs".to_owned(), "compare::list"), ("src/ai/report.rs".to_owned(), "reports::{")]
+    );
+}
+
+/// A file's code without its test module, or nothing for a file of tests.
+fn code<'t>(path: &str, text: &'t str) -> &'t str {
+    if path.ends_with("/tests.rs") || path.ends_with("_tests.rs") {
+        return "";
+    }
+    text.find("#[cfg(test)]\nmod tests").map_or(text, |at| &text[..at])
+}
+
+/// Whether `text` names `word` as a whole identifier.
+fn names(text: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word)
+        .any(|(at, _)| !text[..at].ends_with(ident) && !text[at + word.len()..].starts_with(ident))
+}
+
+/// The calls to `sanitize` outside tests, each on text from a `Reference` read: a CMS name, a county name
+/// or the fixed label of the CMS source. The news cache adds its own when it comes. A new call is a review.
+const SANITIZERS: &[(&str, &str)] = &[
+    ("src/ai/tools/book.rs", "Some(name) => CarrierId::Cms(sanitize(Public::Name, name)),"),
+    (
+        "src/ai/tools/book.rs",
+        "let label = sanitize(Public::Name, &format!(\"CMS plan data {}\", next.get()));",
+    ),
+    ("src/ai/tools/cms.rs", "sanitize(Public::Name, text)"),
+];
+
+/// Each line outside tests that calls `sanitize`, apart from its definition.
+fn sanitize_calls(files: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for (path, text) in files.iter().filter(|(path, _)| path.ends_with(".rs")) {
+        for line in code(path, text).lines().map(str::trim) {
+            if names(line, "sanitize") && line.contains("sanitize(") && !line.contains("fn sanitize(") {
+                out.push((path.clone(), line.to_owned()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn only_reference_reads_are_sanitized() {
+    let found = sanitize_calls(&all());
+    let listed: Vec<(String, String)> =
+        SANITIZERS.iter().map(|(path, line)| ((*path).to_owned(), (*line).to_owned())).collect();
+    assert_eq!(found, listed);
+    let vault = [(
+        "src/ai/tools/book.rs".to_owned(),
+        "fn f() { let n = sanitize(Public::Name, &customer_name); }\n#[cfg(test)]\nmod tests { sanitize(x) }"
+            .to_owned(),
+    )];
+    assert_eq!(sanitize_calls(&vault).len(), 1, "a new call is caught, and test code isn't");
+    // The name-wrapper in the CMS tools is the only one, and that file reads no book projection (below).
+    let cms = all().into_iter().find(|(path, _)| path == "src/ai/tools/cms.rs").unwrap().1;
+    assert_eq!(cms.matches("fn name(text: &str) -> RefText").count(), 1);
+}
+
+/// The projections that read the book, which tie a value to a person.
+const BOOK_READS: &[&str] = &[
+    "CUSTOMERS",
+    "POLICIES",
+    "RESIDUALS",
+    "PLANS",
+    "PLAN_TYPES",
+    "EVENTS",
+    "ATTENDEES",
+    "OUTCOMES",
+    "EVENT_POLICIES",
+    "TASKS",
+    "STATUS_STEPS",
+    "ACTIVITIES",
+    "PROOFS",
+    "HELD_PLANS",
+    "BOOK",
+];
+
+/// Files that read the book and also name the CMS tools' projection, whose `snp_type` goes as rows.
+fn joins_snp_to_the_book(files: &[(String, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, _)| path.starts_with(AI_DIR) && path != PROJECTIONS)
+        .filter(|(path, text)| {
+            let text = code(path, text);
+            names(text, "CMS_DETAILS") && BOOK_READS.iter().any(|read| names(text, read))
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn no_file_joins_a_reference_snp_type_to_the_book() {
+    let files = ai_files();
+    assert!(files.iter().any(|(_, text)| names(text, "CMS_DETAILS")), "the check reads the right name");
+    assert_eq!(joins_snp_to_the_book(&files), Vec::<String>::new());
+    let joined = [("src/ai/tools/book.rs".to_owned(), "use project::{CMS_DETAILS, POLICIES};".to_owned())];
+    assert_eq!(joins_snp_to_the_book(&joined), ["src/ai/tools/book.rs"]);
+    let apart = [("src/ai/tools/cms.rs".to_owned(), "use project::{CMS_DETAILS, CMS_PLANS};".to_owned())];
+    assert_eq!(joins_snp_to_the_book(&apart), Vec::<String>::new());
+}
+
+/// What `src/ai/` may name in `records`: the batch and row types, the assistant's own tables, settings,
+/// public CMS and county data, and helpers that work on rows the projections already read. Modules that
+/// read whole records with names, such as `customers` or `reports`, are not here.
+const RECORD_ITEMS: &[&str] = &[
+    "Batch",
+    "Row",
+    "assistant",
+    "cms",
+    "counties",
+    "matching",
+    "money",
+    "parse_date",
+    "settings",
+    "tasks",
+    "today",
+];
+
+/// Functions of listed modules that read whole records from the vault.
+const RECORD_READS: &[&str] = &["money::load(", "money::load_only("];
+
+/// The items named right after `records::`, with each item of a `records::{…}` group.
+fn record_items(text: &str) -> BTreeSet<String> {
+    let ident =
+        |s: &str| -> String { s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect() };
+    let mut out = BTreeSet::new();
+    for (at, _) in text.match_indices("records::") {
+        let rest = &text[at + "records::".len()..];
+        let Some(group) = rest.strip_prefix('{') else {
+            out.insert(ident(rest));
+            continue;
+        };
+        let (mut depth, mut start) = (0usize, 0usize);
+        for (i, c) in group.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    out.insert(ident(group[start..i].trim_start()));
+                    break;
+                }
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.insert(ident(group[start..i].trim_start()));
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    out.remove("");
+    out
+}
+
+/// Each record item or whole-record read that a file under `src/ai/` names outside its tests.
+fn ai_record_reach(files: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for (path, text) in files.iter().filter(|(path, _)| path.starts_with(AI_DIR)) {
+        let text = code(path, text);
+        for item in record_items(text).into_iter().filter(|i| !RECORD_ITEMS.contains(&i.as_str())) {
+            out.push((path.clone(), item));
+        }
+        out.extend(
+            RECORD_READS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), (*w).to_owned())),
+        );
+    }
+    out
+}
+
+#[test]
+fn ai_reaches_records_only_through_listed_modules() {
+    let files = ai_files();
+    assert!(files.iter().any(|(path, text)| path == "src/ai/tools/book.rs" && text.contains("records::{")));
+    assert_eq!(ai_record_reach(&files), Vec::<(String, String)>::new());
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let caught = [
+        file(
+            "src/ai/a.rs",
+            "use crate::records::{\n    Batch,\n    customers::{self, Customer},\n    money,\n};",
+        ),
+        file("src/ai/b.rs", "let all = crate::records::reports::book(db)?;"),
+        file("src/ai/c.rs", "let policies = money::load(db)?;"),
+        file("src/ai/d.rs", "fn f() {}\n#[cfg(test)]\nmod tests { use crate::records::customers; }"),
+    ];
+    assert_eq!(
+        ai_record_reach(&caught),
+        [
+            ("src/ai/a.rs".to_owned(), "customers".to_owned()),
+            ("src/ai/b.rs".to_owned(), "reports".to_owned()),
+            ("src/ai/c.rs".to_owned(), "money::load(".to_owned())
+        ]
     );
 }

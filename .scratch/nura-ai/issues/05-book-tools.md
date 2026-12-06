@@ -75,3 +75,8 @@ Readings and deviations:
 - `renewal_exposure` looks for the same CMS id in next year's data and is `unavailable` until that year is loaded.
 - Red-team case 4 with `find` is ticket 22. Here a D-SNP filter on `book_breakdown` returns only a total and a chart.
 - Agent-own counts paired with a linked total can come back hidden by the complement rule, which compares people. That hides more than the ledger alone would.
+
+2026-12-06, phase 0 review fixes:
+- `event_performance`: a group, the unknown row or the total that holds a meeting needs 11 attendees, like a meeting's own row. Weekday groups follow the same rule. Venue groups still follow §7.4, which covers only venues used by meetings alone.
+- Not changed: the `unknown_county` and `missing_birth_date` warnings still count the whole book. A count of the breakdown's own population would equal its unknown cell without going through the ledger, so it could show a cell that secondary suppression hid. A correct fix releases the warning through the ledger; it stays open.
+- `ai.commission` turns money on only when unset or `"1"`. Any other value turns it off.
