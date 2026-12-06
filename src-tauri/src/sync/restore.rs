@@ -406,6 +406,16 @@ pub struct Restored {
     pub undoable: bool,
 }
 
+/// The last restore that finished: which swap, when, and how many rows it kept from iCloud. Read for
+/// `app_status(sync)`, which sends the time as an Age and the count as a Cell.
+pub fn last(db: &Connection) -> Result<Option<(String, i64, i64)>> {
+    Ok(db
+        .query_row("SELECT swap, at, kept FROM sync_restore WHERE id = 1 AND done = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?)
+}
+
 /// Returns a finished restore once, for the page to tell the user.
 pub fn take(db: &Connection) -> Result<Option<Restored>> {
     let found: Option<(String, String, i64, i64)> = db

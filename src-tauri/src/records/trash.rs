@@ -629,6 +629,80 @@ pub fn list(db: &Connection, now: i64) -> Result<Vec<Item>> {
     Ok(out)
 }
 
+/// The kind word a record of `table` counts as in a Trash batch. An event of kind `meeting` is `meeting`,
+/// since a meeting is with a client.
+fn kind_word(table: &str, meeting: bool) -> &'static str {
+    match table {
+        "customer" | "customer_interest" | "status_history" | "consent_history" => "customer",
+        "policy" | "policy_residual" | "policy_history" | "event_policy" => "policy",
+        "plan" => "plan",
+        "event" | "event_outcome" if meeting => "meeting",
+        "event" | "event_outcome" => "event",
+        "event_attendee" => "attendee",
+        "appointment_proof" => "soa",
+        "document" | "document_link" => "document",
+        "folder" => "folder",
+        "task" => "task",
+        "activity" => "activity",
+        "plan_type" => "plan_type",
+        "activity_type" => "activity_type",
+        _ => "conversation",
+    }
+}
+
+/// One Trash batch as the assistant counts it: every kind of record it holds, so a batch is classed by
+/// all it holds and not by its main record (`tools.md` §5.2). No title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub batch: String,
+    /// The main record's kind, as Trash shows it.
+    pub main_kind: &'static str,
+    pub main: u64,
+    /// Every kind word in the batch, sorted, each once.
+    pub kinds: Vec<&'static str>,
+    pub at: i64,
+    pub days_left: i64,
+}
+
+pub fn held(db: &Connection, now: i64) -> Result<Vec<Held>> {
+    let mut kinds: std::collections::HashMap<String, std::collections::BTreeSet<&'static str>> =
+        Default::default();
+    for table in TABLES {
+        let meeting = if *table == "event" {
+            "kind = 'meeting'"
+        } else if *table == "event_outcome" {
+            "EXISTS (SELECT 1 FROM event e WHERE e.id = event_outcome.event_id AND e.kind = 'meeting')"
+        } else {
+            "0"
+        };
+        let sql =
+            format!("SELECT DISTINCT deleted_batch, {meeting} FROM {table} WHERE deleted_batch IS NOT NULL");
+        let mut query = db.prepare(&sql)?;
+        let found = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
+        for row in found {
+            let (batch, meeting) = row?;
+            kinds.entry(batch).or_default().insert(kind_word(table, meeting));
+        }
+    }
+    Ok(list(db, now)?
+        .into_iter()
+        .map(|item| Held {
+            kinds: kinds.remove(&item.id).map(|k| k.into_iter().collect()).unwrap_or_default(),
+            main_kind: if item.kind == "event_attendee" {
+                "attendee"
+            } else if item.kind == "appointment_proof" {
+                "soa"
+            } else {
+                item.kind
+            },
+            main: item.main,
+            at: item.at,
+            days_left: item.days_left,
+            batch: item.id,
+        })
+        .collect())
+}
+
 /// Purges what has been in Trash for 30 days and returns the files to delete.
 /// A batch that something still depends on waits for a later run.
 pub fn purge_expired(db: &mut Connection, now: i64) -> Result<Vec<String>> {

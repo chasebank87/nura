@@ -536,6 +536,12 @@ pub fn derived(value: Option<f64>) -> Cell<f64> {
     Cell::released(value)
 }
 
+/// A count of customer-linked app state that no ledger key shares, such as damaged documents in a backup
+/// or sync issues of one kind: zero and 11 and up go as they are, 1 to 10 are hidden.
+pub fn under_k(count: u64) -> Cell<u64> {
+    Cell::released((!small(count)).then_some(count))
+}
+
 /// A figure from public data, such as a CMS premium or a count of public plans. No customer is behind it,
 /// so k and the ledger don't apply.
 pub fn public<T: Figure>(value: T) -> Cell<T> {

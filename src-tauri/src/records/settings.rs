@@ -79,15 +79,15 @@ pub fn passphrase_confirmed(db: &Connection) -> Result<()> {
 
 #[derive(Serialize, PartialEq, Debug)]
 pub struct Prefs {
-    show_nura: bool,
-    celebrations: bool,
-    motion: bool,
-    cards: bool,
-    theme: String,
-    idle_minutes: u64,
-    lock_grace: u64,
-    passphrase_confirmed: Option<u64>,
-    passphrase_due: bool,
+    pub show_nura: bool,
+    pub celebrations: bool,
+    pub motion: bool,
+    pub cards: bool,
+    pub theme: String,
+    pub idle_minutes: u64,
+    pub lock_grace: u64,
+    pub passphrase_confirmed: Option<u64>,
+    pub passphrase_due: bool,
 }
 
 pub fn prefs(db: &Connection, now: u64) -> Result<Prefs> {

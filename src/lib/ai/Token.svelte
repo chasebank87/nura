@@ -15,7 +15,7 @@
     | { kind: "tap"; text: string }
     | { kind: "figure"; figure: { text: string } }
     | { kind: "source"; chip: { label: string } }
-    | { kind: "in_trash" | "missing" | "refused"; text: string };
+    | { kind: "in_trash" | "missing" | "elsewhere" | "refused"; text: string };
   let { conversation, token, bold = false, onset }: { conversation: string; token: string; bold?: boolean; onset: (handle: string) => void } = $props();
 
   const bare = $derived(/^s_[a-z2-7]{6}$/.test(token) ? token : "");

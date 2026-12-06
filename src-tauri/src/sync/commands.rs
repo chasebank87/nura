@@ -541,3 +541,39 @@ pub async fn sync_recovery_restore(shared: App<'_>, passphrase: String) -> Resul
     })
     .await
 }
+
+/// Sync state for tests of what the assistant reads, written straight into the tables sync keeps.
+#[cfg(test)]
+pub mod testing {
+    use rusqlite::Connection;
+
+    /// A row changed here that waits to be sent.
+    pub fn pending(db: &Connection, table: &str, row: &str) {
+        db.execute("INSERT OR REPLACE INTO sync_row (tbl, row_id, dirty) VALUES (?1, ?2, 1)", [table, row])
+            .unwrap();
+    }
+
+    /// A fetched record that can't apply yet, `ahead` or `waiting`.
+    pub fn park(db: &Connection, table: &str, row: &str, reason: &str, at: i64) {
+        db.execute(
+            "INSERT INTO sync_parked (tbl, row_id, reason, record, at) VALUES (?1, ?2, ?3, x'00', ?4)",
+            rusqlite::params![table, row, reason, at],
+        )
+        .unwrap();
+    }
+
+    /// Something sync did on its own.
+    pub fn notice(db: &Connection, kind: &str, table: &str, row: &str, at: i64) {
+        db.execute(
+            "INSERT INTO sync_notice (kind, tbl, row_id, at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![kind, table, row, at],
+        )
+        .unwrap();
+    }
+
+    /// A row with parts from a newer build.
+    pub fn unknown(db: &Connection, table: &str, row: &str) {
+        db.execute("INSERT INTO sync_unknown (tbl, row_id, kept) VALUES (?1, ?2, x'00')", [table, row])
+            .unwrap();
+    }
+}

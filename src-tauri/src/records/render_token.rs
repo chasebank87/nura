@@ -29,7 +29,7 @@ use crate::{
     ai::{
         figures::{self, CANT_SHOW, Chip, Results, Shown},
         handles::{HandleError, HandleMap, Set, Target},
-        tools::kinds,
+        tools::{app, kinds},
         wire::{Prefix, RowRef},
     },
     app::{App, read},
@@ -99,6 +99,10 @@ pub enum Rendered {
     Missing {
         text: &'static str,
     },
+    /// Device state that another device asked for (`tools.md` §3.6).
+    Elsewhere {
+        text: &'static str,
+    },
     /// An unknown handle, kind, hop or field, or a field that is never shown.
     Refused {
         text: &'static str,
@@ -106,6 +110,7 @@ pub enum Rendered {
 }
 
 pub const IN_TRASH: &str = "In Trash";
+pub const ELSEWHERE: &str = "Shown on the device that asked";
 pub const MISSING: &str = "Not on this device";
 pub const TAP: &str = "Tap to show";
 pub const REVEAL: &str = "Open profile to reveal";
@@ -969,6 +974,44 @@ pub fn render_with(db: &Connection, conversation: &str, token: &str, reveal: boo
     record(db, rec, &id, &parts[1..], untrusted)
 }
 
+/// `⟦app.topic.field⟧`: this device's state, with no handle (`tools.md` §3.5). It renders on the device
+/// whose call asked for that topic, and says so on any other. A topic no call of the conversation asked
+/// for renders "Nura can't show that". Only exact values the page already shows come back: times, the
+/// folder path, queue sizes and file counts.
+pub fn app_token(
+    db: &Connection,
+    conversation: &str,
+    token: &str,
+    device: &dyn app::Device,
+) -> Result<Rendered> {
+    let parts: Vec<&str> = token.split('.').collect();
+    let [_, topic, field] = parts[..] else { return Ok(refused()) };
+    let Some((tool, named)) = app::asked_by(topic) else { return Ok(refused()) };
+    let mut askers: Vec<String> = vec![];
+    for m in assistant::messages(db, conversation)?.into_iter().filter(|m| m.role == "tool") {
+        for part in m.parts["parts"].as_array().into_iter().flatten() {
+            let topic_matches = named.is_none_or(|t| part["result"]["data"]["topic"] == t.name());
+            if part["part"] == "result"
+                && part["tool"] == tool
+                && topic_matches
+                && part["result"]["status"] == "ok"
+            {
+                askers.push(part["device"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+    }
+    if askers.is_empty() {
+        return Ok(refused());
+    }
+    if !askers.contains(&super::ai_sent::device(db)?) {
+        return Ok(Rendered::Elsewhere { text: ELSEWHERE });
+    }
+    Ok(match app::display(db, device, topic, field)? {
+        Some(text) => Rendered::Value { text, source: None },
+        None => refused(),
+    })
+}
+
 /// Renders one token of a conversation for the chat panel. `reveal` is a tap on a value that waits.
 #[tauri::command]
 pub async fn ai_render_token(
@@ -977,6 +1020,10 @@ pub async fn ai_render_token(
     token: String,
     reveal: Option<bool>,
 ) -> Result<Rendered> {
+    if token.starts_with("app.") {
+        let device = app::Live::of(&shared);
+        return read(&shared, move |db| app_token(db, &conversation, &token, &device)).await;
+    }
     read(&shared, move |db| render_with(db, &conversation, &token, reveal.unwrap_or(false))).await
 }
 

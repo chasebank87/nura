@@ -188,6 +188,24 @@ fn anything_due(db: &Connection, day: NaiveDate) -> Result<bool> {
     )?)
 }
 
+/// The saved reminder settings, for `app_status(reminders)`.
+pub fn prefs(db: &Connection) -> Result<Prefs> {
+    load(db)
+}
+
+/// Whether the plan for now leaves timed reminders out, because more are due than the system keeps.
+pub fn capped(db: &Connection, now: NaiveDateTime) -> Result<bool> {
+    let prefs = load(db)?;
+    let plan = plan(db, &prefs, now)?;
+    Ok(plan.notices.iter().filter(|n| n.body == TIMED).count() >= MAX_TIMED)
+}
+
+/// What the system allows: `unavailable`, `ask`, `denied` or `allowed`. Asks Swift, which answers at once
+/// for a state already known.
+pub fn permission() -> &'static str {
+    state(unsafe { ns_notify_state() })
+}
+
 fn load(db: &Connection) -> Result<Prefs> {
     let text: Option<String> =
         db.query_row("SELECT value FROM setting WHERE name = 'reminders'", [], |r| r.get(0)).optional()?;

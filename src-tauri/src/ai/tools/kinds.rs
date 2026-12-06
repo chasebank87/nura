@@ -1249,7 +1249,7 @@ impl Records {
 /// the filters only, to keep every request small; `parse_filter` checks each value against its filter's
 /// closed form and refuses anything else with `invalid_input`.
 pub fn filter_schema() -> Value {
-    let mut names: Vec<&str> = DEFS.iter().map(|d| d.name).collect();
+    let mut names: Vec<&str> = DEFS.iter().map(|d| d.name).chain(super::app::filter_names()).collect();
     names.sort_unstable();
     names.dedup();
     let props: Vec<(&str, Value)> = names.into_iter().map(|n| (n, json!(true))).collect();
@@ -1257,7 +1257,7 @@ pub fn filter_schema() -> Value {
 }
 
 /// Reads a short period.
-fn period_of(text: &str) -> Option<Period> {
+pub(in crate::ai) fn period_of(text: &str) -> Option<Period> {
     let value = if text == "ytd" {
         json!("ytd")
     } else if let Some(year) = text.strip_prefix("py") {
@@ -1270,7 +1270,7 @@ fn period_of(text: &str) -> Option<Period> {
     serde_json::from_value(value).ok()
 }
 
-fn window_of(text: &str) -> Option<Window> {
+pub(in crate::ai) fn window_of(text: &str) -> Option<Window> {
     serde_json::from_value(json!(text)).ok()
 }
 
@@ -1367,7 +1367,7 @@ pub fn parse_filter(
 }
 
 /// The first and last day of a window on `day`.
-fn window_days(window: Window, day: NaiveDate) -> (NaiveDate, NaiveDate) {
+pub(in crate::ai) fn window_days(window: Window, day: NaiveDate) -> (NaiveDate, NaiveDate) {
     match window {
         Window::Today => (day, day),
         Window::Yesterday => (day - Days::new(1), day - Days::new(1)),

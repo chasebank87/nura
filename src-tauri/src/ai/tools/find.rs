@@ -194,10 +194,13 @@ fn stale(ctx: &Ctx) -> Result<Sent> {
 
 fn find(ctx: &Ctx, input: Value) -> Result<Sent> {
     let Some(a) = args::<FindArgs>(input) else { return refuse(Code::InvalidInput) };
-    let Some(kind) = Kind::from_name(&a.kind) else { return refuse(Code::InvalidInput) };
     if a.filters.len() > 4 {
         return refuse(Code::TooManyFilters);
     }
+    if let Some(app) = super::app::AppKind::from_name(&a.kind) {
+        return super::app::find(ctx, app, &a.filters, a.of.as_deref(), a.sort.as_deref());
+    }
+    let Some(kind) = Kind::from_name(&a.kind) else { return refuse(Code::InvalidInput) };
     if a.sort.as_deref().is_some_and(|s| !coarse::sort_keys(kind).contains(&s)) {
         return refuse(Code::InvalidInput);
     }
@@ -373,7 +376,8 @@ fn find(ctx: &Ctx, input: Value) -> Result<Sent> {
 }
 
 fn find_input() -> Value {
-    let kinds: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
+    let kinds: Vec<&str> =
+        Kind::ALL.iter().map(|k| k.name()).chain(super::app::AppKind::ALL.iter().map(|k| k.name())).collect();
     s::object(
         &[
             ("kind", s::one_of(&kinds)),

@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS sync_unknown (
     PRIMARY KEY (tbl, row_id)
 ) STRICT, WITHOUT ROWID;";
 
+/// How many rows hold parts from a newer build. Settings › Sync shows it; `app_status(sync)` sends only
+/// whether there are any.
+pub fn count(db: &Connection) -> Result<u64> {
+    crate::records::count(db, "SELECT count(*) FROM sync_unknown", [])
+}
+
 /// The parts of a row's records that this build can't store.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Kept {

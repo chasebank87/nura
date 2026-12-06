@@ -16,6 +16,8 @@ pub enum Purpose {
     Brief,
     /// Public data that may go as rows.
     Reference,
+    /// App configuration and health for `app_status` and the app-state kinds (`tools.md` §9.1).
+    Operational,
 }
 
 impl Purpose {
@@ -24,7 +26,13 @@ impl Purpose {
             Purpose::Aggregate => matches!(class, Egress::Dimension | Egress::Measure),
             Purpose::Brief => class == Egress::Coarse,
             Purpose::Reference => class == Egress::Reference,
+            Purpose::Operational => class == Egress::Operational,
         }
+    }
+
+    /// Whether ids and links may be read on the device for this use.
+    fn joins(self) -> bool {
+        matches!(self, Purpose::Aggregate | Purpose::Operational)
     }
 }
 
@@ -379,7 +387,10 @@ impl Projection {
                 out.push(format!("{name} is read twice"));
             } else if !egress::reachable(self.table, column) {
                 out.push(format!("{name} is out of reach"));
-            } else if local && (self.use_ != Purpose::Aggregate || !on_device(self.table, column)) {
+            } else if local
+                && !(self.use_ == Purpose::Aggregate && on_device(self.table, column))
+                && !(self.use_.joins() && (*column == "id" || column.ends_with("_id")))
+            {
                 out.push(format!("{name} can't be read on the device for {:?}", self.use_));
             } else if !local && !egress::uses(self.table, column).iter().any(|u| self.use_.allows(u.class)) {
                 out.push(format!("{name} can't be read for {:?}", self.use_));
@@ -449,6 +460,63 @@ impl Projection {
         let width = self.columns.len() + self.local.len();
         let values = rusqlite::params_from_iter(tests.iter().map(|(_, v)| v));
         let rows = query.query_map(values, |row| (0..width).map(|i| row.get(i)).collect())?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// A read of named settings. A setting is a row by name, so the egress map can't class its value by
+/// column: only the keys in `egress::OPERATIONAL_SETTINGS` are Operational, and a read that names any other
+/// key reads nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsRead {
+    pub keys: &'static [&'static str],
+}
+
+/// The settings `app_status` reads for its appearance and security topics.
+pub const APP_SETTINGS: SettingsRead = SettingsRead {
+    keys: &[
+        "theme",
+        "show_nura",
+        "celebrations",
+        "motion",
+        "cards",
+        "idle_minutes",
+        "lock_grace",
+        "passphrase_confirmed",
+        "backup.schedule",
+    ],
+};
+
+/// Every declared settings read. The walk checks each one.
+pub const ALL_SETTINGS: &[SettingsRead] = &[APP_SETTINGS];
+
+impl SettingsRead {
+    /// Why the egress map refuses this read. Empty when every key is Operational.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = vec![];
+        if self.keys.is_empty() {
+            out.push("setting reads no key".to_owned());
+        }
+        for (i, key) in self.keys.iter().enumerate() {
+            if self.keys[..i].contains(key) {
+                out.push(format!("setting {key} is read twice"));
+            } else if !egress::OPERATIONAL_SETTINGS.contains(key) {
+                out.push(format!("setting {key} can't be read for Operational"));
+            }
+        }
+        out
+    }
+
+    /// The stored value of each key that has one. A read the egress map refuses runs nothing.
+    pub fn read(&self, db: &Connection) -> Result<std::collections::BTreeMap<String, String>> {
+        if !self.problems().is_empty() {
+            return invalid("projection", Reason::NotAllowed);
+        }
+        let marks: Vec<String> = (1..=self.keys.len()).map(|i| format!("?{i}")).collect();
+        let sql =
+            format!("SELECT \"name\", \"value\" FROM \"setting\" WHERE \"name\" IN ({})", marks.join(", "));
+        let mut query = db.prepare_cached(&sql)?;
+        let rows = query.query_map(rusqlite::params_from_iter(self.keys), |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -644,6 +712,47 @@ mod tests {
         // Read for rows beside a policy, the key and drug columns are refused on the device.
         let joined = Projection { use_: Purpose::Reference, ..HELD_PLANS };
         assert_eq!(joined.problems().len(), HELD_PLANS.local.len());
+    }
+
+    #[test]
+    fn the_walk_fails_on_a_change_image_a_parked_record_or_a_setting_off_the_list() {
+        let p = |table, columns, use_| Projection { table, columns, use_, local: &[] };
+        let cases = [
+            (p("change", &["before"], Purpose::Operational), "change.before is out of reach"),
+            (p("change", &["after"], Purpose::Aggregate), "change.after is out of reach"),
+            (p("sync_parked", &["record"], Purpose::Operational), "sync_parked.record is out of reach"),
+            (p("sync_unknown", &["kept"], Purpose::Operational), "sync_unknown.kept is out of reach"),
+            (p("change", &["label"], Purpose::Operational), "change.label can't be read for Operational"),
+            (p("setting", &["value"], Purpose::Operational), "setting.value can't be read for Operational"),
+            (p("change", &["tbl"], Purpose::Aggregate), "change.tbl can't be read for Aggregate"),
+            (p("sync_tombstone", &["tbl"], Purpose::Operational), "sync_tombstone.tbl is out of reach"),
+        ];
+        for (projection, problem) in cases {
+            assert_eq!(projection.problems(), [problem]);
+        }
+        let changes = Projection {
+            table: "change",
+            columns: &["tbl", "action", "at", "undone"],
+            use_: Purpose::Operational,
+            local: &["id"],
+        };
+        assert_eq!(changes.problems(), Vec::<String>::new());
+        let names = Projection { local: &["label"], ..changes };
+        assert_eq!(names.problems(), ["change.label can't be read on the device for Operational"]);
+
+        assert_eq!(
+            ALL_SETTINGS.iter().flat_map(SettingsRead::problems).collect::<Vec<_>>(),
+            Vec::<String>::new()
+        );
+        let log = SettingsRead { keys: &["theme", "backup.log"] };
+        assert_eq!(log.problems(), ["setting backup.log can't be read for Operational"]);
+        assert_eq!(SettingsRead { keys: &["ai.budget"] }.problems().len(), 1);
+        let db = memory();
+        crate::records::settings::set(&db, "backup.log", "[]").unwrap();
+        crate::records::settings::set(&db, "theme", "dusk").unwrap();
+        assert!(matches!(log.read(&db), Err(AppError::Invalid { field: "projection", .. })));
+        let read = SettingsRead { keys: &["theme", "motion"] }.read(&db).unwrap();
+        assert_eq!(read.into_iter().collect::<Vec<_>>(), [("theme".to_owned(), "dusk".to_owned())]);
     }
 
     #[test]

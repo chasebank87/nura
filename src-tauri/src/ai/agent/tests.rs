@@ -155,6 +155,8 @@ pub(crate) struct Room {
     pub registry: &'static [Tool],
     pub alive: Arc<AtomicBool>,
     pub waits: Mutex<Vec<Duration>>,
+    /// The device the turns run on.
+    pub device: Mutex<crate::ai::tools::app::Fake>,
 }
 
 impl Room {
@@ -166,6 +168,7 @@ impl Room {
             registry: TOOLS,
             alive: Arc::new(AtomicBool::new(true)),
             waits: Mutex::new(vec![]),
+            device: Mutex::new(crate::ai::tools::app::Fake::default()),
         }
     }
 
@@ -203,6 +206,7 @@ impl Room {
             self.waits.lock().unwrap().push(d);
             true
         };
+        let device = self.device.lock().unwrap().clone();
         let env = Env {
             db: &self.db,
             transport: Arc::clone(t) as Arc<dyn Transport>,
@@ -213,6 +217,7 @@ impl Room {
             alive: &alive,
             emit: on_delta,
             wait: &wait,
+            device: &device,
         };
         run(&env, conversation, turn, counts)
     }
@@ -964,6 +969,7 @@ fn a_tool_never_runs_once_the_lock_came() {
         alive: &alive,
         emit: &emit,
         wait: &wait,
+        device: &crate::ai::tools::app::NO_DEVICE,
     };
     let talk = {
         let mut db = room.db.lock().unwrap();

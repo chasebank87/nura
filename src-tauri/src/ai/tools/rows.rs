@@ -84,6 +84,9 @@ fn rows(ctx: &Ctx, input: Value) -> Result<Sent> {
         Err(crate::ai::handles::HandleError::Vault(e)) => return Err(e),
         Err(_) => return refuse(Code::UnknownHandle),
     };
+    if let Some(app) = super::app::AppKind::of_set(&set) {
+        return super::app::rows(ctx, app, &set, &a.set, &a.fields, a.limit);
+    }
     let Some(kind) = Kind::of_prefix(set.member_kind) else { return refuse(Code::InvalidInput) };
     let mut fields = vec![];
     for name in &a.fields {

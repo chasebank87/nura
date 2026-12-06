@@ -70,6 +70,19 @@ words!(Word {
     Activity = "activity", Plan = "plan", Policy = "policy", Event = "event", Batch = "batch", Nura = "nura",
     Customer = "customer", Task = "task",
     From8To30 = "8_30", From31To180 = "31_180", Older = "older",
+    WithinHour = "within_hour", Days1To7 = "1_7d", Days8To30 = "8_30d", Over30Days = "over_30d",
+    ClockAhead = "clock_ahead",
+    Document = "document", Folder = "folder", PlanType = "plan_type", ActivityType = "activity_type",
+    Attendee = "attendee", SoaRecord = "soa", Conversation = "conversation",
+    Manual = "manual", Daily = "daily", Weekly = "weekly",
+    TrashedWithOwner = "trashed_with_owner", TypeMerged = "type_merged", Duplicate = "duplicate",
+    ResidualDuplicate = "residual_duplicate", FolderToRoot = "folder_to_root", Waiting = "waiting",
+    Dropped = "dropped", KeptInUse = "kept_in_use", Ahead = "ahead",
+    Prepared = "prepared", Blocked = "blocked", Sent = "sent", ResponseReceived = "response_received",
+    ResponseDiscarded = "response_discarded", DeliveryUnknown = "delivery_unknown",
+    FailedBeforeSend = "failed_before_send",
+    Customers = "customers", Policies = "policies", Plans = "plans", Events = "events", Tasks = "tasks",
+    Activities = "activities", Documents = "documents",
 });
 
 words!(Field {
@@ -90,6 +103,9 @@ words!(Field {
     Type = "type", Age = "age", LinkKind = "link_kind", LinkKinds = "link_kinds",
     Subfolders = "subfolders", Policies = "policies", Registered = "registered", Attended = "attended",
     NoShow = "no_show", Interested = "interested", Plans = "plans", Total = "total",
+    At = "at", Damaged = "damaged", Available = "available", Checked = "checked", SizeMb = "size_mb",
+    DeleteAfter = "delete_after", RecordKind = "record_kind", BytesKb = "bytes_kb", CostCents = "cost_cents",
+    MainCount = "main_count", DaysLeft = "days_left", List = "list",
 });
 
 /// A carrier on one record's description: a CMS organization, or `other_carrier` when it could hint at

@@ -188,6 +188,11 @@ impl Vault {
         self.root.join("vault")
     }
 
+    /// The app folder: the vault, its replaced copies and its lock.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn staging(&self) -> PathBuf {
         self.root.join("vault.setup")
     }

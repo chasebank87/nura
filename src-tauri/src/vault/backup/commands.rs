@@ -259,12 +259,12 @@ pub async fn passphrase_confirm(shared: App<'_>, passphrase: String) -> Result<(
 
 #[derive(Serialize)]
 pub struct Usage {
-    records: u64,
-    documents: u64,
-    document_files: u64,
-    replaced: u64,
-    other: u64,
-    free: u64,
+    pub records: u64,
+    pub documents: u64,
+    pub document_files: u64,
+    pub replaced: u64,
+    pub other: u64,
+    pub free: u64,
 }
 
 #[tauri::command]
@@ -277,7 +277,8 @@ pub async fn storage_usage(shared: App<'_>) -> Result<Usage> {
     .await
 }
 
-fn usage(root: &std::path::Path) -> Result<Usage> {
+/// What the vault's folder holds, in bytes, and the free space on its disk.
+pub fn usage(root: &std::path::Path) -> Result<Usage> {
     let vault = root.join("vault");
     let records =
         ["records.db", "records.db-wal", "records.db-shm"].iter().map(|f| size_of(&vault.join(f))).sum();

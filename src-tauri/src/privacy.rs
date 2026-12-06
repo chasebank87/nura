@@ -793,6 +793,8 @@ const RECORD_ITEMS: &[&str] = &[
     "settings",
     "tasks",
     "today",
+    "trash",
+    "visits",
 ];
 
 /// Functions of listed modules that read whole records from the vault, or a customer's columns by id.
@@ -813,6 +815,11 @@ const RECORD_READS: &[(&str, &str)] = &[
     ("merge", "Index"),
     ("merge", "merge"),
     ("merge", "wanted_protected"),
+    // Trash's list carries each batch's title, and the visit lists carry names. The assistant reads
+    // `trash::held` and `visits::shown`, which carry neither.
+    ("trash", "list"),
+    ("visits", "load"),
+    ("visits", "save"),
 ];
 
 /// The one file that may call each read above: the Insights page lists a finding's records by name on the

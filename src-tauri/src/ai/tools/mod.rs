@@ -6,6 +6,7 @@
 //! Arguments that don't fit the schema get a fixed code, never the bad input back. Figures and sources get
 //! handles, so a tool runs inside the batch that stores its result.
 
+pub mod app;
 pub mod book;
 pub mod cms;
 pub mod coarse;
@@ -90,6 +91,7 @@ pub const TOOLS: &[Tool] = &[
     book::ATTENTION_SUMMARY,
     book::EVENT_PERFORMANCE,
     book::BOOK_AREAS,
+    app::APP_STATUS,
     find::FIND,
     describe::DESCRIBE,
     rows::ROWS,
@@ -148,9 +150,13 @@ pub fn description(name: &str) -> &'static str {
         "attention_summary" => "Released counts of overdue tasks, follow-ups and items that need review.",
         "event_performance" => "Released results of the agent's events by event, venue or weekday.",
         "book_areas" => "The states and counties where the book has enough people to report.",
+        "app_status" => {
+            "This device's backup, sync, devices, security, reminders, storage, setup, scan or spend."
+        }
         "find" => {
             "A set of records of one kind and its released count. Periods: 2026-11, 2026-q4, py2026, ytd, \
-             today, last_7_days."
+             today, last_7_days. App kinds: trash, backup, snapshot, replaced, sync_issue, egress, saved_view, \
+             recent."
         }
         "describe" => "Coarse facts about one record the user introduced.",
         "rows" => "Coarse fields of a set's records: agent-own ones, or one client's own.",
@@ -291,6 +297,10 @@ pub struct Ctx<'a, 'b> {
     /// The tool call whose result is being built. Its figures point back at it.
     pub call: String,
     pub today: NaiveDate,
+    /// Unix seconds, for the Age buckets of app state. Noon of `today` unless the caller sets it.
+    pub now: i64,
+    /// What only the running app knows: files, the OS's answers and the workers' state.
+    pub device: &'a dyn app::Device,
     pub flags: Flags,
     sources: RefCell<Vec<(String, Source)>>,
     /// Draws handle codes in order instead of at random, so two runs can be compared byte for byte.
@@ -306,9 +316,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
             conversation: conversation.to_owned(),
             call: call.to_owned(),
             today,
+            now: app::noon(today),
+            device: &app::NO_DEVICE,
             sources: RefCell::new(vec![]),
             counted: None,
         })
+    }
+
+    /// The same context at another instant, with the device the turn runs on.
+    pub fn on(self, now: i64, device: &'a dyn app::Device) -> Self {
+        Ctx { now, device, ..self }
     }
 
     /// A context whose handle codes count up from the start, for tests that compare two runs.

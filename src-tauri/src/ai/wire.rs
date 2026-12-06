@@ -214,11 +214,16 @@ pub enum Prefix {
     Attendee,
     /// A likely duplicate pair. Only a set's member kind, like `Attendee`.
     Duplicate,
+    /// A sync notice or parked record. Only a set's member kind.
+    SyncIssue,
+    /// A saved view of a list. Only a set's member kind; its label stays on the device.
+    SavedView,
 }
 
 impl Prefix {
     /// Kinds a set can hold that never get a handle of their own.
-    pub const MEMBERS_ONLY: [Prefix; 2] = [Prefix::Attendee, Prefix::Duplicate];
+    pub const MEMBERS_ONLY: [Prefix; 4] =
+        [Prefix::Attendee, Prefix::Duplicate, Prefix::SyncIssue, Prefix::SavedView];
 
     /// Every prefix, in the order of the table.
     pub const ALL: [Prefix; 27] = {
@@ -291,6 +296,8 @@ impl Prefix {
             ReleaseReview => "cr",
             Attendee => "ea",
             Duplicate => "dp",
+            SyncIssue => "si",
+            SavedView => "sv",
         }
     }
 }

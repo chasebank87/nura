@@ -65,7 +65,8 @@ fn every_tool_has_closed_schemas_and_its_hints() {
     for name in ["find", "describe", "rows", "show", "figure_set"] {
         assert_eq!(mcp(name), Mcp::No, "{name}");
     }
-    assert!(super::tool("app_status").is_none(), "ticket 23");
+    let status = super::tool("app_status").unwrap();
+    assert_eq!((status.phase, status.mcp), (1, Mcp::No));
 }
 
 /// A conversation, and the result of one call in it, as JSON. Handle codes count up from the start.

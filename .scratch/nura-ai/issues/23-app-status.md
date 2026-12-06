@@ -1,6 +1,6 @@
 # app_status and the Operational release rules
 
-Status: needs-triage
+Status: resolved
 Blocked by: 01, 03, 22
 Phase: 1
 Spec: `spec.md` §4.2, §4.3, §7.1, §12.2; `tools.md` §3.5, §5.2, §6.16, §9
@@ -46,3 +46,41 @@ Nura can answer questions about backup, sync, devices, security, reminders, stor
 - Sources: `schedule::status` (`vault/backup/schedule.rs:314`, with `Warning` and `Status` at `:293-312`), `sync/commands.rs:66-128`, `keyring::list` (`sync/keyring.rs:319`), `reminders.rs:47-255`, `scan/commands.rs:59-104`, as listed in `tools.md` §9.2.
 
 ## Comments
+
+### 2026-12-06: built
+
+What it does now:
+
+- `egress.rs` splits the `change.*`, `sync_*`, `setting.*` row. `change`, `setting`, `sync_row`, `sync_meta`, `sync_parked`, `sync_skew`, `sync_notice`, `sync_restore` and `sync_unknown` are named tables. The columns the status functions read are a new `Operational` class, and instants are `Operational` as `Form::Age`. `change.before`, `change.after`, `sync_parked.record` and `sync_unknown.kept` are in `EXCLUDED`, so no projection can read them. A setting's value is Operational only for a key in `OPERATIONAL_SETTINGS`. `project.rs` adds `Purpose::Operational` and `SettingsRead`, and a read that names any other key fails the walk.
+- `app_status({topic})` is in `src-tauri/src/ai/tools/app.rs` (phase 1, not on MCP). It has 11 topics, each with a closed output schema. Setup sends `customers_added` as a flag. Backup sends no customer or policy totals. Sync sends `has_stuck` and `has_unknown` as flags, plus issues by kind and record kind as Cells that hide 1 to 10. Reminders leaves out the daily time and how many reminders are scheduled. `storage.document_files` counts documents on the Monday copy under the ledger key of `find(document)`. `scan.people` goes through the ledger too. Sizes are rounded to two significant figures.
+- Device-only facts (files on disk, Touch ID or Face ID, notification permission) come through a `Device` trait. A turn passes `Live`, made before it takes the vault, and tests pass `Fake`. `Ctx` now carries `now` and `device`.
+- `find` takes the app-state kinds trash, backup, snapshot, replaced, sync_issue, egress, saved_view and recent, with the filters of §6.16. The class comes from the lineage. Trash is agent-own only when `kind` pins plan, event, plan_type or activity_type. A sync issue is agent-own only when `record_kind` pins plan, plan_type or activity_type. Recent is never agent-own. A person-bearing set's count is `withheld`, and `rows` refuses it with `rows_need_person_scope` before reading anything. A Trash batch's kind is the first kind in it that can link to a customer, so an event deleted together with a client's task counts as a task batch (`trash::held`, `app::batch_kind`).
+- The renderer handles `⟦app.topic.field⟧`. The agent stamps the asking device on `app_status` and `data_freshness` results. The value renders on that device. Another device shows "Shown on the device that asked". A topic no call asked for shows "Nura can't show that". Token.svelte knows the new `elsewhere` kind.
+
+Files: `src-tauri/src/ai/{egress,project,agg,agent,wire}.rs`, `ai/tools/{app,mod,find,rows,kinds,coarse}.rs`, `ai/tools/app/tests.rs`, `ai/agent/tests.rs`, `ai/tools/tests.rs`, `records/{render_token,trash,visits,settings,commands}.rs`, `reminders.rs`, `scan/mod.rs`, `sync/{commands,restore,unknown}.rs`, `vault/mod.rs`, `vault/backup/{commands,restore,schedule}.rs`, `privacy.rs`, `src/lib/ai/Token.svelte`.
+
+Tests are in `ai::tools::app::tests`:
+
+- Setup, sync and backup differencing: the same call twice with one change in between, comparing bytes or allowing only the Age to differ.
+- Reminders without `scheduled_7_days`.
+- Storage's `document_files`, then a medical `find(document)` count 5 away. It goes out in a fresh conversation and is withheld after the storage call.
+- Trashed-task rows: one identical refusal for an empty set, unlinked tasks and a client's task.
+- An event-and-client-task batch counts as person-bearing.
+- `find(sync_issue, record_kind: plan)` gives rows, and an unpinned set is refused.
+- `⟦app.backup.last_verified⟧` on the asking device and on another.
+- Every topic fits its schema.
+- Coverage rows #101, #183 to #198 and #214 to #217 run with the fake model. Row #217 renders `⟦app.sync.unknown⟧`.
+
+Other tests: egress tests for the Operational columns and the unreachable raw rows, and a project walk test for the change images, the parked record and off-list settings. Full lib suite: 1117 passed, 9 ignored. clippy, fmt, `bun run check` and `bun test scripts` are clean.
+
+Deviations and simplest readings:
+
+- App-state kinds read live state on this device, not a start-of-day copy, because none of it is in the copies. That is also why every person-bearing app-state set is `withheld` rather than given a k-gated count.
+- `find(change)` isn't built, since its coverage rows (#201 to #206) aren't in this ticket. The `change` columns are classed so it can use them.
+- A sync issue's `record_kind: event` is not agent-own: a parked record's event kind can't be read, so a meeting can't be told apart.
+- Trash `kind` takes every kind the batch holds into account. An event batch that holds attendees counts as `attendee`, so `find(trash, kind: event)` finds only events deleted with no person-bearing parts.
+- `recent` holds customers only, so `show()` lists them, and its count is withheld. `saved_view` counts views by list and never sends labels.
+- `passphrase.due` is a flag and `confirmed` an Age; the due date is `⟦app.passphrase.due_on⟧`. Snapshot and replaced expiries use a forward bucket (`Until`). Skew sends `over_day` in place of a raw `ahead`. Egress rows send `cost_cents` and no `tools` field.
+- The app namespace has one token that §3.5 doesn't list, `⟦app.sync.unknown⟧`, which row #217 needs.
+- `scan.people` has no matching `find` kind, so its ledger key is `app_status`/customers/`scan=people`.
+- `bk_`, `sn_`, `rv_`, `eg_` and `tb_` token rendering isn't built. The model answers those rows through `rows()`.

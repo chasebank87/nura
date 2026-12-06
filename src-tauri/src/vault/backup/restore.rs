@@ -99,20 +99,7 @@ impl Vault {
     }
 
     pub fn replaced(&self) -> Result<Vec<Replaced>> {
-        let mut out = vec![];
-        for entry in fs::read_dir(replaced_dir(&self.root)).into_iter().flatten() {
-            let entry = entry?;
-            let id = entry.file_name().to_string_lossy().into_owned();
-            let Some(at) = replaced_at(&id) else { continue };
-            out.push(Replaced {
-                id,
-                at,
-                delete_after: at.saturating_add(KEEP_DAYS * 86_400),
-                size: size_of(&entry.path()),
-            });
-        }
-        out.sort_by_key(|r| std::cmp::Reverse(r.at));
-        Ok(out)
+        replaced_in(&self.root)
     }
 
     fn replaced_path(&self, id: &str) -> Result<PathBuf> {
@@ -168,12 +155,30 @@ impl Vault {
     }
 }
 
+/// The vaults a restore replaced, kept for 7 days in the vault's root folder, newest first.
+pub fn replaced_in(root: &Path) -> Result<Vec<Replaced>> {
+    let mut out = vec![];
+    for entry in fs::read_dir(replaced_dir(root)).into_iter().flatten() {
+        let entry = entry?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let Some(at) = replaced_at(&id) else { continue };
+        out.push(Replaced {
+            id,
+            at,
+            delete_after: at.saturating_add(KEEP_DAYS * 86_400),
+            size: size_of(&entry.path()),
+        });
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.at));
+    Ok(out)
+}
+
 #[derive(Serialize, Debug)]
 pub struct Replaced {
-    id: String,
-    at: u64,
-    delete_after: u64,
-    size: u64,
+    pub id: String,
+    pub at: u64,
+    pub delete_after: u64,
+    pub size: u64,
 }
 
 impl Replaced {

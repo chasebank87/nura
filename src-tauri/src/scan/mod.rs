@@ -150,6 +150,53 @@ fn pictures(vault: &mut Vault) -> Result<Store> {
     Ok(vault.workspace()?.1.nested("scan"))
 }
 
+/// The scan in progress as `app_status(scan)` reads it: page and record counts only. No heading, cell or
+/// image.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub started: bool,
+    pub running: bool,
+    pub pages: usize,
+    pub read: usize,
+    pub unread: usize,
+    pub waiting: usize,
+    /// Printed lines on pages whose records weren't found yet.
+    pub unclear: usize,
+    pub found: usize,
+    pub open: usize,
+    pub approved: usize,
+    pub skipped: usize,
+    pub added: usize,
+    pub people: usize,
+    pub policies_added: usize,
+    pub policies_updated: usize,
+}
+
+pub fn totals(db: &Connection) -> Result<Totals> {
+    let running = PROGRESS.running.load(Ordering::SeqCst);
+    if current(db)?.is_none() {
+        return Ok(Totals { running, ..Totals::default() });
+    }
+    let t = accept::totals(db)?;
+    Ok(Totals {
+        started: true,
+        running,
+        pages: t.pages,
+        read: t.read,
+        unread: t.unread,
+        waiting: t.waiting,
+        unclear: t.lines.unclear,
+        found: t.found,
+        open: t.open,
+        approved: t.approved,
+        skipped: t.skipped,
+        added: t.added,
+        people: t.people,
+        policies_added: t.policies_added,
+        policies_updated: t.policies_updated,
+    })
+}
+
 /// The scan in progress.
 fn current(db: &Connection) -> Result<Option<String>> {
     Ok(db.query_row("SELECT id FROM scan", [], |r| r.get(0)).optional()?)

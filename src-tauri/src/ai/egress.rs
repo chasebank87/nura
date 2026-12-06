@@ -49,6 +49,9 @@ pub enum Form {
     ProofState,
     /// The agent's own money, as totals only. The synced setting `ai.commission` turns it off.
     Money,
+    /// How long ago an instant was, as an Age bucket: `within_hour | today | 1_7d | 8_30d | over_30d |
+    /// never | clock_ahead` (`tools.md` §9.1). The instant stays.
+    Age,
 }
 
 /// The synced setting that turns off every `Money` use.
@@ -66,6 +69,7 @@ impl Form {
             Form::PersonCategory => Some(&["ma", "mapd", "pdp", "supplement", "other"]),
             Form::CapacityBand => Some(&["under_11", "11_25", "26_50", "over_50", "none"]),
             Form::ProofState => Some(&["valid", "expiring_30_days", "expired", "date_unknown", "none"]),
+            Form::Age => Some(&["within_hour", "today", "1_7d", "8_30d", "over_30d", "never", "clock_ahead"]),
             _ => None,
         }
     }
@@ -92,7 +96,7 @@ const fn to(class: Egress, form: Form) -> Use {
     Use { class, form }
 }
 
-use Egress::{Coarse, Dimension, Local, Measure, Reference};
+use Egress::{Coarse, Dimension, Local, Measure, Operational, Reference};
 
 /// Which columns a table names, and what the rest are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,12 +125,39 @@ const COUNT: &[Use] = &[to(Measure, Form::Value)];
 const MONEY: &[Use] = &[to(Measure, Form::Money)];
 const CATEGORY: &[Use] = &[to(Dimension, Form::Category)];
 const CATEGORY_COARSE: &[Use] = &[to(Dimension, Form::Category), to(Coarse, Form::PersonCategory)];
+/// App state a status function reads: a closed enum, a flag, a table name or a bounded config value.
+const OPERATIONAL: &[Use] = &[to(Operational, Form::Value)];
+/// An instant a status function reads, which goes only as an Age bucket.
+const AGE: &[Use] = &[to(Operational, Form::Age)];
 
 /// `customer.county_fips`. Counsel's answer to Q1, or the restricted release config, may make it `LOCAL`.
 pub const COUNTY_FIPS: &[Use] = DIMENSION;
 
 /// Columns of a projectable table that stay out of every projection and wire type.
-pub const EXCLUDED: &[(&str, &str)] = &[("policy", "allowance"), ("policy", "allowance_on")];
+/// The raw rows of the change log and of sync stay out too: a change's images and a record in transit hold
+/// any field of any record (`tools.md` §4.2).
+pub const EXCLUDED: &[(&str, &str)] = &[
+    ("policy", "allowance"),
+    ("policy", "allowance_on"),
+    ("change", "before"),
+    ("change", "after"),
+    ("sync_parked", "record"),
+    ("sync_unknown", "kept"),
+];
+
+/// Settings whose value is Operational: what `app_status` reads through `project::SettingsRead`
+/// (`tools.md` §9.2). Every other setting's value is `Local`, and a read that names one fails the walk.
+pub const OPERATIONAL_SETTINGS: &[&str] = &[
+    "theme",
+    "show_nura",
+    "celebrations",
+    "motion",
+    "cards",
+    "idle_minutes",
+    "lock_grace",
+    "passphrase_confirmed",
+    "backup.schedule",
+];
 
 /// Columns that every record table ends with, after its id. Record ids and `version` stay `Local`.
 macro_rules! record {
@@ -442,14 +473,32 @@ pub const TABLES: &[Table] = &[
             "source_columns",
         ]
     ),
-    // Sealed IDs, files, scans, drafts, undo state, settings and sync's own state.
+    // Sealed IDs, files, scans, drafts, undo state and the rest of sync's own state.
     unreachable("protected"),
     unreachable("protected_undo"),
     unreachable("allowance_undo"),
     unreachable("document_version"),
     unreachable("draft"),
-    unreachable("setting"),
-    unreachable("change"),
+    // Settings are rows by name. The name is Operational; a value only for a key in `OPERATIONAL_SETTINGS`.
+    Table { name: "setting", scope: Scope::Named, columns: &[("name", OPERATIONAL), ("value", LOCAL)] },
+    // The change log: what kind of record changed, how and when. Labels, ids, fields and the images stay.
+    Table {
+        name: "change",
+        scope: Scope::Named,
+        columns: &[
+            ("id", LOCAL),
+            ("batch", LOCAL),
+            ("at", AGE),
+            ("label", LOCAL),
+            ("tbl", OPERATIONAL),
+            ("row_id", LOCAL),
+            ("action", OPERATIONAL),
+            ("fields", LOCAL),
+            ("before", LOCAL),
+            ("after", LOCAL),
+            ("undone", OPERATIONAL),
+        ],
+    },
     unreachable("scan"),
     unreachable("scan_page"),
     unreachable("scan_line"),
@@ -457,20 +506,83 @@ pub const TABLES: &[Table] = &[
     unreachable("scan_layout"),
     unreachable("scan_record"),
     unreachable("scan_seen"),
-    unreachable("sync_row"),
-    unreachable("sync_meta"),
-    unreachable("sync_parked"),
-    unreachable("sync_skew"),
+    // Sync's own state, as `sync::commands::status` reads it: which tables wait or were repaired, why and
+    // when. Row ids, clocks, labels and the records in transit stay.
+    Table {
+        name: "sync_row",
+        scope: Scope::Named,
+        columns: &[
+            ("tbl", OPERATIONAL),
+            ("row_id", LOCAL),
+            ("dirty", OPERATIONAL),
+            ("clocks", LOCAL),
+            ("last_batch", LOCAL),
+            ("last_label", LOCAL),
+        ],
+    },
+    Table {
+        name: "sync_meta",
+        scope: Scope::Named,
+        columns: &[("id", LOCAL), ("device_id", LOCAL), ("hlc_last", LOCAL), ("enabled", OPERATIONAL)],
+    },
+    Table {
+        name: "sync_parked",
+        scope: Scope::Named,
+        columns: &[
+            ("id", LOCAL),
+            ("tbl", OPERATIONAL),
+            ("row_id", LOCAL),
+            // A closed `ahead | waiting`, but every `reason` column is Local: the status function reads it.
+            ("reason", LOCAL),
+            ("ahead_ms", OPERATIONAL),
+            ("record", LOCAL),
+            ("at", AGE),
+        ],
+    },
+    Table {
+        name: "sync_skew",
+        scope: Scope::Named,
+        columns: &[("id", LOCAL), ("ahead_ms", OPERATIONAL), ("at", AGE)],
+    },
     unreachable("sync_tombstone"),
-    unreachable("sync_notice"),
+    Table {
+        name: "sync_notice",
+        scope: Scope::Named,
+        columns: &[
+            ("id", LOCAL),
+            ("kind", OPERATIONAL),
+            ("tbl", OPERATIONAL),
+            ("row_id", LOCAL),
+            ("other", LOCAL),
+            ("at", AGE),
+        ],
+    },
     unreachable("sync_redirect"),
     unreachable("sync_out"),
     unreachable("sync_keyring"),
     unreachable("sync_device"),
     unreachable("sync_blob"),
-    unreachable("sync_restore"),
+    Table {
+        name: "sync_restore",
+        scope: Scope::Named,
+        columns: &[
+            ("id", LOCAL),
+            ("swap", OPERATIONAL),
+            ("batch", LOCAL),
+            ("label", LOCAL),
+            ("at", AGE),
+            ("kept", OPERATIONAL),
+            ("restamped", LOCAL),
+            ("done", OPERATIONAL),
+            ("shown", LOCAL),
+        ],
+    },
     unreachable("sync_restore_seen"),
-    unreachable("sync_unknown"),
+    Table {
+        name: "sync_unknown",
+        scope: Scope::Named,
+        columns: &[("tbl", OPERATIONAL), ("row_id", LOCAL), ("kept", LOCAL)],
+    },
     // The assistant's own state. What it holds already went out once, or never goes.
     unreachable("ai_conversation"),
     unreachable("ai_message"),
@@ -636,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn no_column_is_operational_yet() {
+    fn the_operational_columns_are_the_ones_the_status_functions_read() {
         let db = memory();
         let mut operational = vec![];
         for t in TABLES {
@@ -646,16 +758,50 @@ mod tests {
                 }
             }
         }
-        assert_eq!(operational, Vec::<String>::new());
+        operational.sort();
+        assert_eq!(
+            operational,
+            [
+                "change.action",
+                "change.at",
+                "change.tbl",
+                "change.undone",
+                "setting.name",
+                "sync_meta.enabled",
+                "sync_notice.at",
+                "sync_notice.kind",
+                "sync_notice.tbl",
+                "sync_parked.ahead_ms",
+                "sync_parked.at",
+                "sync_parked.tbl",
+                "sync_restore.at",
+                "sync_restore.done",
+                "sync_restore.kept",
+                "sync_restore.swap",
+                "sync_row.dirty",
+                "sync_row.tbl",
+                "sync_skew.ahead_ms",
+                "sync_skew.at",
+                "sync_unknown.tbl",
+            ]
+        );
+        // Every instant goes as an Age bucket, never as a time.
+        for (table, column) in [("change", "at"), ("sync_parked", "at"), ("sync_notice", "at")] {
+            assert_eq!(uses(table, column), AGE, "{table}.{column}");
+        }
+        assert_eq!(Form::Age.values().unwrap().len(), 7);
     }
 
     #[test]
     fn unreachable_groups_and_the_allowance_stay_out_of_projections() {
         let db = memory();
         let tables = tables(&db);
-        let groups = ["protected", "document_version", "scan", "draft", "change", "sync_", "setting", "ai_"];
+        let groups = ["protected", "document_version", "scan", "draft", "sync_", "ai_"];
         let mut seen = 0;
         for name in tables.iter().filter(|n| groups.iter().any(|g| n.starts_with(g))) {
+            if table(name).is_some_and(|t| t.scope == Scope::Named) {
+                continue;
+            }
             for column in columns(&db, name) {
                 assert!(!reachable(name, &column), "{name}.{column}");
                 assert_eq!(uses(name, &column), LOCAL, "{name}.{column}");
@@ -678,6 +824,33 @@ mod tests {
         assert!(reachable("document_link", "kind") && reachable("document", "category"));
         for (table, column) in [("document", "name"), ("document", "description"), ("folder", "name")] {
             only_local(table, column);
+        }
+    }
+
+    #[test]
+    fn the_raw_rows_of_the_change_log_sync_and_settings_stay_unreachable() {
+        // The `change.*`, `sync_*`, `setting.*` row of spec §4.2 is split: the images, the records in transit
+        // and every setting's value stay Local, and the images and records can't be read at all.
+        for (table, column) in
+            [("change", "before"), ("change", "after"), ("sync_parked", "record"), ("sync_unknown", "kept")]
+        {
+            assert!(!reachable(table, column), "{table}.{column}");
+            only_local(table, column);
+        }
+        for (table, column) in [
+            ("change", "label"),
+            ("change", "fields"),
+            ("change", "row_id"),
+            ("sync_notice", "row_id"),
+            ("sync_notice", "other"),
+            ("sync_row", "clocks"),
+            ("setting", "value"),
+        ] {
+            only_local(table, column);
+        }
+        for key in OPERATIONAL_SETTINGS {
+            assert!(!key.starts_with("backup.log") && !key.starts_with("backup.folder"), "{key}");
+            assert!(!key.starts_with("ai.") && !key.starts_with("agent."), "{key}");
         }
     }
 

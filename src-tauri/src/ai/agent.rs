@@ -208,6 +208,8 @@ pub struct Env<'a, D: Db> {
     pub emit: &'a (dyn Fn(&Delta) + Sync),
     /// Sleeps before a retry. False when the turn's deadline rules the retry out.
     pub wait: &'a (dyn Fn(Duration) -> bool + Sync),
+    /// What only the running app knows, for `app_status` and the app-state kinds.
+    pub device: &'a dyn tools::app::Device,
 }
 
 /// A turn's own handle on the transport. Cancelling the turn stops the request in flight and refuses any
@@ -721,7 +723,7 @@ fn run_tool<D: Db>(
             return Err(AppError::Locked);
         }
         let batch = Batch::begin(db, "Nura")?;
-        let ctx = Ctx::new(&batch, conversation, call.as_str(), env.today)?;
+        let ctx = Ctx::new(&batch, conversation, call.as_str(), env.today)?.on(env.now, env.device);
         let result = (tool.run)(&ctx, args.value().clone());
         drop(ctx);
         match result {
@@ -828,6 +830,15 @@ fn store_step<D: Db>(
         let seq = next_seq(&batch.tx, conversation)?;
         add(&batch, conversation, Role::Assistant, seq, turn, assistant_parts)?;
         if !results.is_empty() {
+            // A result about this device names it, so `⟦app.*⟧` renders only on the device that asked.
+            // Replay sends the result alone.
+            let mut results = results;
+            for r in results
+                .iter_mut()
+                .filter(|r| r["tool"].as_str().is_some_and(|t| tools::app::DEVICE_TOOLS.contains(&t)))
+            {
+                r["device"] = json!(crate::records::ai_sent::device(&batch.tx)?);
+            }
             add(&batch, conversation, Role::Tool, seq + 1, turn, results)?;
         }
         batch.commit(None).map(drop)
@@ -1224,6 +1235,7 @@ fn spawn(
     let epoch = shared.epoch.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let alive = || shared.epoch.load(Ordering::SeqCst) == epoch;
+        let device = tools::app::Live::of(&shared);
         let emit = transport::emitter(app);
         // A retry sleeps, honoring Retry-After, but never long enough to outlast the 180 second deadline.
         let wait = |d: Duration| {
@@ -1243,6 +1255,7 @@ fn spawn(
             alive: &alive,
             emit: &emit,
             wait: &wait,
+            device: &device,
         };
         run(&env, &conversation, &turn, redactions);
     });
