@@ -450,7 +450,7 @@ fn session(conversation: &str) -> String {
     all.entry(conversation.to_owned())
         .or_insert_with(|| {
             let mut bytes = [0u8; 16];
-            let _ = getrandom::getrandom(&mut bytes);
+            let _ = super::draw(&mut bytes);
             bytes.iter().map(|b| format!("{b:02x}")).collect()
         })
         .clone()

@@ -160,7 +160,15 @@ Record lists SHALL offer a card view and a table view with the same records, fil
 
 ### Requirement: Companion character
 
-The app SHALL show a beluga character, Nura, whose pose and words reflect a real app state. The same state SHALL always appear as text.
+The app SHALL show a beluga character, Nura, whose pose and words reflect a real app state. The same state SHALL always appear as text. Nura SHALL also be the assistant: an Ask Nura panel opened with ⌘J, and an Insights section with the weekly digest. Both report only figures the app computed.
+
+#### Scenario: Ask Nura
+- **WHEN** the user presses ⌘J
+- **THEN** the Ask Nura panel opens on the right of the current page, and Escape or ⌘J closes it
+
+#### Scenario: Insights
+- **WHEN** the user opens Insights with the assistant off
+- **THEN** the weekly digest's findings show, built on the device
 
 #### Scenario: Reflect state
 - **WHEN** a backup fails

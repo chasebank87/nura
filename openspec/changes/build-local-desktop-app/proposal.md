@@ -14,8 +14,8 @@ The app must not erase Social Security numbers or Medicare IDs on edit, show mad
 - Enforce contact consent, not only display it.
 - Match Medicare Advantage and prescription drug plans by county from CMS files the user imports. Scrape nothing.
 - Report expected commission and residual from dated policies. Show no invented trends or mislabeled revenue.
-- Use a dark mauve look built with shadcn-svelte, as a soft, playful interface with a companion character, Nura. Avoid stacked modals and alert boxes.
-- Leave out an AI assistant, voice, web search, admin, session, health-check and debug screens.
+- Use a dark mauve look built with shadcn-svelte, as a soft, playful interface with a companion character, Nura. Nura is the mascot and also an assistant that reports figures the app computed. Avoid stacked modals and alert boxes.
+- Leave out voice, admin, session, health-check and debug screens. The assistant's chat and web research are the only features that use the network, under the egress boundary in `.scratch/nura-ai/adr-privacy-boundary.md`.
 
 Out of scope: importing from an online service, other platforms, sync, multiple users, mobile, AI, payment and chargeback records, calendar sync, recurring tasks, and sending email or messages.
 

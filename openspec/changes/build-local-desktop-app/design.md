@@ -103,7 +103,7 @@ Use shadcn-svelte components with custom tokens. Dusk has a Catppuccin Frappé f
 
 Each section has its own accent color. Headers use waves and circuit traces, and Today and the lock screen are sea scenes.
 
-Nura is an original beluga. Her smooth, rounded melon has no markings. `mascots.html` holds collie and whale alternatives that were considered and not chosen. Meta's Muse inspired only the idea of a friendly face and status pill. Nura reports stored app state and is not an AI. The art is inline SVG with no remote assets. Navigation is Today, Customers, Policies, Plans, Activities, Tasks, Events, Documents, Reports and Settings. Records open in full pages or split views. Dialogs are for short decisions and never stack.
+Nura is an original beluga. Her smooth, rounded melon has no markings. `mascots.html` holds collie and whale alternatives that were considered and not chosen. Meta's Muse inspired only the idea of a friendly face and status pill. Nura reports stored app state, and as the assistant she reports figures the app computed. She never makes up a figure. The art is inline SVG with no remote assets. Navigation is Today, Customers, Policies, Plans, Activities, Tasks, Events, Documents, Reports and Settings. Records open in full pages or split views. Dialogs are for short decisions and never stack.
 
 Lists offer cards and tables. Color always comes with text or an icon. Themes follow the system, with tested contrast. Small motion gives feedback and stops under Reduce Motion. Deletion, export, damage and credential screens stay calm. No gradients on controls, splash delay, emoji icons or filler statistics.
 

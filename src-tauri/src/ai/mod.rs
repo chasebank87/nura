@@ -17,11 +17,14 @@
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
 //! - `vault_index` holds `VaultIndex` and `redact::FreeTextIndex`, built at unlock and dropped at lock.
 //!   `redact` applies the rules to what the user types, and `tripwire` scans every finished body.
+//! - `canary`, in tests only, sends a vault of canaries through every tool and every request kind.
 
 pub mod age;
 pub mod agent;
 pub mod agg;
 pub mod budget;
+#[cfg(test)]
+pub(crate) mod canary;
 pub mod compliance;
 pub mod egress;
 pub mod figures;
@@ -51,6 +54,37 @@ use crate::{
     error::Result,
     records::settings,
 };
+
+/// Fills `bytes` from the system's random source: handle codes, call ids, session ids and the order `rows()`
+/// gives. A test thread can draw in order instead, so two runs compare byte for byte.
+pub fn draw(bytes: &mut [u8]) -> std::result::Result<(), getrandom::Error> {
+    #[cfg(test)]
+    if let Some(n) = ORDERED.with(|o| o.get().inspect(|n| o.set(Some(n + 1)))) {
+        // splitmix64 over the count: distinct codes in a fixed order.
+        let mut x = n;
+        for chunk in bytes.chunks_mut(8) {
+            x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = x;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            chunk.copy_from_slice(&z.to_le_bytes()[..chunk.len()]);
+        }
+        return Ok(());
+    }
+    getrandom::getrandom(bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ORDERED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes this test thread's draws count up from the start, so a second run draws the same codes.
+#[cfg(test)]
+pub fn draw_in_order() {
+    ORDERED.with(|o| o.set(Some(0)));
+}
 
 /// The setting that turns the assistant on. It stays on this device, so each device opts in on its own.
 pub const ENABLED: &str = "ai.enabled";

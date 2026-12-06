@@ -8,6 +8,9 @@ pub mod allowance;
 // The assistant uses it, and it is off in builds without the assistant's tools.
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod assistant;
+// The canary vault for the assistant's sweep.
+#[cfg(test)]
+pub mod canary;
 pub mod cms;
 pub mod commands;
 pub mod consent;

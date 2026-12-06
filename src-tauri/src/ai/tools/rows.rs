@@ -62,7 +62,7 @@ pub(in crate::ai) fn own_scope(set: &Set) -> bool {
 fn shuffled(n: usize) -> Result<Vec<usize>> {
     let mut order: Vec<usize> = (0..n).collect();
     let mut bytes = vec![0u8; n.max(1) * 4];
-    getrandom::getrandom(&mut bytes).map_err(|_| AppError::Storage)?;
+    crate::ai::draw(&mut bytes).map_err(|_| AppError::Storage)?;
     for i in (1..n).rev() {
         let at = i * 4;
         let draw = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;

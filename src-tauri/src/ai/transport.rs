@@ -637,9 +637,15 @@ pub fn cancel(conversation: &str) {
     }
 }
 
+/// Tests that run many turns hold this for each turn, so another test's `cancel_all` can't stop them.
+#[cfg(test)]
+pub static CANCELS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// Cancels every running turn and forgets the finished ones, for a lock or for turning the assistant off.
 /// A cancelled turn records its end when its thread returns.
 pub fn cancel_all() {
+    #[cfg(test)]
+    let _held = CANCELS.write().unwrap_or_else(|e| e.into_inner());
     let running: Vec<_> = {
         let mut all = turns();
         all.retain(|_, t| !t.view.done);

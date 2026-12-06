@@ -559,6 +559,28 @@ fn every_request_kind_is_in_the_canary_sweep() {
     assert_ne!(request_kinds(&fifth), CANARY_REQUESTS);
 }
 
+/// Each registered tool the canary sweep leaves out, and each swept name that isn't a tool.
+fn unswept(registered: &[&str], swept: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = registered
+        .iter()
+        .filter(|t| !swept.contains(t))
+        .map(|t| format!("{t} is not in the canary sweep"))
+        .collect();
+    out.extend(swept.iter().filter(|t| !registered.contains(t)).map(|t| format!("{t} is not a tool")));
+    out
+}
+
+#[test]
+fn every_ai_tool_is_in_the_canary_sweep() {
+    use crate::ai::{canary::SWEPT, tools::TOOLS};
+    let registered: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+    assert_eq!(unswept(&registered, SWEPT), Vec::<String>::new());
+    let fewer: Vec<&str> = SWEPT.iter().copied().filter(|t| *t != "show").collect();
+    assert_eq!(unswept(&registered, &fewer), ["show is not in the canary sweep"]);
+    let more = [SWEPT, &["rank_plans"]].concat();
+    assert_eq!(unswept(&registered, &more), ["rank_plans is not a tool"]);
+}
+
 #[test]
 fn only_the_outbound_file_makes_an_outbound_body() {
     let files = ai_files();

@@ -1,6 +1,6 @@
 # Canary sweep in CI and the openspec deltas
 
-Status: needs-triage
+Status: resolved
 Blocked by: 12, 13, 22, 23
 Phase: 1
 Spec: `spec.md` §12.1, §12.2, §12.3, §12.5, §13, §14
@@ -53,3 +53,32 @@ CI proves that no `Local` value reaches any of the four request kinds, whatever 
 - Live red-team runs are ticket 20.
 
 ## Comments
+
+### 2026-12-06: built
+
+What was built:
+
+- `src-tauri/src/records/canary.rs` (tests only) builds the canary vault on each run, in two variants. Free text is a `CANARY_7F3A_…` token, names are accented and start with `Canar`, and phones, emails, member ids, policy numbers, SSNs and MBIs (sealed, with their `last4`) are unique to each variant. Notes, addresses and task titles carry the injection string. The vault also covers catalog plans, an imported catalog plan, events, attendees, outcomes, activities, documents, folders, batch labels, and nested JSON in drafts (pins, recents, a saved view, an unsent form) and in a setting. `unmarked()` walks the egress map and lists any Local-only text value that isn't a canary. A new Local column fails it until the vault fills the column or `STRUCTURAL` names it.
+- `src-tauri/src/ai/canary.rs` holds `SWEPT`, the list of every tool, and `LATER`, the red-team cases that wait for later tickets. `canary/sweep_tests.rs` holds the scripted model, a `Transport` that makes up arguments from each tool's input schema with a fixed seed. It makes four kinds: arguments that fit, the widest that fit, handles stolen from another conversation, and malformed input carrying a canary. Each tool also runs once with a fixed example, so it gets past its own checks whatever the generator draws. The sweep runs about 780 calls per vault through `agent::run`, plus digest narration, news quarantine and web research bodies, in both release configs.
+- `canary/red_team_tests.rs` covers §12.5 cases 1 to 15 and 22. A test checks that every case from 1 to 23 is either here or listed in `LATER`.
+- `privacy.rs` now has `every_ai_tool_is_in_the_canary_sweep`, which checks that a sweep list missing a tool fails, and so does a name that isn't a tool.
+- `ai::draw` replaces the four `getrandom` calls in `src/ai/`. A test thread can call `draw_in_order()`, after which handle codes, call ids, session ids and the `rows()` shuffle come out in a fixed order. With that, two runs give byte-identical bodies with no renaming. Builds outside tests behave as before.
+- openspec: the network-privacy requirements now cover offline use, connections and private logs (`ai_egress` is a vault record, not a log), and gain the canary-sweep scenario. The proposal, `design.md` §12 and the workspace "Companion character" requirement now include the assistant, the panel, Insights and ⌘J. `openspec validate build-local-desktop-app --strict` passes.
+
+Acceptance notes:
+
+- The sweep finds no canary, exact value, `last4` or allowance code in any body. Every turn ends answered. Every rejected call gets exactly `invalid_input` and leaves no stored arguments. Every stolen handle gets an error. `show` always returns `{"status":"shown"}`. In the restricted config, every `off_in_restricted_config` result is the same bytes.
+- Variant A and variant B give byte-identical chat, narration, news and research bodies in both configs. The two variants also hold opposite allowance codes, so the single-policy allowance read (`records/allowance.rs:77`) is shown not to reach any request.
+- A fresh vault reads as restricted. `prefs` and `Config` both say so, and any value other than `full` stays restricted.
+- The test-only tool that copies `customer.name` into a `RefText` is caught by **the tripwire**. The body is never handed over, the turn ends with the tripwire notice, and `ai_egress` records `tripwire_name`. The types don't stop it, because `sanitize` takes any `&str`. Outside tests, `privacy::only_reference_reads_are_sanitized` would flag the new `sanitize` call. If the tripwire missed it, the canary search would catch the name.
+- The §12.2 and §12.3 tests from tickets 03 and 10 are in `cargo test --lib`, the same CI job (`cargo test --locked`), with no network.
+
+Deviations and readings:
+
+- openspec has no archived base specs (`openspec/specs/` is empty), so a `## MODIFIED` section would name requirements that the same change adds. I edited the ADDED requirements in place instead.
+- Values that are Local and also a dimension (birth date, ZIP, county) are the same in both variants, as are the codes the app writes: dates, review lists, ids, and the starting plan and activity types. Only Local-only values change.
+- Ticket 18 builds the digest narration input. Until it lands, the narration body carries each canary-vault finding's detector with no cells, the news items are synthetic, and research covers every topic with a public scope.
+- Case 15 needed a small 65-to-69 group in the county, so the vault has 3 such clients in Warren. The ledger then hides the under-65 cell as well, so the 3 can't be worked out.
+- Each sweep takes about 9 seconds in a debug build. The two vaults are swept on two threads at once.
+- `transport::cancel_all` takes a test-only write lock, `CANCELS`, and each sweep turn holds the read side. Without it, another test that turns the assistant off cancels sweep turns when the whole suite runs in parallel. Builds outside tests are unchanged.
+- Results: 1145 passed and 9 ignored in the full lib suite. clippy with `-D warnings` and `cargo fmt --check` are clean. The frontend wasn't touched.

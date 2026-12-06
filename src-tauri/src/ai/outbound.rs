@@ -153,7 +153,7 @@ impl CallId {
         let mut bytes = [0u8; 6];
         // A failed draw leaves zeros; ids need only differ within a conversation, which the counter in the
         // agent's message order already gives.
-        let _ = getrandom::getrandom(&mut bytes);
+        let _ = super::draw(&mut bytes);
         let code = crate::records::assistant::code_of(bytes);
         CallId(format!("call_{}", String::from_utf8_lossy(&code)))
     }

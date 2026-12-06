@@ -219,7 +219,7 @@ fn fits(prefix: Prefix, target: &Target) -> bool {
 /// Six random base32 characters.
 fn random_code() -> std::result::Result<[u8; 6], AppError> {
     let mut bytes = [0u8; 6];
-    getrandom::getrandom(&mut bytes).map_err(|_| AppError::Storage)?;
+    super::draw(&mut bytes).map_err(|_| AppError::Storage)?;
     Ok(assistant::code_of(bytes))
 }
 
