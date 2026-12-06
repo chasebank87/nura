@@ -77,3 +77,10 @@ Deviations and readings:
 - The mixed-function check also refuses `compare::{`, `compare::*`, `reports::{` and `reports::*` imports, so the functions can't be reached by another name.
 - The SQL check covers test code too. It looks for SQL keywords and rusqlite query calls anywhere in `src/ai/` outside `project.rs`.
 - `wire` and `outbound` allow dead code in test builds, because tests don't build every variant of the closed enums.
+
+### 2026-12-05: review fixes
+
+- `Dim::PlanYear`, `Period::PlanYear` and `Period::Quarter` held a bare `u16` in a public variant, so any code could send any number there and skip the year check. They now hold `Year` and a new checked `Quarter`. The JSON shape is the same. `Dim` and `Period` are no longer number holders in `no_wire_type_has_a_bare_number_field`, so a new variant can't add a bare number.
+- `sanitize()` also removes Unicode tag characters (U+E0000 to U+E007F), interlinear annotation marks and U+180E. Tag characters can spell hidden instructions.
+- Left open: `sanitize()` takes any `&str`, so the type doesn't prove a `RefText` came from public data. Tickets that read `cms_*`, counties or news should call it only on those reads.
+- Left open: the SQL check keeps queries out of `src/ai/`, but nothing yet stops `src/ai/` from calling a `records::` reader that returns a whole row.

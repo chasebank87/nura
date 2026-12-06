@@ -125,10 +125,11 @@ impl Public {
 }
 
 /// Characters that change how text reads without showing: direction marks and overrides, zero-width
-/// characters and the soft hyphen.
+/// characters, the soft hyphen, annotation marks and the tag characters that can hide text.
 fn invisible(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}')
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}')
         || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        || matches!(c, '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
 }
 
 /// The text with HTML tags taken out. Script and style blocks go with their contents.
@@ -405,7 +406,7 @@ impl<'de> Deserialize<'de> for YearMonth {
     }
 }
 
-/// A year on its own, such as the year a web search asks about.
+/// A year on its own, such as a plan year or the year a web search asks about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Year(u16);
 
@@ -415,13 +416,27 @@ impl Year {
     }
 }
 
+/// A calendar quarter, sent as `{"year": 2026, "q": 4}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Quarter {
+    year: Year,
+    q: u8,
+}
+
+impl Quarter {
+    pub fn new(year: u16, q: u8) -> Option<Self> {
+        let year = Year::new(year)?;
+        (1..=4).contains(&q).then_some(Quarter { year, q })
+    }
+}
+
 /// The time a figure covers. Free dates never go out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", try_from = "PeriodInput")]
 pub enum Period {
     Month(YearMonth),
-    Quarter { year: u16, q: u8 },
-    PlanYear(u16),
+    Quarter(Quarter),
+    PlanYear(Year),
     Ytd,
 }
 
@@ -435,18 +450,19 @@ enum PeriodInput {
     Ytd,
 }
 
+const OUT_OF_RANGE: &str = "the period is out of range";
+
 impl TryFrom<PeriodInput> for Period {
     type Error = &'static str;
 
     fn try_from(input: PeriodInput) -> Result<Self, Self::Error> {
         match input {
             PeriodInput::Month(month) => Ok(Period::Month(month)),
-            PeriodInput::Quarter { year, q } if YEARS.contains(&year) && (1..=4).contains(&q) => {
-                Ok(Period::Quarter { year, q })
+            PeriodInput::Quarter { year, q } => {
+                Quarter::new(year, q).map(Period::Quarter).ok_or(OUT_OF_RANGE)
             }
-            PeriodInput::PlanYear(year) if YEARS.contains(&year) => Ok(Period::PlanYear(year)),
+            PeriodInput::PlanYear(year) => Year::new(year).map(Period::PlanYear).ok_or(OUT_OF_RANGE),
             PeriodInput::Ytd => Ok(Period::Ytd),
-            _ => Err("the period is out of range"),
         }
     }
 }
@@ -596,7 +612,7 @@ pub enum Dim {
     SnpType(Snp),
     CmsPlan(ContractPlanId),
     Carrier(CarrierId),
-    PlanYear(u16),
+    PlanYear(Year),
     Month(YearMonth),
     Status(Status),
     Standing(Standing),
@@ -681,6 +697,7 @@ wire_types!(
     Band,
     Cat,
     Snp,
+    Quarter,
     CarrierId,
     Status,
     Standing,
@@ -740,6 +757,12 @@ mod tests {
         for bad in ["H1234-001", "h1234-001-000", "H1234-001-000-1", "HX234-001-000"] {
             assert_eq!(ContractPlanId::parse(bad), None, "{bad}");
         }
+        assert_eq!(Year::new(1999), None);
+        assert_eq!(Year::new(2100), None);
+        assert_eq!(Quarter::new(2026, 0), None);
+        assert_eq!(Quarter::new(2026, 5), None);
+        assert_eq!(Quarter::new(7, 1), None);
+        assert_eq!(to_json(&Dim::PlanYear(Year::new(2027).unwrap())), json!({ "plan_year": 2027 }));
     }
 
     #[test]
@@ -827,6 +850,9 @@ mod tests {
     fn sanitize_removes_direction_overrides() {
         let text = sanitize(Public::Name, "Gold \u{202E}Plus\u{202C} \u{200B}Plan\u{2066}\u{0007}");
         assert_eq!(text.as_str(), "Gold Plus Plan");
+        // Tag characters spell hidden ASCII that a model can read.
+        let hidden: String = "say hi".chars().map(|c| char::from_u32(0xE0000 + c as u32).unwrap()).collect();
+        assert_eq!(sanitize(Public::NewsTitle, &format!("Plan{hidden} news\u{FFF9}")).as_str(), "Plan news");
     }
 
     #[test]
@@ -917,8 +943,8 @@ mod tests {
         }
         let periods = [
             Period::Month(YearMonth::new(2026, 11).unwrap()),
-            Period::Quarter { year: 2026, q: 4 },
-            Period::PlanYear(2027),
+            Period::Quarter(Quarter::new(2026, 4).unwrap()),
+            Period::PlanYear(Year::new(2027).unwrap()),
             Period::Ytd,
         ];
         for period in periods {
@@ -1018,9 +1044,10 @@ mod tests {
         None
     }
 
-    /// Types that may hold a number: a figure, a dimension and its codes, a handle and the typed dates.
+    /// Types that may hold a number: a figure, the checked codes a dimension uses, a handle and the typed
+    /// dates. `Dim` and `Period` hold these types, never a bare number.
     const NUMBER_HOLDERS: &[&str] =
-        &["Cell", "Dim", "Usps", "Fips", "Zip3", "ContractPlanId", "Handle", "YearMonth", "Year", "Period"];
+        &["Cell", "Usps", "Fips", "Zip3", "ContractPlanId", "Handle", "YearMonth", "Year", "Quarter"];
     const NUMBERS: &[&str] = &[
         "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64",
     ];

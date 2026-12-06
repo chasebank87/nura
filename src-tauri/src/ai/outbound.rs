@@ -200,7 +200,10 @@ mod tests {
     fn each_kind_builds_its_own_body() {
         let mut chat = Conversation::default();
         chat.push(Part::User { text: UserText("How many clients turn 65 next month?".into()) });
-        chat.push(Part::Result { tool: "turning_65", result: Sent::of(&Dim::PlanYear(2027)) });
+        chat.push(Part::Result {
+            tool: "turning_65",
+            result: Sent::of(&Dim::PlanYear(Year::new(2027).unwrap())),
+        });
         let tools = ToolSet::new(vec!["turning_65"]);
         assert_eq!(
             body(Request::Chat(&chat), &tools),
