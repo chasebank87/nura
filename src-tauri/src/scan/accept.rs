@@ -4,13 +4,13 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use super::{
-    fields, forget,
+    Mode, fields, fill, forget,
     records::{self, Twins, problem},
     require,
 };
 use crate::{
     error::{Reason, Result, invalid},
-    records::{Batch, Receipt, Row, customers, documents, policies},
+    records::{Batch, Receipt, Row, customers, documents, live, policies},
     row,
     vault::{
         attempts::now,
@@ -170,6 +170,7 @@ pub fn keep(
 
 pub fn accept(db: &mut Connection, store: &Store, choice: &Choice, kept: &[Kept]) -> Result<Outcome> {
     require(db)?;
+    super::not_fill(db)?;
     if !matches!(choice.status.as_str(), "lead" | "prospect" | "client" | "inactive") {
         return invalid("status", Reason::NotAllowed);
     }
@@ -237,6 +238,90 @@ pub fn accept(db: &mut Connection, store: &Store, choice: &Choice, kept: &[Kept]
     let receipt = batch.commit(None)?;
     let any = !approved.is_empty() || (choice.finish && choice.keep && !kept.is_empty());
     let left = found.open + found.waiting + found.unread + found.lines.unread + found.lines.unclear;
+    Ok(Outcome {
+        receipt: any.then_some(receipt),
+        totals: found,
+        reopened: 0,
+        finished: choice.finish,
+        complete: left == 0,
+    })
+}
+
+/// Writes every approved fill of a fill scan in one undoable step, one change per customer. `expected` is the
+/// number of customers that the button showed.
+pub fn fill(
+    db: &mut Connection,
+    store: &Store,
+    choice: &Choice,
+    kept: &[Kept],
+    expected: usize,
+) -> Result<Outcome> {
+    super::only(db, Mode::Fill)?;
+    let reopened = fill::reopen(db)?;
+    if reopened > 0 {
+        let totals = totals(db)?;
+        return Ok(Outcome { receipt: None, totals, reopened, finished: false, complete: false });
+    }
+    let all = records::all(db)?;
+    let approved: Vec<&records::Record> = all.iter().filter(|r| r.leads() && r.state == "approved").collect();
+    let mut targets: Vec<&str> = approved.iter().filter_map(|r| r.target.as_deref()).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    if targets.len() != expected {
+        return Err(crate::error::AppError::Conflict);
+    }
+    let batch = Batch::begin(db, "Fill in missing info")?;
+    for target in &targets {
+        let now = live(&batch.tx, "customer", target)?;
+        let mut patch = Row::new();
+        let mut version = None;
+        for record in approved.iter().filter(|r| r.target.as_deref() == Some(*target)) {
+            patch.extend(fill::patch(record, &now));
+            version = record.target_version;
+        }
+        customers::save_in(&batch, Some((*target).to_owned()), patch, version, None)?;
+    }
+    for record in &approved {
+        for line in all.iter().filter(|r| r.lead == record.id) {
+            batch.tx.execute(
+                "UPDATE scan_record SET state = 'updated', batch = ?2 WHERE id = ?1",
+                params![line.id, batch.id],
+            )?;
+            seen(&batch, &line.fingerprint)?;
+        }
+    }
+    if !approved.is_empty() {
+        let pages: Vec<(String, Option<String>)> = batch
+            .tx
+            .prepare(
+                "SELECT source_hash, text_hash FROM scan_page p WHERE EXISTS (SELECT 1 FROM scan_record r
+                    WHERE r.batch = ?1 AND instr(r.cells, p.id) > 0)",
+            )?
+            .query_map([&batch.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (source, text) in pages {
+            seen(&batch, &source)?;
+            if let Some(text) = text {
+                seen(&batch, &text)?;
+            }
+        }
+    }
+    if choice.finish && choice.keep && !kept.is_empty() {
+        let files = kept
+            .iter()
+            .map(|k| (&k.staged, row! { "name" => k.name, "category" => "scanned printout" }, true))
+            .collect();
+        documents::add_in(&batch, store, files, &[])?;
+    }
+    let found = totals(&batch.tx)?;
+    let plan = fill::plan(&batch.tx)?;
+    let left =
+        plan.summary.questions + plan.summary.checks + plan.summary.changed + found.waiting + found.unread;
+    if choice.finish {
+        forget(&batch.tx)?;
+    }
+    let receipt = batch.commit(None)?;
+    let any = !approved.is_empty() || (choice.finish && choice.keep && !kept.is_empty());
     Ok(Outcome {
         receipt: any.then_some(receipt),
         totals: found,

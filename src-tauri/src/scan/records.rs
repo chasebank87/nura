@@ -11,7 +11,7 @@ use super::{
     fields::{self, Edits, Extra, RECORD, Read},
     from_json, hash, json,
     layout::{self, Cell, Doubt, Group, Kind, Page, plain},
-    people, secret, sheet,
+    not_fill, people, secret, sheet,
 };
 use crate::{
     error::{AppError, Reason, Result, invalid},
@@ -741,10 +741,14 @@ pub fn allowance_spots(db: &Connection) -> Result<Vec<layout::Spot>> {
     Ok(out)
 }
 
-/// Puts records of an undone step back to approved.
+/// Puts records of an undone step back to approved. A fill takes the version its undo left, since that change
+/// was the user's own and the fill can be applied again.
 pub fn follow_undo(db: &Connection) -> Result<()> {
     db.execute(
-        "UPDATE scan_record SET state = 'approved', batch = NULL, policy_done = NULL WHERE batch IS NOT NULL
+        "UPDATE scan_record SET state = 'approved', batch = NULL, policy_done = NULL,
+            target_version = CASE WHEN how IS NULL THEN target_version
+                ELSE (SELECT c.version FROM customer c WHERE c.id = scan_record.target) END
+         WHERE batch IS NOT NULL
          AND EXISTS (SELECT 1 FROM change c WHERE c.batch = scan_record.batch AND c.undone = 1)",
         [],
     )?;
@@ -1223,6 +1227,7 @@ pub struct Decision {
 }
 
 pub fn decide(db: &Connection, id: &str, decision: Decision) -> Result<()> {
+    not_fill(db)?;
     let mut records = all(db)?;
     let lead = lead_of(&records, id)?.id.clone();
     let at = records.iter().position(|r| r.id == lead).ok_or(AppError::NotFound)?;
@@ -1269,6 +1274,7 @@ pub fn set_state(db: &Connection, records: &[Record], lead: &str, state: &str) -
 
 /// Approves every record without a mark. `expected` is the count that the user saw.
 pub fn approve_clear(db: &mut Connection, expected: usize) -> Result<()> {
+    not_fill(db)?;
     let records = all(db)?;
     let twins = Twins::load(db, &records)?;
     let ids: Vec<&str> = records.iter().filter(|r| clear(r, &twins.of(r))).map(|r| r.id.as_str()).collect();

@@ -761,3 +761,31 @@ fn the_schema_skew_drill() {
     newer.round();
     assert_eq!(value(&newer.db, "customer", &ann, "email"), "ann@example.net");
 }
+
+/// Fill in missing info on the iPhone: a printed list fills the ZIP and county of a customer that came from
+/// the Mac without them, and the Mac gets both as an ordinary edit, with nothing to repair.
+#[test]
+fn a_fill_on_the_iphone_reaches_the_mac() {
+    let (_cloud, mut iphone, mut mac) = two();
+    let ruth = add(
+        &mut mac.db,
+        "customer",
+        row! { "name" => "Ruth Alvarez", "first_name" => "Ruth", "last_name" => "Alvarez", "birth_date" => "1958-04-12" },
+    );
+    settle(&mut iphone, &mut mac);
+    let plan = crate::scan::tests::fill_typed(
+        &mut iphone.db,
+        &[["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040"]],
+    );
+    assert_eq!(plan.summary.customers, 1);
+    let done = crate::scan::tests::fill_typed_apply(&mut iphone.db, 1);
+    assert!(done.receipt.is_some());
+    iphone.round();
+    mac.round();
+    assert_eq!(value(&mac.db, "customer", &ruth, "zip"), "45040");
+    assert_eq!(value(&mac.db, "customer", &ruth, "county_fips"), "39165");
+    assert_eq!(value(&mac.db, "customer", &ruth, "phone"), "(555) 555-0142");
+    settle(&mut iphone, &mut mac);
+    let repairs = records::count(&mac.db, "SELECT count(*) FROM sync_notice", []).unwrap();
+    assert_eq!(repairs, 0, "nothing to repair");
+}

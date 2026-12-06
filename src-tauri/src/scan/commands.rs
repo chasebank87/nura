@@ -5,10 +5,11 @@ use serde::Serialize;
 use tauri::ipc::Response;
 
 use super::{
-    PROGRESS, Turn,
+    Mode, PROGRESS, Turn,
     accept::{self, Choice, Outcome, Totals},
     add, alive, check, current,
     fields::Extra,
+    fill::{self, Plan},
     from_json,
     layout::{self, Columns, LeftOut, Manual, Word},
     load, picture, pictures,
@@ -44,6 +45,8 @@ pub struct PageView {
 #[derive(Serialize)]
 pub struct Status {
     started: bool,
+    /// What the scan is for, when one is started.
+    pub mode: Option<Mode>,
     running: bool,
     pub pages: Vec<PageView>,
     pub groups: Vec<GroupView>,
@@ -62,6 +65,7 @@ pub(super) fn status(shared: &Shared) -> Result<Status> {
     let db = vault.require_open()?;
     let mut out = Status {
         started: current(db)?.is_some(),
+        mode: super::mode(db)?,
         running: PROGRESS.running.load(Ordering::SeqCst),
         pages: vec![],
         groups: records::groups(db)?,
@@ -109,8 +113,8 @@ pub async fn scan_status(shared: App<'_>) -> Result<Status> {
 }
 
 #[tauri::command]
-pub async fn scan_start(shared: App<'_>, confirmed: bool) -> Result<()> {
-    write(&shared, move |db| super::start(db, confirmed)).await
+pub async fn scan_start(shared: App<'_>, confirmed: bool, mode: Option<String>) -> Result<()> {
+    write(&shared, move |db| super::start(db, confirmed, Mode::parse(mode.as_deref())?)).await
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -422,12 +426,25 @@ pub async fn scan_approve_clear(shared: App<'_>, expected: usize) -> Result<()> 
 }
 
 pub(super) fn finish(shared: &Shared, epoch: u64, choice: &Choice) -> Result<Outcome> {
+    keeping(shared, epoch, choice, Mode::Add, |db, to, kept| accept::accept(db, to, choice, kept))
+}
+
+/// Writes what a scan decided in one step. Pages that stay as documents are read and covered first, before
+/// the vault is held, and a lock that came in meanwhile stops it before anything is written.
+fn keeping(
+    shared: &Shared,
+    epoch: u64,
+    choice: &Choice,
+    mode: Mode,
+    work: impl FnOnce(&mut rusqlite::Connection, &crate::vault::store::Store, &[accept::Kept]) -> Result<Outcome>,
+) -> Result<Outcome> {
     let _turn = Turn::take()?;
     let _work = LongWork::begin();
     let (pages, from, to) = {
         let mut vault = shared.vault();
         let (from, to) = (pictures(&mut vault)?, vault.workspace()?.1.clone());
         let db = vault.require_open()?;
+        super::only(db, mode)?;
         let day = crate::records::today();
         let ids: Vec<String> = db
             .prepare("SELECT id FROM scan_page ORDER BY position")?
@@ -455,7 +472,7 @@ pub(super) fn finish(shared: &Shared, epoch: u64, choice: &Choice) -> Result<Out
     let mut vault = shared.vault();
     check(shared, epoch)?;
     let db = vault.require_open_mut()?;
-    let outcome = accept::accept(db, &to, choice, &kept)?;
+    let outcome = work(db, &to, &kept)?;
     crate::reminders::sync(db, false);
     if outcome.finished {
         // The records are safe by now. A picture that can't go is removed by `tidy` later.
@@ -474,6 +491,55 @@ pub async fn scan_finish(shared: App<'_>, status: String, keep: bool, finish: bo
         result
     })
     .await
+}
+
+/// Brings the decisions of a fill scan up to date and says what Nura would fill.
+#[tauri::command]
+pub async fn scan_fill_review(shared: App<'_>) -> Result<Plan> {
+    write(&shared, |db| {
+        // Every decision changes together, or none does.
+        let tx = db.transaction()?;
+        fill::refresh(&tx)?;
+        let plan = fill::plan(&tx)?;
+        tx.commit()?;
+        Ok(plan)
+    })
+    .await
+}
+
+/// The same person or not, and which differences to take from paper.
+#[tauri::command]
+pub async fn scan_fill_decide(
+    shared: App<'_>,
+    id: String,
+    target: Option<String>,
+    state: String,
+    used: Vec<String>,
+) -> Result<()> {
+    write(&shared, move |db| {
+        let tx = db.transaction()?;
+        fill::decide(&tx, &id, target.as_deref(), &state, &used)?;
+        Ok(tx.commit()?)
+    })
+    .await
+}
+
+pub(super) fn fill_apply(shared: &Shared, epoch: u64, expected: usize, choice: &Choice) -> Result<Outcome> {
+    keeping(shared, epoch, choice, Mode::Fill, |db, to, kept| accept::fill(db, to, choice, kept, expected))
+}
+
+/// Fills every approved customer in one undoable step. `expected` is the count on the button.
+#[tauri::command]
+pub async fn scan_fill_apply(shared: App<'_>, expected: usize, keep: bool, finish: bool) -> Result<Outcome> {
+    let outcome = blocking(&shared, move |s, epoch| {
+        let result = fill_apply(s, epoch, expected, &Choice { status: "lead".into(), keep, finish });
+        s.touch_activity();
+        result
+    })
+    .await?;
+    // The other devices get the filled values at once.
+    crate::sync::worker::poke();
+    Ok(outcome)
 }
 
 pub(super) fn discard(shared: &Shared) -> Result<()> {
