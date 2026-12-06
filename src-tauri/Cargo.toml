@@ -1,6 +1,6 @@
 [package]
 name = "nura"
-version = "0.1.0-beta.9"
+version = "0.1.0-beta.10"
 description = "Nura as a local, encrypted macOS app"
 edition = "2024"
 license = "MIT"
