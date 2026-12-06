@@ -178,6 +178,9 @@ struct Rows {
     /// The first and last row number that was read.
     first: f64,
     last: f64,
+    /// The first and last row that words were followed to, beyond the numbers when the photo cuts them off.
+    top: f64,
+    bottom: f64,
 }
 
 impl Rows {
@@ -224,15 +227,20 @@ impl Rows {
             spread: 1.0,
             first,
             last,
+            top: first,
+            bottom: last,
         };
         let edge = |w: &Word| w.x + w.w / 2.0 - (gutter.p + gutter.k * w.middle());
         let (top, bottom) = (gutter.at(first - 1.5) - 0.12, gutter.at(last + 2.0) + 0.12);
-        let points: Vec<(f64, f64)> = words
+        // Every word right of the numbers. The lines are first found from those beside the numbers.
+        let all: Vec<(f64, f64)> = words
             .iter()
             .enumerate()
-            .filter(|(i, w)| !skip[*i] && edge(w) > gutter.right && (top..bottom).contains(&w.middle()))
+            .filter(|(i, w)| !skip[*i] && edge(w) > gutter.right)
             .map(|(_, w)| (w.x + w.w / 2.0, w.middle()))
             .collect();
+        let points: Vec<(f64, f64)> =
+            all.iter().copied().filter(|(_, y)| (top..bottom).contains(y)).collect();
         if points.len() < 8 {
             return None;
         }
@@ -277,18 +285,23 @@ impl Rows {
         rows.o = -im.atan2(re) / std::f64::consts::TAU * rows.step((first + last) / 2.0);
         // Then each word on its row, and the lines from all of them together with the numbers.
         let numbers: Vec<(f64, f64)> = gutter.members.iter().map(|n| (n.y, n.value)).collect();
-        for round in 0..6 {
+        // A photo can cut the numbers off partway, as the edge of a turned photo does, so the rows are followed
+        // beyond them through the words, two rows further each round, while the rows found so far hold the lines.
+        let (mut from, mut to) = (first - 0.5, last + 1.5);
+        for round in 0..60 {
             let mut eq: Vec<(Vec<f64>, f64, f64)> = vec![];
             for (y, value) in &numbers {
                 eq.push((vec![1.0, *value, value * value, 0.0, 0.0, 0.0, 0.0], *y, 4.0));
             }
             let reach = if round < 2 { 0.3 } else { 0.25 };
-            for (x, y) in &points {
+            let mut followed = (f64::INFINITY, f64::NEG_INFINITY);
+            for (x, y) in if round < 6 { &points } else { &all } {
                 let v = rows.v(*x, *y);
                 let r = v.round();
-                if (v - r).abs() > reach || r < first - 0.5 || r > last + 1.5 {
+                if (v - r).abs() > reach || r < from || r > to {
                     continue;
                 }
+                followed = (followed.0.min(r), followed.1.max(r));
                 let left = rows.left(r);
                 let dx = x - (rows.p + rows.k * left);
                 eq.push((vec![1.0, r, r * r, 1.0, dx, left * dx, dx * dx], *y, 1.0));
@@ -302,11 +315,23 @@ impl Rows {
             if rows.step(first) <= 0.0 || rows.step(last) <= 0.0 {
                 return None;
             }
+            if round >= 6 {
+                // Words were found only as far as the rows go, so the next round looks two rows past them.
+                let grown = (from.min(followed.0 - 2.5), to.max(followed.1 + 2.5));
+                if round > 6 && grown == (from, to) {
+                    break;
+                }
+                (from, to) = grown;
+                (rows.top, rows.bottom) = (followed.0.min(first), followed.1.max(last));
+                if rows.step(rows.top) <= 0.0 || rows.step(rows.bottom) <= 0.0 {
+                    return None;
+                }
+            }
         }
-        let off: Vec<f64> = points
+        let off: Vec<f64> = all
             .iter()
             .map(|(x, y)| rows.v(*x, *y))
-            .filter(|v| (first - 0.5..last + 1.5).contains(v))
+            .filter(|v| (rows.top - 0.5..rows.bottom + 0.5).contains(v))
             .map(|v| (v - v.round()).abs())
             .collect();
         rows.spread = layout::median(off);
@@ -525,7 +550,7 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
     // The column names are on one of the first rows. The numbers of the rows above the first one read can be cut
     // off or too small to read, so rows above it count too, and the row with the most known names wins. Without
     // them the photo goes on under the photo before.
-    let candidates = ((first - 12).max(0)..first + 3).filter_map(|row| {
+    let candidates = ((first - 12).min(rows.top as i64 - 2).max(0)..first + 3).filter_map(|row| {
         let all = on(row);
         let refs: Vec<&Word> = all.iter().map(|i| &words[*i]).collect();
         let parts = names(&refs, h);
@@ -587,7 +612,7 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
         })
         .map(|p| rows.v(words[p.word].x, words[p.word].y))
         .fold(f64::INFINITY, f64::min);
-    let end = if tabs.is_finite() { tabs - 0.75 } else { rows.last + 1.5 };
+    let end = if tabs.is_finite() { tabs - 0.75 } else { (rows.last + 1.5).max(rows.bottom + 0.5) };
     let body: Vec<i64> = ((from + 1)..=(end.ceil() as i64)).collect();
     // Where columns start, from the words that start cells, and how they lean.
     let column = |starts: &[f64], s: f64| -> Option<usize> {
@@ -757,7 +782,10 @@ pub fn read(page: &Page, before: Option<&Memory>) -> Option<Read> {
                 if (v - v.round()).abs() > 0.3 || rows.spread > 0.12 || row < first {
                     cell.between = true;
                 }
-                if cut || w.h < 0.7 * typical && w.t.chars().count() > 2 {
+                // A word that touches the edge of the photo can go on past it, as a name does when the photo cuts
+                // into its column.
+                let edge = w.x < 0.004 || w.right() > 0.996;
+                if cut || edge || w.h < 0.7 * typical && w.t.chars().count() > 2 {
                     cell.cut = true;
                 }
                 last = Some((at, w.right()));

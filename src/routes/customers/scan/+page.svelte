@@ -36,7 +36,16 @@
   const steps = $derived<[Step, string][]>(filling ? [["pages", "Pages"], ["match", "Columns"], ["review", "Review"]] : [["pages", "Pages"], ["match", "Match"], ["review", "Review"], ["finish", "Finish"]]);
   // A scan of the other kind is open. It is one per vault, so the user goes on with it or discards it.
   let goOn = $state(false);
-  const clash = $derived(!goOn && !!status.data?.started && !!page.url.searchParams.get("mode") && status.data.mode !== wanted);
+  const other = $derived(!!status.data?.started && !!page.url.searchParams.get("mode") && status.data.mode !== wanted);
+  const clash = $derived(!goOn && other && !!status.data?.pages.length);
+  // A scan of the other kind with no pages yet just becomes the kind the user chose.
+  let switched = false;
+  $effect(() => {
+    if (other && !goOn && !switched && status.data?.pages.length === 0) {
+      switched = true;
+      void begin(wanted);
+    }
+  });
   let filled = $state.raw<{ outcome: Outcome; summary: Plan["summary"] }>();
   let chosen = $state<Step>();
   let reading = $state(false);
@@ -166,8 +175,8 @@
   <section class="card grid justify-items-center gap-3 px-6 py-8 text-center">
     <Nura mood="think" size={100} />
     <h2 class="text-xl">You have a scan in progress for {data.mode === "fill" ? "filling in missing info" : "adding customers"}</h2>
-    <p class="max-w-sm">One scan can be open at a time. Go on with it, or discard it to start {wanted === "fill" ? "filling in missing info" : "adding customers"}.</p>
-    <div class="flex flex-wrap justify-center gap-2"><Button disabled={busy} onclick={() => (goOn = true)}>Go on with it</Button><Button variant="secondary" disabled={busy} onclick={() => (dropping = true)}>Discard it</Button></div>
+    <p class="max-w-sm">It has {plural(data.pages.length, "page")}. One scan can be open at a time, so finish it or discard it to start {wanted === "fill" ? "filling in missing info" : "adding customers"}.</p>
+    <div class="flex flex-wrap justify-center gap-2"><Button disabled={busy} onclick={() => (dropping = true)}>Discard it and {wanted === "fill" ? "fill in missing info" : "add customers"}</Button><Button variant="secondary" disabled={busy} onclick={() => (goOn = true)}>Go on {data.mode === "fill" ? "filling in missing info" : "adding customers"}</Button></div>
   </section>
 {:else if filled}
   <section class="card grid justify-items-center gap-4 px-6 py-8 text-center">
