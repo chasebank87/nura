@@ -395,6 +395,7 @@ pub mod test {
     unsafe extern "C" {
         fn ns_scan_draw_for_test(bytes: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
         fn ns_scan_sheet_for_test(bytes: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
+        fn ns_scan_screen_for_test(bytes: *const u8, len: isize, out_len: *mut isize) -> *mut u8;
     }
 
     /// One piece of text at x, y and size.
@@ -424,6 +425,14 @@ pub mod test {
         let mut len = 0isize;
         let bytes = unsafe { ns_scan_sheet_for_test(spec.as_ptr(), spec.len() as isize, &mut len) };
         super::take(bytes, len).unwrap().to_vec()
+    }
+
+    /// An invented screen, photographed: a JPEG. See print_screen.rs.
+    pub fn screen(spec: &serde_json::Value) -> Vec<u8> {
+        let spec = serde_json::to_vec(spec).unwrap();
+        let mut len = 0isize;
+        let bytes = unsafe { ns_scan_screen_for_test(spec.as_ptr(), spec.len() as isize, &mut len) };
+        super::take(bytes, len).expect("the screen spec was refused").to_vec()
     }
 }
 

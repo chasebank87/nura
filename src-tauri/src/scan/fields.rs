@@ -52,6 +52,8 @@ pub enum Mark {
     Hidden,
     /// It may belong to the column beside it.
     CrossesColumn,
+    /// It stands between two rows of a photo, so it may belong to the person above or below.
+    BetweenRows,
     /// There is no name.
     Required,
     /// The first or the last name was not read.
@@ -120,23 +122,30 @@ impl Read {
 /// Names of columns for the town and the state of an address.
 const PLACES: [(&str, &[&str]); 2] = [("city", &["city", "town"]), ("state", &["state", "st"])];
 
-/// More names for where people live, the member ID and the parts of a name, tried last on columns nothing else
-/// guessed, after a word such as Mail, Resident or Mbr.
-const MORE: &[(&str, &[&str])] = &[
-    ("first_name", &["firstname", "first", "fname"]),
-    ("last_name", &["lastname", "last", "lname"]),
-    ("member_id", &["id", "memberid", "membernumber", "subscriberid"]),
-    ("zip", &["zip", "zipcode", "zipcd", "zip5", "postal", "postalcode", "postcode"]),
-    ("county", &["county", "cnty", "countyname"]),
-    ("address", &["address", "address1", "addr", "addr1", "addressline1", "streetaddress"]),
-    ("address2", &["address2", "addr2", "addressline2"]),
-    ("address3", &["address3", "addr3", "addressline3"]),
-    ("city", &["city", "town"]),
-    ("state", &["state", "st", "statecd", "statecode"]),
+/// Words that stand before the name of a column without changing what it holds, as in "MbrLastName",
+/// "Mail ZipCd" or "Resident City". The longest comes first.
+const LEADS: &[&str] = &[
+    "subscriber",
+    "residence",
+    "resident",
+    "physical",
+    "customer",
+    "mailing",
+    "primary",
+    "insured",
+    "member",
+    "client",
+    "home",
+    "mail",
+    "mbr",
+    "mem",
+    "res",
+    "sub",
 ];
-/// Words before a column name that don't change what it holds: "Mail ZipCd", "Resident City", "MbrLastName".
-const BEFORE: &[&str] =
-    &["mailing", "mail", "residence", "resident", "res", "home", "physical", "member", "mbr", "mem"];
+/// Leads that say the ID after them is the member's own.
+const MEMBER_LEADS: &[&str] = &["member", "mbr", "mem", "subscriber", "sub"];
+/// Carriers put their name before the member ID, as in "Humana ID".
+const CARRIERS: &[&str] = &["wellcare", "devoted", "carrier", "humana", "anthem", "aetna", "cigna", "uhc"];
 /// Words before "ID" that name something other than a carrier.
 const NOT_CARRIERS: &[&str] = &[
     "policy",
@@ -205,35 +214,79 @@ const NOT_CARRIERS: &[&str] = &[
     "transaction",
 ];
 
-/// A field for a column name that the other guesses don't know. "Humana ID" is a member ID, and a bare "ID" is
-/// not.
-fn more(heading: &str) -> Option<&'static str> {
+/// The field a column name holds, after up to two leads such as Mail, Resident, Mbr or a carrier: "MbrLastName",
+/// "Mail ZipCd", "Resident Address 2", "Humana ID". "county" has no field of a customer: the fill finds the county
+/// of a ZIP with it. A bare "ID" or a client's ID is no member ID.
+pub fn named(heading: &str) -> Option<&'static str> {
+    let mut rest = plain(heading);
+    let mut leads: Vec<&str> = vec![];
+    // Only a member's or a carrier's ID is the member ID. A client's ID is the agency's own.
+    let mut member = false;
+    for _ in 0..2 {
+        let lead = LEADS.iter().chain(CARRIERS).find(|l| rest.starts_with(**l) && rest.len() > l.len());
+        let Some(lead) = lead.filter(|l| !leads.contains(l)) else { break };
+        // A carrier's name stands only before its member ID.
+        if CARRIERS.contains(lead) && !matches!(&rest[lead.len()..], "id" | "idno" | "idnumber" | "memberid")
+        {
+            return None;
+        }
+        leads.push(lead);
+        member |= CARRIERS.contains(lead) || MEMBER_LEADS.contains(lead);
+        rest = rest[lead.len()..].to_owned();
+    }
+    let led = !leads.is_empty();
+    Some(match rest.as_str() {
+        "lastname" | "lname" | "last" | "surname" | "familyname" => "last_name",
+        "firstname" | "fname" | "first" | "givenname" => "first_name",
+        "name" | "fullname" if led => "name",
+        "id" | "idno" | "idnumber" | "number" | "no" if member => "member_id",
+        "memberid" | "mbrid" | "membernumber" | "subscriberid" => "member_id",
+        "zip" | "zipcd" | "zipcode" | "zip5" | "postal" | "postalcode" | "postcode" => "zip",
+        "cnty" | "county" | "countyname" => "county",
+        "address" | "addr" | "address1" | "addr1" | "addressline1" | "line1" | "street" | "streetaddress" => {
+            "address"
+        }
+        "address2" | "addr2" | "addressline2" | "line2" => "address2",
+        "address3" | "addr3" | "addressline3" | "line3" => "address3",
+        "city" | "cityname" | "town" => "city",
+        "state" | "st" | "statecd" | "statecode" => "state",
+        "dob" | "birthdate" | "dateofbirth" | "birthdt" | "dobdate" | "bdate" | "birthday" => "birth_date",
+        "phone" | "phonenumber" | "phoneno" | "telephone" | "cellphone" | "mobile" => "phone",
+        "email" | "emailaddress" => "email",
+        _ if !led => return carrier_id(heading),
+        _ => return None,
+    })
+}
+
+/// "Zing ID" names a carrier the list above doesn't know, so it is a member ID. A word that names anything else
+/// before "ID", such as Policy, Medicaid or Client, is not.
+fn carrier_id(heading: &str) -> Option<&'static str> {
     let words: Vec<String> = heading
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect();
-    if let [carrier, id] = &words[..]
-        && id == "id"
+    let [carrier, id] = &words[..] else { return None };
+    (id == "id"
         && carrier.len() > 1
-        && carrier.chars().all(char::is_alphabetic)
+        && carrier.chars().all(|c| c.is_ascii_alphabetic())
         && !NOT_CARRIERS.contains(&carrier.as_str())
-    {
-        return Some("member_id");
-    }
-    let text = words.concat();
-    let rest = BEFORE.iter().find_map(|b| text.strip_prefix(b).filter(|r| !r.is_empty())).unwrap_or(&text);
-    MORE.iter()
-        .find(|(_, names)| names.contains(&rest) && (rest != "id" || rest.len() < text.len()))
-        .map(|(field, _)| *field)
+        && !LEADS.contains(&carrier.as_str()))
+    .then_some("member_id")
 }
 
-/// True for a column name that only the last guess knows, such as "Mail ZipCd" or "Resident Address 2".
-pub fn named(heading: &str) -> bool {
-    more(heading).is_some()
+/// The field of a column name, allowing for a short lead that was misread, as "Mall ZipCd" for "Mail ZipCd". Only
+/// a word one letter away from a known lead counts, so "Agent Phone" is never the customer's phone.
+pub fn name_of(heading: &str) -> Option<&'static str> {
+    named(heading).or_else(|| {
+        let (lead, rest) = heading.trim().split_once(' ')?;
+        let lead = plain(lead);
+        let near = LEADS.iter().any(|l| l.len() >= 4 && super::grid::distance(&lead, l) <= 1);
+        (lead.len() <= 5 && near && !lead.chars().any(|c| c.is_ascii_digit())).then(|| named(rest)).flatten()
+    })
 }
 
-/// Gives the columns that are still open a field from `more`, once each. Separate parts of a name don't join a
+/// Gives the columns that are still open a field from `name_of`, once each. Separate parts of a name don't join a
 /// whole one.
 fn guess_more(group: &Group, out: &mut [Option<String>]) {
     let mut used: BTreeSet<String> = out.iter().flatten().cloned().collect();
@@ -241,7 +294,7 @@ fn guess_more(group: &Group, out: &mut [Option<String>]) {
         if field.is_some() || group.secret[at] {
             continue;
         }
-        let Some(found) = more(&group.headings[at]) else { continue };
+        let Some(found) = name_of(&group.headings[at]).filter(|f| allowed(f)) else { continue };
         if NAME_PARTS.contains(&found) && used.contains("name") {
             continue;
         }
@@ -584,6 +637,11 @@ pub fn gateway(email: &str) -> bool {
             && ["sms", "mms", "txt", "text", "pcs"].iter().any(|w| domain.contains(w))
 }
 
+/// True when a cell has a doubt, such as a word between two rows of a photo that may be a neighbour's.
+pub fn doubted(cell: &Cell) -> bool {
+    !doubts(&[cell], " ").0.is_empty()
+}
+
 /// Doubts that come from reading, and what else was read there.
 fn doubts(from: &[&Cell], join: &str) -> (Vec<Mark>, Vec<String>) {
     let mut marks = vec![];
@@ -593,6 +651,9 @@ fn doubts(from: &[&Cell], join: &str) -> (Vec<Mark>, Vec<String>) {
     }
     if any(|c| c.crosses) {
         marks.push(Mark::CrossesColumn);
+    }
+    if any(|c| c.between) {
+        marks.push(Mark::BetweenRows);
     }
     if any(|c| !c.alts.is_empty()) {
         marks.push(Mark::Disagree);
@@ -1153,6 +1214,39 @@ mod tests {
         let cells = [cell("Ann Lee", 1.0), cell(text, 1.0)];
         let all = read(&mapping, &cells, &Edits::new(), &BTreeSet::new());
         all.into_iter().find(|r| r.field == field).unwrap()
+    }
+
+    #[test]
+    fn spreadsheet_names_with_a_lead_are_known() {
+        for (text, want) in [
+            ("MbrLastName", Some("last_name")),
+            ("MbrFirstName", Some("first_name")),
+            ("Humana ID", Some("member_id")),
+            ("Mail ZipCd", Some("zip")),
+            ("Mail Cnty", Some("county")),
+            ("Resident Address", Some("address")),
+            ("Resident Address 2", Some("address2")),
+            ("Resident Address 3", Some("address3")),
+            ("Resident City", Some("city")),
+            ("Resident State", Some("state")),
+            ("ZIP Code", Some("zip")),
+            ("Postal", Some("zip")),
+            ("Mbr DOB", Some("birth_date")),
+            ("Date of Birth", Some("birth_date")),
+            ("ID", None),
+            ("Client ID", None),
+            ("Mbr ID", Some("member_id")),
+            ("Mail", None),
+            ("Favorite Color", None),
+            // A misread lead, and words that are no lead.
+            ("Mall ZipCd", Some("zip")),
+            ("Maii Cnty", Some("county")),
+            ("Agent Phone", None),
+            ("Spouse DOB", None),
+            ("Mail ID", None),
+        ] {
+            assert_eq!(name_of(text), want, "{text}");
+        }
     }
 
     /// A town column alone is no address, so a list with City and no street never writes a town as an address.

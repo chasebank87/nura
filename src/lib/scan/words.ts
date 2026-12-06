@@ -8,6 +8,9 @@ export const choices = [
   ["current_coverage", "Current coverage"], ["status", "Customer status"], ["join_date", "Join date"], ["notes", "Notes"],
 ] as const;
 
+/** For a spreadsheet on a computer screen. */
+export const screenTip = "Scanning a spreadsheet on a computer screen? Turn the screen brightness up, avoid glare, and hold the phone square to the screen so the row numbers and column names are in the photo.";
+
 /** What a column can say about a policy. Each line then makes one. */
 export const policyChoices = [
   ["product", "Product"], ["policy_number", "Policy number"], ["effective_date", "Effective date"], ["end_date", "Last coverage date"],
@@ -58,6 +61,7 @@ export function markText(mark: string, field: string): string {
     case "not_allowed": return "It isn't one of the choices for this field.";
     case "hidden": return "It looks like a Social Security number or Medicare ID, so it wasn't kept.";
     case "crosses_column": return "It lies across two columns, so part of it may belong to the next one.";
+    case "between_rows": return "It sits between two rows of the photo, so it may belong to the person above or below.";
     case "name_part": return "Only one part of the name was read.";
     case "required": return "A customer needs a name.";
     case "disagree": return "Two looks at it read it differently.";

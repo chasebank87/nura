@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Mode, from_json, json,
-    layout::{self, Spot, Word, plain},
+    layout::{self, Cell, Spot, Word, plain},
     only,
     records::{self, Near, Record},
 };
@@ -778,7 +778,13 @@ fn zip_against_address(record: &Record, now: &Row, zip: &super::fields::Read) ->
 /// What a column that only helps, such as County, prints for a person.
 fn printed(record: &Record, field: &str) -> Option<String> {
     let at = record.mapping.iter().position(|m| m.as_deref() == Some(field))?;
-    record.cells.get(at).map(|c| c.text.trim().to_owned()).filter(|t| !t.is_empty())
+    record.cells.get(at).and_then(says)
+}
+
+/// The text of a cell that only helps. A cell with a doubt, such as one between two rows of a photo, may be a
+/// neighbour's, so it says nothing.
+fn says(cell: &Cell) -> Option<String> {
+    Some(cell.text.trim().to_owned()).filter(|t| !t.is_empty() && !super::fields::doubted(cell))
 }
 
 /// The county of a ZIP: the one it names, or the one of its counties that a County column prints.
@@ -1554,6 +1560,17 @@ mod tests {
         let zip = seen.iter().find(|(_, n)| **n > 1).map(|(z, _)| *z).unwrap();
         assert_eq!(county_for(zip), None, "{zip}");
         assert_eq!(county_for("00000"), None);
+    }
+
+    /// A County cell read between two rows of a photo, or with any other doubt, never picks a ZIP's county.
+    #[test]
+    fn a_doubted_county_cell_says_nothing() {
+        let cell = |text: &str| Cell { text: text.into(), sure: 1.0, ..Cell::default() };
+        assert_eq!(says(&cell("Butler")).as_deref(), Some("Butler"));
+        assert_eq!(says(&cell("  ")), None);
+        assert_eq!(says(&Cell { between: true, ..cell("Butler") }), None);
+        assert_eq!(says(&Cell { crosses: true, ..cell("Butler") }), None);
+        assert_eq!(says(&Cell { sure: 0.5, ..cell("Butler") }), None);
     }
 
     #[test]

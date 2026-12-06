@@ -5,6 +5,7 @@ mod accept;
 pub mod commands;
 mod fields;
 mod fill;
+mod grid;
 mod ink;
 mod layout;
 mod paper;
@@ -14,6 +15,8 @@ mod pieces;
 mod print;
 #[cfg(test)]
 mod print_random;
+#[cfg(test)]
+mod print_screen;
 mod records;
 mod secret;
 mod sheet;

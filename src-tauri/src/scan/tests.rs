@@ -1619,8 +1619,9 @@ fn a_carrier_export_fills_zips_and_counties_by_member_id_and_street() {
         "45044 crosses a county line, and the County column names Butler"
     );
 
-    // Reading can spell one of Flora's two rows a little differently, such as a Cyrillic H in OH. Then her rows
-    // disagree on the address, and the user picks the one that reads right.
+    // Reading can spell one of Flora's two rows a little differently. A Cyrillic H read in OH becomes the Latin one
+    // with a mark, but another misread letter can stay. Then her rows disagree on the address, and the user picks
+    // the one that reads right.
     let want_address = "4 Pine Ct, Apt 2, Mason, OH";
     if let Some(c) = entry(&plan, "FLORA MOSS").conflicts.iter().find(|c| c.field == "address") {
         let (row, _) = c.values.iter().find(|(_, v)| v == want_address).expect("one row reads right");

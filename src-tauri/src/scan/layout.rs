@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ink, secret, sheet};
+use super::{grid, ink, secret, sheet};
 
 /// One word as it was read. Both directions are measured in page widths, from the top left.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -113,6 +113,9 @@ pub struct Cell {
     /// There is print here that was not read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// It stands between two rows of a photo that leans, so it may belong to the row above or below.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub between: bool,
 }
 
 /// Why a whole record needs a look.
@@ -232,7 +235,7 @@ pub struct Structure {
 }
 
 pub fn plain(text: &str) -> String {
-    text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+    latin_only(text).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 const NAMES: &[&str] = &[
@@ -366,9 +369,11 @@ pub fn is_secret(label: &str) -> bool {
     SECRETS.contains(&plain(label).as_str())
 }
 
-fn known(label: &str) -> bool {
+/// A column name: one a printed table knows, or a field's name after a lead, as `fields::named` reads it.
+pub(super) fn known(label: &str) -> bool {
     let plain = plain(label);
-    [NAMES, OTHERS, SECRETS].iter().any(|all| all.contains(&plain.as_str())) || super::fields::named(label)
+    [NAMES, OTHERS, SECRETS].iter().any(|all| all.contains(&plain.as_str()))
+        || super::fields::named(label).is_some()
 }
 
 pub fn median(mut all: Vec<f64>) -> f64 {
@@ -438,7 +443,7 @@ fn right_edge(words: &[Word]) -> f64 {
 fn heading(line: &Line) -> Option<Vec<Segment>> {
     let parts: Vec<Segment> = segments(line).into_iter().flat_map(apart).collect();
     let names: Vec<String> = parts.iter().map(|p| text(p)).collect();
-    let digits = |n: &str| n.chars().any(|c| c.is_ascii_digit()) && !super::fields::named(n);
+    let digits = |n: &str| n.chars().any(|c| c.is_ascii_digit()) && super::fields::named(n).is_none();
     if parts.len() < 2 || names.iter().any(|n| n.contains(':') || digits(n)) {
         return None;
     }
@@ -644,8 +649,26 @@ pub fn add_word(cell: &mut Cell, page: &str, word: &Word) {
     if !cell.text.is_empty() {
         cell.text.push(' ');
     }
-    cell.text.push_str(&word.t);
     cell.sure = cell.sure.min(word.c);
+    // A Greek or Cyrillic letter among Latin ones, such as an H read as the Cyrillic one, is a misreading. It
+    // would look the same and be another text, so it becomes the Latin letter it looks like, and is marked.
+    let folded = latin_only(&word.t);
+    if folded != word.t {
+        cell.sure = cell.sure.min(0.5);
+    }
+    cell.text.push_str(&folded);
+    // Another look that differs only in such a letter says nothing more.
+    let text = cell.text.clone();
+    cell.alts = std::mem::take(&mut cell.alts)
+        .into_iter()
+        .map(|a| latin_only(&a))
+        .filter(|a| *a != text)
+        .fold(vec![], |mut all, a| {
+            if !all.contains(&a) {
+                all.push(a);
+            }
+            all
+        });
     cell.once |= word.once;
     cell.hidden |= word.hidden;
     // Words of one line make one box.
@@ -660,6 +683,48 @@ pub fn add_word(cell: &mut Cell, page: &str, word: &Word) {
         }
         None => cell.spots.push(Spot { page: page.to_owned(), x: word.x, y: word.y, w: word.w, h: word.h }),
     }
+}
+
+/// Text with Latin letters, where the Greek or Cyrillic letters among them become the Latin ones they look like.
+/// So does text whose every letter looks like a Latin one, as "ОН" read for "OH". Other Greek or Cyrillic text
+/// stays as it is.
+fn latin_only(text: &str) -> String {
+    let foreign = |c: &char| ('\u{0370}'..='\u{052F}').contains(c);
+    if !text.chars().any(|c| foreign(&c)) {
+        return text.to_owned();
+    }
+    let latin = text.chars().any(|c| c.is_ascii_alphabetic());
+    let alike = text.chars().filter(foreign).all(|c| lookalike(c) != c);
+    if latin || alike { text.chars().map(lookalike).collect() } else { text.to_owned() }
+}
+
+/// The Latin letter that a Greek or Cyrillic one looks like.
+fn lookalike(c: char) -> char {
+    const PAIRS: [(char, char); 22] = [
+        ('А', 'A'),
+        ('В', 'B'),
+        ('Е', 'E'),
+        ('К', 'K'),
+        ('М', 'M'),
+        ('Н', 'H'),
+        ('О', 'O'),
+        ('Р', 'P'),
+        ('С', 'C'),
+        ('Т', 'T'),
+        ('Х', 'X'),
+        ('І', 'I'),
+        ('а', 'a'),
+        ('е', 'e'),
+        ('о', 'o'),
+        ('р', 'p'),
+        ('с', 'c'),
+        ('х', 'x'),
+        ('у', 'y'),
+        ('Α', 'A'),
+        ('Ο', 'O'),
+        ('Ι', 'I'),
+    ];
+    PAIRS.iter().find(|p| p.0 == c).map_or(c, |p| p.1)
 }
 
 /// True for a line of one piece that holds what a person has, such as a date, a phone or an email.
@@ -708,6 +773,7 @@ fn append(to: &mut [Cell], from: Vec<Cell>) {
         a.once |= b.once;
         a.unread |= b.unread;
         a.cut |= b.cut;
+        a.between |= b.between;
         // Two parts with other readings have too many whole ones to offer.
         a.alts = [&a.alts[..], &b.alts[..]].concat();
         a.spots.extend(b.spots);
@@ -723,6 +789,8 @@ struct Finder {
     out: Structure,
     table: Option<Table>,
     form: Option<Form>,
+    /// The column names of the last photo of a spreadsheet on a screen.
+    grid: Option<(usize, grid::Memory)>,
 }
 
 impl Finder {
@@ -1227,9 +1295,30 @@ fn starter(labels: &[String]) -> Option<String> {
 }
 
 pub fn find(pages: &[Page]) -> Structure {
-    let mut finder = Finder { out: Structure::default(), table: None, form: None };
+    let mut finder = Finder { out: Structure::default(), table: None, form: None, grid: None };
     let sheet = sheet::Sheet::learn(pages);
     for page in pages {
+        let before = finder.grid.as_ref().map(|g| &g.1);
+        if page.manual.is_none()
+            && let Some(found) = grid::read(page, before)
+        {
+            finder.finish_form();
+            finder.table = None;
+            let group = match &finder.grid {
+                Some((group, memory)) if memory.headings == found.headings => *group,
+                _ => finder.group(Kind::Table, found.headings.clone()),
+            };
+            finder.out.records.extend(found.rows.into_iter().map(|r| Found {
+                group,
+                cells: r.cells,
+                doubts: r.doubts,
+                key: None,
+            }));
+            finder.out.left_out.extend(found.left_out);
+            finder.out.columns.push(found.columns);
+            finder.grid = Some((group, found.memory));
+            continue;
+        }
         if let Some(sheet) = sheet.as_ref().filter(|_| page.manual.is_none())
             && let Some(found) = sheet.read(page)
         {
@@ -1343,6 +1432,22 @@ fn hide_spot(out: &mut Vec<(String, usize)>, spot: &Spot, pages: &[Page]) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn lookalike_letters_read_as_latin_ones_only_when_they_can() {
+        // An H read as the Cyrillic one, alone or with Latin letters.
+        assert_eq!(latin_only("\u{041E}\u{041D}"), "OH");
+        assert_eq!(latin_only("O\u{041D}"), "OH");
+        // Cyrillic with letters that look like no Latin one stays as it is.
+        assert_eq!(
+            latin_only("\u{0421}\u{041E}\u{041A}\u{041E}\u{041B}"),
+            "\u{0421}\u{041E}\u{041A}\u{041E}\u{041B}"
+        );
+        let mut cell = Cell::default();
+        add_word(&mut cell, "p", &Word { t: "\u{041E}\u{041D}".into(), c: 1.0, ..Word::default() });
+        assert_eq!(cell.text, "OH");
+        assert!(cell.sure < 0.8, "the change is marked");
+    }
 
     /// A fixture: each row is a height, and pieces of text at their left edge. Letters are 0.008 wide.
     pub fn page(id: &str, rows: &[(f64, &[(f64, &str)])]) -> Page {

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 // Only tests call this, and the linker leaves it out of the app.
 
@@ -225,6 +226,176 @@ public func nsScanSheetForTest(_ bytes: UnsafePointer<UInt8>, _ len: Int, _ outL
     (out as Data).copyBytes(to: copy, count: out.length)
     outLen.pointee = out.length
     return copy
+}
+
+private struct ScreenOp: Decodable {
+    /// "rect", "box", "line" or "text".
+    let k: String
+    let r: [CGFloat]?
+    let p: [CGFloat]?
+    let c: [CGFloat]?
+    let w: CGFloat?
+    let x: CGFloat?
+    let y: CGFloat?
+    let s: CGFloat?
+    let t: String?
+    let f: String?
+    let clip: [CGFloat]?
+    /// Text that ends at x, or is centered on it.
+    let end: Bool?
+    let mid: Bool?
+}
+
+private struct ScreenShot: Decodable {
+    /// The screen in dots, from the top left.
+    let screen: [Int]
+    let background: [CGFloat]
+    let ops: [ScreenOp]
+    /// The photo in pixels, and the matrix that takes a photo pixel to a screen dot.
+    let photo: [Int]
+    let matrix: [Double]
+    /// How dark the gaps between screen pixels are, which the camera turns into moiré.
+    let grid: Double
+    /// Strength, period in photo pixels and angle in degrees of bands the camera adds.
+    let moire: [Double]
+    let blur: Int
+    let noise: Double
+    /// x, y, radius and strength of a glare, in photo pixels.
+    let light: [Double]
+    let bezel: [Double]
+    let desk: [Double]
+    /// How wide the bezel is around the screen, in screen dots.
+    let rim: Double
+    let quality: Double
+    let seed: UInt64
+}
+
+/// Draws an invented screen and photographs it: perspective, the pixel grid, moiré, blur, glare and noise. A JPEG.
+@_cdecl("ns_scan_screen_for_test")
+public func nsScanScreenForTest(_ bytes: UnsafePointer<UInt8>, _ len: Int, _ outLen: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {
+    guard let shot = try? JSONDecoder().decode(ScreenShot.self, from: Data(bytes: bytes, count: len)) else { return nil }
+    let (sw, sh) = (shot.screen[0], shot.screen[1])
+    guard let screen = CGContext(
+        data: nil, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return nil }
+    func color(_ c: [CGFloat]?) -> CGColor {
+        let c = c ?? [0, 0, 0]
+        return CGColor(srgbRed: c[0] / 255, green: c[1] / 255, blue: c[2] / 255, alpha: 1)
+    }
+    func flip(_ r: [CGFloat]) -> CGRect { CGRect(x: r[0], y: CGFloat(sh) - r[1] - r[3], width: r[2], height: r[3]) }
+    screen.setFillColor(color(shot.background))
+    screen.fill(CGRect(x: 0, y: 0, width: sw, height: sh))
+    for op in shot.ops {
+        switch op.k {
+        case "rect":
+            screen.setFillColor(color(op.c))
+            screen.fill(flip(op.r ?? [0, 0, 0, 0]))
+        case "box":
+            screen.setStrokeColor(color(op.c))
+            screen.setLineWidth(op.w ?? 1)
+            screen.stroke(flip(op.r ?? [0, 0, 0, 0]))
+        case "line":
+            let p = op.p ?? [0, 0, 0, 0]
+            screen.setStrokeColor(color(op.c))
+            screen.setLineWidth(op.w ?? 1)
+            screen.move(to: CGPoint(x: p[0], y: CGFloat(sh) - p[1]))
+            screen.addLine(to: CGPoint(x: p[2], y: CGFloat(sh) - p[3]))
+            screen.strokePath()
+        default:
+            let font = CTFontCreateWithName((op.f ?? "Helvetica") as CFString, op.s ?? 20, nil)
+            let attributes = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: color(op.c)] as CFDictionary
+            let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, (op.t ?? "") as CFString, attributes)!)
+            let wide = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            screen.saveGState()
+            if let clip = op.clip { screen.clip(to: flip(clip)) }
+            let x = (op.x ?? 0) - (op.end == true ? wide : op.mid == true ? wide / 2 : 0)
+            screen.textPosition = CGPoint(x: x, y: CGFloat(sh) - (op.y ?? 0))
+            CTLineDraw(line, screen)
+            screen.restoreGState()
+        }
+    }
+    guard let source = screen.data?.bindMemory(to: UInt8.self, capacity: sw * sh * 4) else { return nil }
+    // The gaps between the pixels of the screen, every other dot.
+    if shot.grid > 0 {
+        for y in 0..<sh {
+            for x in 0..<sw where x % 2 == 1 || y % 2 == 1 {
+                for k in 0..<3 {
+                    let at = (y * sw + x) * 4 + k
+                    source[at] = UInt8(Double(source[at]) * (1 - shot.grid))
+                }
+            }
+        }
+    }
+    let (pw, ph) = (shot.photo[0], shot.photo[1])
+    var photo = [Double](repeating: 0, count: pw * ph * 3)
+    var seed = shot.seed
+    func random() -> Double {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return Double((seed >> 33) % 100_000) / 100_000
+    }
+    let m = shot.matrix
+    let angle = (shot.moire.count > 2 ? shot.moire[2] : 0) * .pi / 180
+    for v in 0..<ph {
+        for u in 0..<pw {
+            let (fu, fv) = (Double(u) + 0.5, Double(v) + 0.5)
+            let z = m[6] * fu + m[7] * fv + m[8]
+            let x = (m[0] * fu + m[1] * fv + m[2]) / z, y = (m[3] * fu + m[4] * fv + m[5]) / z
+            var rgb: [Double]
+            if x >= 0, y >= 0, x < Double(sw - 1), y < Double(sh - 1) {
+                // Bilinear, without smoothing first, as a sensor samples the screen.
+                let (x0, y0) = (Int(x), Int(y))
+                let (ax, ay) = (x - Double(x0), y - Double(y0))
+                rgb = (0..<3).map { k in
+                    let p = { (xx: Int, yy: Int) in Double(source[(yy * sw + xx) * 4 + k]) }
+                    return (p(x0, y0) * (1 - ax) + p(x0 + 1, y0) * ax) * (1 - ay) + (p(x0, y0 + 1) * (1 - ax) + p(x0 + 1, y0 + 1) * ax) * ay
+                }
+            } else {
+                let out = max(-x, x - Double(sw), -y, y - Double(sh))
+                rgb = out < shot.rim ? shot.bezel : shot.desk
+            }
+            var gain = 1.0
+            if shot.moire.count > 1, shot.moire[0] > 0 {
+                let along = fu * cos(angle) + fv * sin(angle), across = -fu * sin(angle) + fv * cos(angle)
+                // Bands that bend slowly, as two grids that nearly line up beat against each other.
+                gain *= 1 + shot.moire[0] * sin(2 * .pi * (along / shot.moire[1] + 0.6 * sin(2 * .pi * across / (shot.moire[1] * 9))))
+            }
+            if shot.light.count == 4, shot.light[3] != 0 {
+                let d = (pow(fu - shot.light[0], 2) + pow(fv - shot.light[1], 2)) / (shot.light[2] * shot.light[2])
+                gain += shot.light[3] * exp(-d)
+            }
+            let n = (random() + random() - 1) * shot.noise
+            for k in 0..<3 { photo[(v * pw + u) * 3 + k] = rgb[k] * gain + n }
+        }
+    }
+    // A lens that is a little soft.
+    for _ in 0..<shot.blur {
+        var next = photo
+        for v in 1..<(ph - 1) {
+            for u in 1..<(pw - 1) {
+                for k in 0..<3 {
+                    let at = (v * pw + u) * 3 + k
+                    next[at] = (photo[at] * 4 + photo[at - 3] + photo[at + 3] + photo[at - pw * 3] + photo[at + pw * 3]) / 8
+                }
+            }
+        }
+        photo = next
+    }
+    guard let canvas = CGContext(
+        data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+        let dots = canvas.data?.bindMemory(to: UInt8.self, capacity: pw * ph * 4)
+    else { return nil }
+    for i in 0..<(pw * ph) {
+        for k in 0..<3 { dots[i * 4 + k] = UInt8(max(0, min(255, photo[i * 3 + k]))) }
+        dots[i * 4 + 3] = 255
+    }
+    guard let image = canvas.makeImage() else { return nil }
+    let out = NSMutableData()
+    guard let target = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: shot.quality] as CFDictionary)
+    guard CGImageDestinationFinalize(target) else { return nil }
+    return give(out as Data, outLen)
 }
 
 /// Runs the page queue through two document camera captures, the second made before the first one's
