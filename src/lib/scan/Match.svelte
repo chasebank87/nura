@@ -1,18 +1,25 @@
 <script lang="ts">
-  import { Lock } from "@lucide/svelte";
+  import { ChevronLeft, ChevronRight, Lock } from "@lucide/svelte";
+  import { phone } from "$lib/app/device";
   import Chip from "$lib/app/Chip.svelte";
   import Pick from "$lib/app/Pick.svelte";
   import { plural } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
   import { Input } from "$lib/components/ui/input";
-  import { explainScan, scan, type Extra, type Group, type Page, type Status, type WordView } from "./api";
+  import { explainScan, scan, type Extra, type Group, type Mode, type Page, type Status, type WordView } from "./api";
   import Columns from "./Columns.svelte";
   import Crop from "./Crop.svelte";
   import { Pictures } from "./pictures.svelte";
   import { choices, meanings, policyChoices, whyLeft } from "./words";
 
-  let { status, reload, onmark, ondone }: { status: Status; reload: () => Promise<unknown>; onmark: (page: Page) => void; ondone: () => void } = $props();
+  let { status, mode = "add", reload, onmark, ondone }: {
+    status: Status; mode?: Mode; reload: () => Promise<unknown>; onmark: (page: Page) => void; ondone: () => void;
+  } = $props();
+  // Filling never touches policies, so it asks nothing about them.
+  const filling = $derived(mode === "fill");
+  // A phone shows one page of columns at a time.
+  let shownPage = $state(0);
 
   const uid = $props.id();
   let drafts = $state<Record<string, (string | null)[]>>({});
@@ -26,13 +33,16 @@
   const planType = (g: Group, w: WordView) => typed[key(g, "product", w)]?.type ?? w.plan_type;
   const carrier = (g: Group) => carriers[g.signature] ?? g.extra.carrier;
   const policyFields = policyChoices.map(([field]) => field as string);
-  const makesPolicies = (g: Group) => mapping(g).some((f) => f && policyFields.includes(f));
+  const makesPolicies = (g: Group) => !filling && mapping(g).some((f) => f && policyFields.includes(f));
   const asked = (g: Group) => makesPolicies(g) && (!carrier(g).trim() || g.statuses.some((w) => !meaning(g, "status", w)));
   const changed = (g: Group) => !!drafts[g.signature] || carriers[g.signature] !== undefined || Object.keys(typed).some((k) => k.startsWith(`${g.signature}|`));
   // Each page with columns has its own place for them.
   const fitted = $derived(status.pages.filter((p) => p.columns));
   const unsure = $derived(fitted.filter((p) => !p.columns!.sure));
-  const fieldGroups = [{ label: "Customer", options: choices }, { label: "Policy", options: policyChoices }];
+  // A County column only helps fill in missing info, and policies are left out there.
+  const addChoices = choices.filter(([field]) => field !== "county");
+  const leftOut = $derived(filling ? policyFields : ["county"]);
+  const fieldGroups = $derived(filling ? [{ label: "Customer", options: choices }] : [{ label: "Customer", options: addChoices }, { label: "Policy", options: policyChoices }]);
   const types = ["Medicare Advantage", "Prescription Drug Plan", "Medicare Supplement", "Dental", "Vision", "Long-Term Care"];
   $effect(() => {
     for (const p of fitted.slice(0, 6)) void pictures.want(p);
@@ -95,7 +105,11 @@
   const what = (g: Group) => (g.kind === "form" ? "label" : "column");
 </script>
 
-{#if unclear.length}
+{#if unclear.length && phone}
+  <section class="note grid gap-2" role="status">
+    {#each unclear as p (p.id)}<p>Nura couldn't find the rows on page {number(p.id)}. Turn it or take it again.</p>{/each}
+  </section>
+{:else if unclear.length}
   <section class="note grid gap-3">
     <div class="flex items-center gap-3"><Nura mood="think" size={62} /><div><h2>I can't tell where the records begin on {plural(unclear.length, "page")}</h2><p class="text-sm">Show me the columns and the lines that start a record. Until then, nothing on {unclear.length === 1 ? "this page" : "these pages"} is added.</p></div></div>
     <div class="flex flex-wrap gap-2">{#each unclear as p (p.id)}<Button variant="secondary" size="sm" onclick={() => onmark(p)}>Mark page {number(p.id)} by hand</Button>{/each}</div>
@@ -111,10 +125,16 @@
   <section class="card grid gap-3" class:look={unsure.length > 0}>
     <div class="flex flex-wrap items-center gap-2"><h2 class="mr-auto">Columns on {plural(fitted.length, "page")}</h2>{#if unsure.length}<Chip tone="warn">{plural(unsure.length, "page")} to check</Chip>{:else}<Chip tone="good">All fit</Chip>{/if}</div>
     <p class="text-muted-foreground text-sm">Pages without column names use the columns of the page that has them. Check that each line falls between two columns. Using the matching below says that they do.</p>
-    <ul class="pages">{#each fitted.slice(0, 6) as p (p.id)}<li><Columns page={p} url={pictures.get(p)} number={number(p.id)} /></li>{/each}</ul>
+    {#if phone}
+      {@const p = fitted[Math.min(shownPage, fitted.length - 1)]}
+      <Columns page={p} url={pictures.get(p)} number={number(p.id)} />
+      {#if fitted.length > 1}<div class="flex items-center justify-between gap-2"><Button variant="secondary" disabled={shownPage === 0} aria-label="Page before" onclick={() => (shownPage -= 1)}><ChevronLeft size={18} aria-hidden="true" /></Button><span class="text-sm">{Math.min(shownPage, fitted.length - 1) + 1} of {Math.min(fitted.length, 6)}</span><Button variant="secondary" disabled={shownPage >= Math.min(fitted.length, 6) - 1} aria-label="Next page" onclick={() => (shownPage += 1)}><ChevronRight size={18} aria-hidden="true" /></Button></div>{/if}
+    {:else}
+      <ul class="pages">{#each fitted.slice(0, 6) as p (p.id)}<li><Columns page={p} url={pictures.get(p)} number={number(p.id)} /></li>{/each}</ul>
+    {/if}
     {#if fitted.length > 6}<p class="text-muted-foreground text-sm">The first 6 of {fitted.length} pages are shown.</p>{/if}
     {#if problems.columns}<p class="problem text-destructive" role="alert">{problems.columns}</p>{/if}
-    {#if unsure.length}<div class="flex flex-wrap items-center gap-2"><Button variant="secondary" disabled={busy} onclick={fits}>These columns are right</Button>{#each unsure.slice(0, 4) as p (p.id)}<Button variant="ghost" size="sm" onclick={() => onmark(p)}>Mark page {number(p.id)} by hand</Button>{/each}</div>{/if}
+    {#if unsure.length}<div class="flex flex-wrap items-center gap-2"><Button variant="secondary" disabled={busy} onclick={fits}>These columns are right</Button>{#if !phone}{#each unsure.slice(0, 4) as p (p.id)}<Button variant="ghost" size="sm" onclick={() => onmark(p)}>Mark page {number(p.id)} by hand</Button>{/each}{/if}</div>{/if}
   </section>
 {/if}
 
@@ -125,6 +145,7 @@
       {#if g.confirmed && !changed(g) && !asked(g)}<Chip tone="good">Matched</Chip>{:else if g.remembered}<Chip tone="info">Remembered from last time</Chip>{/if}
     </div>
     {#if g.remembered && !g.confirmed}<p class="text-muted-foreground text-sm">You matched a printout with these {what(g)}s before. Check that it still fits.</p>{/if}
+    {#if filling}<p class="text-sm">Match the columns that identify people (name, birth date, phone, address, ZIP) and the ones you want to fill.</p>{/if}
     <div class="rows">
       {#each g.headings as heading, i (i)}
         <div class="line" class:locked={g.secret[i]}>
@@ -133,7 +154,7 @@
           {#if g.secret[i]}
             <p id="{uid}-{at}-{i}" class="secret"><Lock size={15} aria-hidden="true" /><span>Looks like a Social Security number or Medicare ID, so it is not read. Add it on the customer's page.</span></p>
           {:else}
-            <Pick id="{uid}-{at}-{i}" disabled={busy} value={mapping(g)[i] ?? ""} options={[["", "Leave this out"]]} groups={fieldGroups} onchange={(v) => set(g, i, v)} />
+            <Pick id="{uid}-{at}-{i}" class="pick" disabled={busy} value={leftOut.includes(mapping(g)[i] ?? "") ? "" : (mapping(g)[i] ?? "")} options={[["", "Leave this out"]]} groups={fieldGroups} onchange={(v) => set(g, i, v)} />
           {/if}
         </div>
       {/each}
@@ -172,7 +193,7 @@
       </div>
     {/if}
     {#if problems[g.signature]}<p class="problem text-destructive" role="alert">{problems[g.signature]}</p>{/if}
-    <div class="flex flex-wrap items-center gap-3"><Button disabled={busy || (asked(g) && !drafts[g.signature])} onclick={() => use(g)}>{g.confirmed && !changed(g) && !asked(g) ? "Keep this matching" : "Use this matching"}</Button><span class="text-muted-foreground text-sm">A {what(g)} that is left out enters no customer.{g.confirmed && changed(g) ? " A changed matching takes approvals back, so you look at those records again." : ""}</span></div>
+    <div class="use flex flex-wrap items-center gap-3"><Button disabled={busy || (asked(g) && !drafts[g.signature])} onclick={() => use(g)}>{g.confirmed && !changed(g) && !asked(g) ? "Keep this matching" : "Use this matching"}</Button><span class="text-muted-foreground text-sm">A {what(g)} that is left out enters no customer.{g.confirmed && changed(g) ? " A changed matching takes approvals back, so you look at those records again." : ""}</span></div>
   </section>
 {/each}
 
@@ -197,4 +218,11 @@
   .pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
   .secret { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; color: var(--warn); }
   summary { cursor: pointer; }
+  /* A phone: each column is a card, its choice the whole width, and the button too. */
+  @media (max-width: 700px) {
+    .line { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 14px; border-radius: 22px; }
+    .line :global(.pick) { min-height: 44px; font-size: 16px; width: 100%; }
+    .use :global([data-slot="button"]) { width: 100%; }
+    .words, .words:has(.pair) { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

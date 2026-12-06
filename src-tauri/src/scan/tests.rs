@@ -20,7 +20,7 @@ use super::{
     *,
 };
 use crate::{
-    records::{Row, customers, live, rows, undo},
+    records::{Row, customers, live, protected, rows, undo},
     row,
 };
 
@@ -47,10 +47,11 @@ pub fn one_at_a_time() -> MutexGuard<'static, ()> {
 
 impl Bench {
     pub fn new() -> Self {
-        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // The passphrase check is slow on purpose and reads nothing, so other tests read while it runs.
         let dir = tempfile::tempdir().unwrap();
         let mut vault = Vault::new(dir.path().to_owned()).unwrap();
         vault.create(PHRASE).unwrap();
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let shared = Shared {
             vault: Mutex::new(vault),
             activity: Mutex::new(Instant::now()),
@@ -65,7 +66,7 @@ impl Bench {
     }
 
     pub fn start(&self) {
-        self.db(|db| start(db, true)).unwrap();
+        self.db(|db| start(db, true, Mode::Add)).unwrap();
     }
 
     pub fn add(&self, name: &str, bytes: &[u8]) -> Added {
@@ -558,7 +559,7 @@ fn pages_can_stay_as_documents_in_the_same_step() {
 fn refused_files_and_limits() {
     let bench = Bench::new();
     let page = draw(&[vec![(60.0, 60.0, 24.0, "x")]], 0.0, false);
-    assert_eq!(bench.db(|db| start(db, false)), invalid("confirmed", Reason::Required));
+    assert_eq!(bench.db(|db| start(db, false, Mode::Add)), invalid("confirmed", Reason::Required));
     assert_eq!(add_one(&bench.shared, 0, "a", Ok(&page)), Err(AppError::NotFound), "not confirmed, no page");
     bench.start();
     assert_eq!(bench.add("ok.png", &page).pages, 1);
@@ -713,3 +714,1094 @@ fn a_matching_follows_its_labels_when_a_form_comes_in_another_order() {
     let bo = bench.detail("Bo Finch");
     assert_eq!((bo.state.as_str(), value(&bo, "birth_date")), ("open", None));
 }
+
+// Fill in missing info. Every person here is invented.
+
+use super::fill::{self, Entry, Kind, Plan};
+
+impl Bench {
+    /// Starts a fill scan, adds the files and reads them.
+    pub fn fill(&self, files: &[Vec<u8>]) {
+        self.db(|db| start(db, true, Mode::Fill)).unwrap();
+        for file in files {
+            self.add("printout", file);
+        }
+        read(&self.shared, 0).unwrap();
+    }
+
+    pub fn review(&self) -> Plan {
+        self.db(|db| {
+            fill::refresh(db)?;
+            fill::plan(db)
+        })
+        .unwrap()
+    }
+
+    pub fn fill_decide(&self, id: &str, target: Option<&str>, state: &str, used: &[&str]) -> Result<()> {
+        let used: Vec<String> = used.iter().map(|f| (*f).to_owned()).collect();
+        // The review shows the customer as they are now.
+        self.db(|db| {
+            let seen = target.and_then(|t| live(db, "customer", t).ok()).and_then(|r| r["version"].as_i64());
+            fill::decide(db, id, target, state, &used, seen)
+        })
+    }
+
+    pub fn apply(&self, expected: usize) -> Result<Outcome> {
+        let choice = Choice { status: "lead".into(), keep: false, finish: false };
+        super::commands::fill_apply(&self.shared, 0, expected, &choice)
+    }
+
+    pub fn customer(&self, row: Row) -> String {
+        self.db(|db| customers::save(db, None, row, None, None)).unwrap().id.unwrap()
+    }
+
+    pub fn row(&self, id: &str) -> Row {
+        self.db(|db| live(db, "customer", id)).unwrap()
+    }
+}
+
+fn entry<'a>(plan: &'a Plan, paper: &str) -> &'a Entry {
+    plan.entries.iter().find(|e| e.paper_name == paper).unwrap_or_else(|| panic!("{paper} in {plan:#?}"))
+}
+
+fn filled(entry: &Entry) -> Vec<(&str, &str)> {
+    let mut out: Vec<(&str, &str)> = entry
+        .fills
+        .iter()
+        .filter(|f| f.ready())
+        .map(|f| (f.field, f.value.as_deref().unwrap_or("")))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+fn differ(entry: &Entry) -> Vec<&str> {
+    entry.differences.iter().map(|d| d.field).collect()
+}
+
+/// Says that every marked value with a reading is right. How sure Vision is, and where it sees a word cross a
+/// column line, differs between macOS versions, and these tests are about filling.
+fn settle_fill(bench: &Bench) {
+    for record in bench.list() {
+        let detail = bench.db(|db| records::detail(db, &record.id)).unwrap();
+        for read in detail.reads.iter().filter(|r| r.open() && r.value.is_some()) {
+            bench.db(|db| records::settle(db, &record.id, read.field, true)).unwrap();
+        }
+    }
+}
+
+/// Makes one printed value smudged, as if the reader wasn't sure of it. `column` counts from 0.
+fn smudge(bench: &Bench, like: &str, column: usize, field: &str) {
+    bench.db(|db| {
+        let (id, cells, checked): (String, String, String) = db
+            .query_row(
+                "SELECT id, cells, checked FROM scan_record WHERE cells LIKE ?1",
+                [format!("%{like}%")],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let mut cells: Vec<layout::Cell> = serde_json::from_str(&cells).unwrap();
+        cells[column].sure = 0.3;
+        let mut checked: Vec<String> = serde_json::from_str(&checked).unwrap();
+        checked.retain(|c| c != field);
+        db.execute(
+            "UPDATE scan_record SET cells = ?2, checked = ?3 WHERE id = ?1",
+            params![id, json(&cells).unwrap(), json(&checked).unwrap()],
+        )
+        .unwrap();
+    });
+}
+
+fn page_of(people: &[[&'static str; 5]]) -> Vec<u8> {
+    draw(&[table_page("Example Agency Customers", people, "Page 1 of 1")], 0.0, false)
+}
+
+#[test]
+fn fill_mode_is_one_scan_at_a_time() {
+    let bench = Bench::new();
+    bench.start();
+    assert_eq!(bench.db(|db| start(db, true, Mode::Fill)), Err(AppError::Conflict));
+    assert_eq!(status(&bench.shared).unwrap().mode, Some(Mode::Add));
+    discard(&bench.shared).unwrap();
+    assert_eq!(status(&bench.shared).unwrap().mode, None);
+    bench.db(|db| start(db, true, Mode::Fill)).unwrap();
+    bench.db(|db| start(db, true, Mode::Fill)).unwrap();
+    assert_eq!(status(&bench.shared).unwrap().mode, Some(Mode::Fill));
+    assert_eq!(bench.db(|db| start(db, true, Mode::Add)), Err(AppError::Conflict));
+    assert_eq!(Mode::parse(Some("other")), invalid("mode", Reason::NotAllowed));
+    discard(&bench.shared).unwrap();
+    bench.start();
+    assert_eq!(
+        bench.db(|db| fill::plan(db)).unwrap_err(),
+        AppError::Invalid { field: "mode", reason: Reason::NotAllowed }
+    );
+}
+
+#[test]
+fn add_commands_refuse_a_fill_scan() {
+    let bench = Bench::new();
+    bench.fill(&[page_of(&[["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St", ""]])]);
+    bench.confirm();
+    let ruth = bench.detail("RUTH ALVAREZ");
+    let refused = invalid("mode", Reason::NotAllowed);
+    assert_eq!(bench.approve(&ruth.id), refused);
+    assert_eq!(bench.db(|db| records::approve_clear(db, 1)), refused);
+    let choice = Choice { status: "lead".into(), keep: false, finish: true };
+    assert_eq!(
+        finish(&bench.shared, 0, &choice).unwrap_err(),
+        AppError::Invalid { field: "mode", reason: Reason::NotAllowed }
+    );
+    assert!(bench.customers().is_empty());
+    discard(&bench.shared).unwrap();
+    bench.start();
+}
+
+#[test]
+fn fill_classifies_people_on_a_printout() {
+    let bench = Bench::new();
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12" });
+    bench.customer(row! { "name" => "Joan Park" });
+    let harold = bench.customer(row! { "name" => "Harold Finch", "phone" => "555-555-0107" });
+    bench.customer(row! { "name" => "Harold Finch", "phone" => "555-555-0199" });
+    bench.customer(row! { "name" => "Flora Moss", "birth_date" => "1952-02-05", "phone" => "555-555-0111" });
+    let gone = bench.customer(row! { "name" => "Edward Vale", "birth_date" => "1950-02-03" });
+    bench.db(|db| customers::delete(db, &gone)).unwrap();
+    bench.fill(&[page_of(&[
+        ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+        ["PARK, JOAN", "07/04/1949", "(555) 555-0120", "77 Birch Rd", ""],
+        ["FINCH, HAROLD", "01/30/1951", "(555) 555-0107", "9 Oak Ave", ""],
+        ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct", ""],
+        ["VALE, EDWARD", "02/03/1950", "(555) 555-0110", "3 Pine Ct", ""],
+        ["TRAN, GUS", "05/05/1960", "(555) 555-0150", "5 Ash Ln", ""],
+    ])]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let kinds: Vec<(&str, Kind)> = plan.entries.iter().map(|e| (e.paper_name.as_str(), e.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("RUTH ALVAREZ", Kind::Ready),
+            ("JOAN PARK", Kind::Question),
+            ("HAROLD FINCH", Kind::Question),
+            ("FLORA MOSS", Kind::Question),
+            ("EDWARD VALE", Kind::NotInNura),
+            ("GUS TRAN", Kind::NotInNura),
+        ]
+    );
+    assert_eq!(entry(&plan, "RUTH ALVAREZ").customer.as_ref().unwrap().id, ruth);
+    // Owner decision 3: another Harold Finch could be this row too, so it is asked, with the one whose phone
+    // agrees first.
+    assert_eq!(entry(&plan, "HAROLD FINCH").candidates[0].id, harold);
+    assert!(entry(&plan, "JOAN PARK").candidates[0].agree.is_empty(), "only the name");
+    let flora = &entry(&plan, "FLORA MOSS").candidates[0];
+    assert_eq!(
+        (flora.agree.clone(), flora.differ.clone()),
+        (vec![fill::Detail::Phone], vec![fill::Detail::BirthDate])
+    );
+    assert_eq!(plan.summary.skipped.not_in_nura, 2);
+    assert_eq!(plan.summary.questions, 3);
+}
+
+#[test]
+fn fill_matches_on_a_medicare_id_without_keeping_it() {
+    let bench = Bench::new();
+    let sealer = bench.shared.vault().sealer().unwrap();
+    let nina = bench.customer(row! { "name" => "Nina Cole" });
+    let omar = bench.customer(row! { "name" => "Omar Diaz" });
+    bench
+        .db(|db| protected::save(db, &sealer, &nina, protected::Field::MedicareId, Some("1EG4-TE5-MK73")))
+        .unwrap();
+    bench
+        .db(|db| protected::save(db, &sealer, &omar, protected::Field::MedicareId, Some("2EG4-TE5-MK73")))
+        .unwrap();
+    let head = ["Name", "DOB", "Phone", "Address", "MBI"];
+    let mut page: Vec<Piece> = vec![(600.0, 60.0, 30.0, "Example Agency Customers")];
+    page.extend(XS.iter().zip(head).map(|(x, t)| (*x, 170.0, 24.0, t)));
+    // Omar's ID is printed with one character wrong, so it is nobody's.
+    for (i, person) in [
+        ["COLE, NINA", "03/03/1955", "(555) 555-0160", "6 Ash Ln, Mason OH 45040", "1EG4-TE5-MK73"],
+        ["DIAZ, OMAR", "04/04/1956", "(555) 555-0161", "7 Ash Ln, Mason OH 45040", "2EG4-TE5-MK74"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        page.extend(row_at(250.0 + 80.0 * i as f64, *person));
+    }
+    let picture = draw(&[page], 0.0, false);
+    bench.fill(&[picture]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let found = entry(&plan, "NINA COLE");
+    assert_eq!(
+        (found.kind, found.customer.as_ref().map(|c| c.id.as_str())),
+        (Kind::Ready, Some(nina.as_str()))
+    );
+    assert_eq!(found.how, Some(fill::How::Auto));
+    assert_eq!(entry(&plan, "OMAR DIAZ").kind, Kind::Question);
+    // The plan names the detail, never the ID, its last four or its tag.
+    let shown = serde_json::to_string(&plan).unwrap();
+    let tag: String = bench.db(|db| db.query_row("SELECT tags FROM scan_page", [], |r| r.get(0)).unwrap());
+    let tag = tag.split("\"tag\":\"").nth(1).unwrap()[..64].to_owned();
+    assert!(
+        !shown.contains("MK73")
+            && !shown.contains("1EG4")
+            && !shown.contains(&tag)
+            && shown.contains("medicare_id")
+    );
+    // No scan table keeps the ID or any four characters of it.
+    let id = "1EG4TE5MK73";
+    let runs: Vec<String> = (0..=id.len() - 4).map(|i| id[i..i + 4].to_owned()).collect();
+    let stored: Vec<String> = bench.db(|db| {
+        rows(
+            db,
+            "SELECT coalesce(words, '[]') AS kept FROM scan_page UNION ALL SELECT coalesce(tags, '[]') FROM scan_page
+             UNION ALL SELECT cells FROM scan_record",
+            [],
+        )
+        .unwrap()
+        .iter()
+        .flat_map(|r| texts(&serde_json::from_str(r["kept"].as_str().unwrap()).unwrap()))
+        .collect()
+    });
+    let plain: Vec<String> = stored.iter().map(|t| t.replace(['-', ' '], "").to_uppercase()).collect();
+    assert!(plain.iter().all(|t| runs.iter().all(|r| !t.contains(r.as_str()))), "{stored:?}");
+    let tags: i64 = bench.db(|db| {
+        db.query_row("SELECT count(*) FROM scan_page WHERE tags LIKE '%tag%'", [], |r| r.get(0)).unwrap()
+    });
+    assert_eq!(tags, 1);
+    discard(&bench.shared).unwrap();
+    let left: i64 = bench.db(|db| db.query_row("SELECT count(*) FROM scan_page", [], |r| r.get(0)).unwrap());
+    assert_eq!(left, 0, "the tags go with the scan");
+}
+
+#[test]
+fn add_mode_stores_no_tags() {
+    let bench = Bench::new();
+    bench.scan(&[draw(&[one()], 0.0, false)]);
+    let tags: i64 = bench.db(|db| {
+        db.query_row("SELECT count(*) FROM scan_page WHERE tags IS NOT NULL", [], |r| r.get(0)).unwrap()
+    });
+    assert_eq!(tags, 0);
+}
+
+#[test]
+fn fill_plan_fills_blanks_and_lists_differences() {
+    let bench = Bench::new();
+    let ruth = bench
+        .customer(row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12", "phone" => "555-010-0100" });
+    let harold = bench
+        .customer(row! { "name" => "Harold Finch", "birth_date" => "1951-01-30", "address" => "9 Oak Ave" });
+    bench.db(|db| db.execute("UPDATE customer SET zip = 'N/A' WHERE id = ?1", [&harold])).unwrap();
+    bench.customer(row! {
+        "name" => "Flora Moss", "birth_date" => "1952-02-04", "phone" => "(555) 555-0111",
+        "address" => "4 Pine Ct, Mason OH 45040", "zip" => "45040", "county_fips" => "39165",
+    });
+    bench.fill(&[page_of(&[
+        ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+        ["FINCH, HAROLD", "01/30/1951", "(555) 555-0107", "9 Oak Ave, Hamilton OH 45011", ""],
+        ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct, Mason OH 45040", ""],
+    ])]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let found = entry(&plan, "RUTH ALVAREZ");
+    assert_eq!(found.kind, Kind::Ready);
+    assert_eq!(
+        filled(found),
+        [("address", "12 Elm St, Mason OH 45040"), ("county_fips", "39165"), ("zip", "45040")]
+    );
+    let zip = found.fills.iter().find(|f| f.field == "zip").unwrap();
+    assert_eq!(zip.from, fill::From::Address);
+    assert_eq!(
+        found.fills.iter().find(|f| f.field == "county_fips").unwrap().shown.as_deref(),
+        Some("Warren County, OH")
+    );
+    assert_eq!(differ(found), ["phone"]);
+    let harold_entry = entry(&plan, "HAROLD FINCH");
+    assert_eq!(harold_entry.kind, Kind::Ready);
+    assert_eq!(filled(harold_entry), [("phone", "(555) 555-0107")]);
+    assert_eq!(
+        differ(harold_entry),
+        ["zip"],
+        "N/A is a value, so the paper's ZIP is a difference. The address only adds the town"
+    );
+    assert_eq!(entry(&plan, "FLORA MOSS").kind, Kind::Nothing);
+    assert_eq!(plan.summary.customers, 2);
+    assert_eq!(plan.summary.nothing, 1);
+
+    // Harold's phone is a blank, so he is ready too. Taking Ruth's phone from paper is her choice alone.
+    assert_eq!(
+        bench.fill_decide(&found.id, Some(&ruth), "approved", &["status"]),
+        invalid("fields", Reason::NotAllowed)
+    );
+    assert_eq!(
+        bench.fill_decide(&found.id, Some(&ruth), "approved", &["email"]),
+        invalid("fields", Reason::NotAllowed)
+    );
+    assert_eq!(
+        bench.fill_decide(&found.id, Some(&harold), "approved", &[]),
+        invalid("target", Reason::NotAllowed)
+    );
+    bench.fill_decide(&found.id, Some(&ruth), "approved", &["phone"]).unwrap();
+    let plan = bench.review();
+    let found = entry(&plan, "RUTH ALVAREZ");
+    assert!(found.differences[0].used);
+    let fields: Vec<String> = bench.db(|db| records::one(db, &found.id)).unwrap().fields;
+    assert_eq!(fields, ["zip", "address", "phone"]);
+    let by: Vec<(&str, usize)> = plan.summary.by_field.clone();
+    assert!(
+        by.contains(&("phone", 2)) && by.contains(&("zip", 1)) && by.contains(&("county_fips", 1)),
+        "{by:?}"
+    );
+}
+
+#[test]
+fn fill_asks_again_when_a_customer_changed_or_went_to_trash() {
+    let bench = Bench::new();
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12" });
+    let flora = bench.customer(row! { "name" => "Flora Moss", "birth_date" => "1952-02-04" });
+    bench.fill(&[page_of(&[
+        ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+        ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct, Mason OH 45040", ""],
+    ])]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    assert_eq!(plan.summary.customers, 2);
+    let (ruth_row, flora_row) =
+        (entry(&plan, "RUTH ALVAREZ").id.clone(), entry(&plan, "FLORA MOSS").id.clone());
+    bench
+        .db(|db| customers::save(db, Some(ruth.clone()), row! { "phone" => "555-555-0142" }, None, None))
+        .unwrap();
+    let plan = bench.review();
+    let changed = entry(&plan, "RUTH ALVAREZ");
+    assert_eq!(changed.kind, Kind::Changed);
+    assert!(!filled(changed).iter().any(|(f, _)| *f == "phone"), "the phone was filled meanwhile");
+    assert_eq!(plan.summary.customers, 1);
+    bench.fill_decide(&ruth_row, Some(&ruth), "approved", &[]).unwrap();
+    assert_eq!(entry(&bench.review(), "RUTH ALVAREZ").kind, Kind::Ready);
+
+    bench.db(|db| customers::delete(db, &flora)).unwrap();
+    let plan = bench.review();
+    let gone = entry(&plan, "FLORA MOSS");
+    assert_eq!((gone.kind, gone.customer.as_ref().unwrap().name.as_str()), (Kind::Gone, "Flora Moss"));
+    assert_eq!(
+        bench.fill_decide(&flora_row, Some(&flora), "approved", &[]),
+        invalid("target", Reason::NotAllowed)
+    );
+    bench.fill_decide(&flora_row, None, "skipped", &[]).unwrap();
+    assert_eq!(bench.review().summary.skipped.by_you, 1);
+}
+
+#[test]
+fn fill_merges_two_rows_for_one_customer() {
+    let bench = Bench::new();
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "phone" => "555-555-0142" });
+    bench.fill(&[page_of(&[
+        ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+        ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Lebanon OH 45036", ""],
+    ])]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let ready: Vec<&Entry> = plan.entries.iter().filter(|e| e.kind == Kind::Ready).collect();
+    assert_eq!(ready.len(), 1, "{plan:#?}");
+    let both = ready[0];
+    assert_eq!(both.rows.len(), 1);
+    assert_eq!(filled(both), [("birth_date", "1958-04-12")]);
+    let fields: Vec<&str> = both.conflicts.iter().map(|c| c.field).collect();
+    assert_eq!(fields, ["zip", "address"]);
+    // The second row's ZIP and address, chosen there.
+    let second = both.rows[0].clone();
+    bench.fill_decide(&second, Some(&ruth), "approved", &["zip", "address"]).unwrap();
+    let plan = bench.review();
+    assert_eq!(plan.summary.customers, 1);
+    let done = bench.apply(1).unwrap();
+    assert!(done.receipt.is_some());
+    let row = bench.row(&ruth);
+    assert_eq!(
+        (
+            row["zip"].as_str(),
+            row["address"].as_str(),
+            row["birth_date"].as_str(),
+            row["county_fips"].as_str()
+        ),
+        (Some("45036"), Some("12 Elm St, Lebanon OH 45036"), Some("1958-04-12"), fill::county_for("45036"))
+    );
+}
+
+#[test]
+fn fill_checks_and_clears_marked_values() {
+    let bench = Bench::new();
+    let ruth = bench.customer(
+        row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12", "phone" => "(555) 555-0142" },
+    );
+    bench.fill(&[page_of(&[[
+        "ALVAREZ, RUTH",
+        "04/12/1958",
+        "(555) 555-0142",
+        "12 Elm St, Mason OH 45040",
+        "",
+    ]])]);
+    bench.confirm();
+    settle_fill(&bench);
+    // The address was smudged: the reader wasn't sure of it.
+    smudge(&bench, "ALVAREZ", 3, "address");
+    let plan = bench.review();
+    let found = entry(&plan, "RUTH ALVAREZ");
+    assert_eq!(found.kind, Kind::Check);
+    assert_eq!(plan.summary.checks, 2, "the address and the ZIP in it");
+    assert_eq!(plan.summary.customers, 0);
+    bench.db(|db| records::settle(db, &found.id, "address", true)).unwrap();
+    let plan = bench.review();
+    let found = entry(&plan, "RUTH ALVAREZ");
+    assert_eq!(found.kind, Kind::Ready);
+    assert_eq!(
+        filled(found),
+        [("address", "12 Elm St, Mason OH 45040"), ("county_fips", "39165"), ("zip", "45040")]
+    );
+    // Left empty, the address fills nothing, and neither does the ZIP in it.
+    bench.db(|db| records::edit(db, &found.id, "address", Some(""))).unwrap();
+    let plan = bench.review();
+    let found = entry(&plan, "RUTH ALVAREZ");
+    assert!(filled(found).is_empty() && found.kind == Kind::Nothing, "{found:#?}");
+    assert_eq!(bench.row(&ruth)["zip"], serde_json::Value::Null);
+}
+
+#[test]
+fn fill_review_is_idempotent() {
+    let bench = Bench::new();
+    bench.customer(row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12" });
+    bench.customer(row! { "name" => "Joan Park" });
+    bench.fill(&[page_of(&[
+        ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+        ["PARK, JOAN", "07/04/1949", "(555) 555-0120", "77 Birch Rd", ""],
+    ])]);
+    bench.confirm();
+    settle_fill(&bench);
+    let dump = || {
+        bench.db(|db| {
+            serde_json::to_string(&rows(db, "SELECT * FROM scan_record ORDER BY id", []).unwrap()).unwrap()
+        })
+    };
+    bench.review();
+    let once = dump();
+    bench.review();
+    assert_eq!(dump(), once);
+}
+
+#[test]
+fn fill_mode_ignores_policy_columns() {
+    let bench = Bench::new();
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "phone" => "555-555-0142" });
+    let head = ["Name", "Phone", "Zip", "Policy Number", "Notes"];
+    let mut page: Vec<Piece> = vec![(600.0, 60.0, 30.0, "Example Agency Customers")];
+    page.extend(XS.iter().zip(head).map(|(x, t)| (*x, 170.0, 24.0, t)));
+    page.extend(row_at(250.0, ["ALVAREZ, RUTH", "(555) 555-0142", "45040", "H1234567", ""]));
+    page.extend(row_at(330.0, ["FINCH, HAROLD", "(555) 555-0107", "45011", "H7654321", ""]));
+    bench.fill(&[draw(&[page], 0.0, false)]);
+    let group = bench.db(|db| records::groups(db)).unwrap().remove(0);
+    let mapping: Vec<Option<String>> = ["name", "phone", "zip", "policy_number"]
+        .iter()
+        .map(|f| Some((*f).to_owned()))
+        .chain([None])
+        .collect();
+    bench.db(|db| records::matched(db, &group.signature, &mapping, None)).unwrap();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let found = entry(&plan, "RUTH ALVAREZ");
+    assert_eq!(filled(found), [("county_fips", "39165"), ("zip", "45040")]);
+    assert_eq!(plan.summary.customers, 1);
+    bench.apply(1).unwrap();
+    let policies: i64 = bench.db(|db| db.query_row("SELECT count(*) FROM policy", [], |r| r.get(0)).unwrap());
+    assert_eq!((policies, bench.row(&ruth)["zip"].as_str()), (0, Some("45040")));
+}
+
+/// Customers that were imported without ZIPs, and the printed lists that have them.
+fn customers_without_zips(bench: &Bench) -> Vec<String> {
+    let text = "Name,Birth Date,Phone,Address\n\
+        Ruth Alvarez,1958-04-12,555-555-0142,12 Elm St\n\
+        Harold Finch,1951-01-30,555-555-0107,9 Oak Ave\n\
+        Flora Moss,1952-02-04,555-555-0111,4 Pine Ct\n";
+    let headers: Vec<String> = text.lines().next().unwrap().split(',').map(str::to_owned).collect();
+    bench.db(|db| crate::records::csv::import(db, text, crate::records::csv::guess(&headers), &[])).unwrap();
+    let people = bench.customers();
+    assert!(people.iter().all(|p| p["zip"].is_null()));
+    ["Flora Moss", "Harold Finch", "Ruth Alvarez"]
+        .iter()
+        .map(|n| people.iter().find(|p| p["name"] == *n).unwrap()["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+const LIST: [[&str; 5]; 3] = [
+    ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+    ["FINCH, HAROLD", "01/30/1951", "(555) 555-0107", "9 Oak Ave, Hamilton OH 45011", ""],
+    ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct, Mason OH 45040", ""],
+];
+
+#[test]
+fn fill_applies_in_one_batch_and_undoes() {
+    let bench = Bench::new();
+    let ids = customers_without_zips(&bench);
+    let before: Vec<Row> = ids.iter().map(|id| bench.row(id)).collect();
+    bench.fill(&[page_of(&LIST)]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    assert_eq!(plan.summary.customers, 3);
+    let done = bench.apply(3).unwrap();
+    let receipt = done.receipt.unwrap();
+    for (id, was) in ids.iter().zip(&before) {
+        let now = bench.row(id);
+        let zip = now["zip"].as_str().unwrap();
+        assert_eq!(now["county_fips"].as_str(), fill::county_for(zip));
+        for (field, value) in was {
+            if !matches!(field.as_str(), "zip" | "county_fips" | "version" | "updated_at" | "review") {
+                assert_eq!(&now[field], value, "{field} of {}", was["name"]);
+            }
+        }
+    }
+    let labels: Vec<String> = bench.db(|db| {
+        rows(db, "SELECT DISTINCT label FROM change WHERE batch = ?1", [&receipt.batch])
+            .unwrap()
+            .iter()
+            .map(|r| r["label"].as_str().unwrap().to_owned())
+            .collect()
+    });
+    assert_eq!(labels, ["Fill in missing info"]);
+    let history = bench
+        .db(|db| serde_json::to_string(&crate::records::timeline::timeline(db, &ids[2]).unwrap()).unwrap());
+    assert!(
+        history.contains("\"title\":\"Fill in missing info\"")
+            && history.contains("\"detail\":\"Changed county, ZIP\""),
+        "{history}"
+    );
+
+    bench.db(|db| undo(db, &receipt.batch)).unwrap();
+    for (id, was) in ids.iter().zip(&before) {
+        assert_eq!(bench.row(id)["zip"], was["zip"]);
+    }
+    let plan = bench.review();
+    assert_eq!(plan.summary.customers, 3, "an undone fill can be applied again");
+    bench.apply(3).unwrap();
+    assert_eq!(bench.row(&ids[2])["zip"], "45040");
+}
+
+#[test]
+fn fill_apply_asks_again_after_a_change() {
+    let bench = Bench::new();
+    let ids = customers_without_zips(&bench);
+    bench.fill(&[page_of(&LIST)]);
+    bench.confirm();
+    settle_fill(&bench);
+    assert_eq!(bench.review().summary.customers, 3);
+    bench
+        .db(|db| customers::save(db, Some(ids[0].clone()), row! { "notes" => "Called" }, None, None))
+        .unwrap();
+    bench.db(|db| customers::delete(db, &ids[1])).unwrap();
+    let held = bench.apply(3).unwrap();
+    assert!(held.reopened == 2 && held.receipt.is_none(), "{held:?}");
+    assert!(bench.row(&ids[2])["zip"].is_null(), "nothing was filled");
+    let plan = bench.review();
+    let kinds: Vec<Kind> = plan.entries.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [Kind::Ready, Kind::Gone, Kind::Changed]);
+    assert_eq!(plan.summary.customers, 1);
+}
+
+#[test]
+fn fill_apply_refuses_a_stale_count() {
+    let bench = Bench::new();
+    let ids = customers_without_zips(&bench);
+    bench.fill(&[page_of(&LIST)]);
+    bench.confirm();
+    settle_fill(&bench);
+    assert_eq!(bench.review().summary.customers, 3);
+    assert_eq!(bench.apply(2).unwrap_err(), AppError::Conflict);
+    assert!(ids.iter().all(|id| bench.row(id)["zip"].is_null()));
+}
+
+#[test]
+fn fill_apply_stops_at_a_lock() {
+    let bench = Bench::new();
+    let ids = customers_without_zips(&bench);
+    bench.fill(&[page_of(&LIST)]);
+    bench.confirm();
+    settle_fill(&bench);
+    assert_eq!(bench.review().summary.customers, 3);
+    bench.shared.epoch.store(1, Ordering::SeqCst);
+    let choice = Choice { status: "lead".into(), keep: false, finish: true };
+    assert_eq!(super::commands::fill_apply(&bench.shared, 0, 3, &choice).unwrap_err(), AppError::Locked);
+    assert!(ids.iter().all(|id| bench.row(id)["zip"].is_null()));
+    assert_eq!(bench.review().summary.customers, 3, "the scan is still there");
+}
+
+/// The motivating case: customers came in without ZIPs, and a printed list of them has the ZIPs.
+#[test]
+fn imported_customers_get_their_zips_from_a_printed_list() {
+    let bench = Bench::new();
+    let sealer = bench.shared.vault().sealer().unwrap();
+    let text = "Name,Birth Date,Phone,Address\n\
+        Ruth Alvarez,1958-04-12,555-555-0142,12 Elm St\n\
+        Harold Finch,1951-01-30,555-555-0107,9 Oak Ave\n\
+        Harold Finch,1980-05-05,555-555-0199,40 Lake Dr\n\
+        Joan Park,1949-07-04,555-555-0120,77 Birch Rd\n\
+        Joan Park,1975-03-03,555-555-0120,77 Birch Rd\n\
+        Edward Vale,,,\n\
+        Flora Moss,1952-02-04,555-555-0111,4 Pine Ct\n\
+        Milo Reyes,1961-06-06,555-555-0130,81 Ash Ln\n\
+        Nina Cole,,,\n\
+        Ivy Chen,1966-01-01,555-555-0140,2 Fir Way\n";
+    let headers: Vec<String> = text.lines().next().unwrap().split(',').map(str::to_owned).collect();
+    // Two Harolds and two Joans share a name, so the import holds them as likely duplicates until asked.
+    let also: Vec<usize> = (2..=11).collect();
+    bench
+        .db(|db| crate::records::csv::import(db, text, crate::records::csv::guess(&headers), &also))
+        .unwrap();
+    let people = bench.customers();
+    assert_eq!(people.len(), 10);
+    assert!(people.iter().all(|p| p["zip"].is_null()));
+    let id = |name: &str, born: Option<&str>| -> String {
+        people.iter().find(|p| p["name"] == name && born.is_none_or(|b| p["birth_date"] == b)).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let nina = id("Nina Cole", None);
+    bench
+        .db(|db| protected::save(db, &sealer, &nina, protected::Field::MedicareId, Some("1EG4-TE5-MK73")))
+        .unwrap();
+    let before: Vec<Row> = bench.customers();
+
+    let head = ["Name", "DOB", "Phone", "Address", "MBI"];
+    let sheet = |rows: &[[&'static str; 5]], foot: &'static str| {
+        let mut page: Vec<Piece> = vec![(600.0, 60.0, 30.0, "Example Agency Customers")];
+        page.extend(XS.iter().zip(head).map(|(x, t)| (*x, 170.0, 24.0, t)));
+        for (i, person) in rows.iter().enumerate() {
+            page.extend(row_at(250.0 + 80.0 * i as f64, *person));
+        }
+        page.push((780.0, 1050.0, 18.0, foot));
+        page
+    };
+    let first = sheet(
+        &[
+            ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040", ""],
+            ["FINCH, HAROLD", "01/30/1951", "(555) 555-0107", "9 Oak Ave, Hamilton OH 45011", ""],
+            ["PARK, JOAN", "", "(555) 555-0120", "", ""],
+            ["VALE, EDWARD", "02/03/1950", "(555) 555-0110", "3 Pine Ct, Mason OH 45040", ""],
+            ["TRAN, GUS", "05/05/1960", "(555) 555-0150", "5 Ash Ln, Mason OH 45040", ""],
+            ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct, Mason OH 45040", ""],
+            ["REYES, MILO", "06/06/1961", "(555) 555-0130", "81 Ash Ln, Lebanon OH 45036", ""],
+            ["COLE, NINA", "03/03/1955", "(555) 555-0160", "6 Ash Ln, Mason OH 45040", "1EG4-TE5-MK73"],
+        ],
+        "Page 1 of 2",
+    );
+    let second = sheet(
+        &[
+            ["MOSS, FLORA", "02/04/1952", "(555) 555-0111", "4 Pine Ct, Mason OH 45040", ""],
+            ["CHEN, IVY", "01/01/1966", "(555) 555-0140", "2 Fir Way, Mason OH 45040", ""],
+        ],
+        "Page 2 of 2",
+    );
+    bench.fill(&[draw(&[first], 0.0, false), draw(&[second], 1.5, false)]);
+    bench.confirm();
+    settle_fill(&bench);
+    // Milo's ZIP is smudged on paper.
+    smudge(&bench, "REYES", 3, "address");
+
+    let plan = bench.review();
+    let kinds: Vec<(&str, Kind)> = plan.entries.iter().map(|e| (e.paper_name.as_str(), e.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("RUTH ALVAREZ", Kind::Ready),
+            ("HAROLD FINCH", Kind::Ready),
+            ("JOAN PARK", Kind::Question),
+            ("EDWARD VALE", Kind::Question),
+            ("GUS TRAN", Kind::NotInNura),
+            ("FLORA MOSS", Kind::Ready),
+            ("MILO REYES", Kind::Check),
+            ("NINA COLE", Kind::Ready),
+            ("IVY CHEN", Kind::Ready),
+        ],
+        "Flora's second row is part of her first"
+    );
+    let s = &plan.summary;
+    assert_eq!((s.customers, s.questions, s.checks, s.skipped.not_in_nura), (5, 2, 1, 1));
+    assert_eq!(entry(&plan, "JOAN PARK").candidates.len(), 2);
+    assert_eq!(entry(&plan, "FLORA MOSS").rows.len(), 1);
+    assert_eq!(
+        entry(&plan, "HAROLD FINCH").customer.as_ref().unwrap().id,
+        id("Harold Finch", Some("1951-01-30"))
+    );
+    // The printed address only adds the town to the street in Nura. That is no difference, and never changes.
+    assert!(differ(entry(&plan, "RUTH ALVAREZ")).is_empty());
+
+    // The questions, and the smudged ZIP.
+    let joan = entry(&plan, "JOAN PARK");
+    let edward = entry(&plan, "EDWARD VALE");
+    bench.fill_decide(&edward.id, Some(&edward.candidates[0].id), "approved", &[]).unwrap();
+    bench.fill_decide(&joan.id, None, "skipped", &[]).unwrap();
+    let milo = entry(&plan, "MILO REYES").id.clone();
+    bench.db(|db| records::settle(db, &milo, "address", true)).unwrap();
+    let plan = bench.review();
+    assert_eq!((plan.summary.customers, plan.summary.questions, plan.summary.checks), (7, 0, 0));
+    let done = bench.apply(7).unwrap();
+    let receipt = done.receipt.unwrap();
+
+    let zip = |name: &str, born: Option<&str>| bench.row(&id(name, born))["zip"].as_str().map(str::to_owned);
+    assert_eq!(zip("Ruth Alvarez", None).as_deref(), Some("45040"));
+    assert_eq!(zip("Harold Finch", Some("1951-01-30")).as_deref(), Some("45011"));
+    assert_eq!(zip("Harold Finch", Some("1980-05-05")), None);
+    assert_eq!(zip("Edward Vale", None).as_deref(), Some("45040"));
+    assert_eq!(zip("Flora Moss", None).as_deref(), Some("45040"));
+    assert_eq!(zip("Milo Reyes", None).as_deref(), Some("45036"));
+    assert_eq!(zip("Nina Cole", None).as_deref(), Some("45040"));
+    assert_eq!(zip("Ivy Chen", None).as_deref(), Some("45040"));
+    assert_eq!(zip("Joan Park", Some("1949-07-04")), None);
+    for was in &before {
+        let now = bench.row(was["id"].as_str().unwrap());
+        let zip = now["zip"].as_str();
+        assert_eq!(now["county_fips"].as_str(), zip.and_then(fill::county_for), "{}", was["name"]);
+        for (field, value) in was {
+            let blank_before = fill::blank(value);
+            let allowed =
+                matches!(field.as_str(), "zip" | "county_fips" | "version" | "updated_at" | "review")
+                    || (blank_before && fill::FILLABLE.contains(&field.as_str()));
+            if !allowed {
+                assert_eq!(&now[field], value, "{field} of {}", was["name"]);
+            }
+        }
+    }
+    let ruth = id("Ruth Alvarez", None);
+    let history = bench
+        .db(|db| serde_json::to_string(&crate::records::timeline::timeline(db, &ruth).unwrap()).unwrap());
+    assert!(
+        history.contains("Fill in missing info") && history.contains("\"detail\":\"Changed county, ZIP\""),
+        "{history}"
+    );
+    let edward_now = bench.row(&id("Edward Vale", None));
+    assert_eq!(
+        (edward_now["birth_date"].as_str(), edward_now["phone"].as_str()),
+        (Some("1950-02-03"), Some("(555) 555-0110")),
+        "the blanks of a confirmed person fill"
+    );
+
+    bench.db(|db| undo(db, &receipt.batch)).unwrap();
+    for was in &before {
+        let now = bench.row(was["id"].as_str().unwrap());
+        assert!(now["zip"].is_null() && now["birth_date"] == was["birth_date"], "{}", was["name"]);
+    }
+}
+
+/// A spreadsheet print of a carrier's export, as the agent prints it from Excel. Each row has ten cells. Edges come
+/// from the widest text of each column, so nothing is cut off.
+fn carrier_export(rows: &[[&str; 10]]) -> Vec<u8> {
+    const HEADINGS: [&str; 10] = [
+        "MbrLastName",
+        "MbrFirstName",
+        "Humana ID",
+        "Mail ZipCd",
+        "Mail Cnty",
+        "Resident Address",
+        "Resident Address 2",
+        "Resident Address 3",
+        "Resident City",
+        "Resident State",
+    ];
+    let mut edges = vec![];
+    let mut left = 60.0;
+    for at in 0..10 {
+        let widest =
+            rows.iter().map(|r| r[at]).chain([HEADINGS[at]]).map(super::print::width).fold(0.0, f64::max);
+        // Headings are bold, and wider than the estimate.
+        let wide = 1.15 * widest + 80.0;
+        edges.push((left, left + wide));
+        left += wide;
+    }
+    assert!(left < 3200.0, "the export fits the page: {left}");
+    let line = |cells: &[&str], y: f64, bold: bool| {
+        let all: Vec<serde_json::Value> = cells
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_empty())
+            .map(|(at, t)| {
+                serde_json::json!({ "x": edges[at].0 + 5.0, "left": edges[at].0, "right": edges[at].1, "end": false,
+                    "text": t, "gray": 0.08, "bold": bold })
+            })
+            .collect();
+        serde_json::json!({ "y": y, "cells": all })
+    };
+    let mut drawn = vec![line(&HEADINGS, 130.0, true)];
+    for (i, row) in rows.iter().enumerate() {
+        drawn.push(line(row, 193.0 + 63.0 * i as f64, false));
+    }
+    let page = serde_json::json!({ "turn": 0.0, "top": 0.0, "bottom": 0.0, "scale": 1.0, "dx": 0.0, "dy": 0.0,
+        "rows": drawn, "smudges": [], "edges": [] });
+    super::vision::test::sheet(&serde_json::json!({ "size": super::print::SIZE, "pages": [page] }))
+}
+
+/// Owner decisions of the second round, on the sheet that motivated them: an Excel export with MbrLastName,
+/// MbrFirstName, Humana ID, Mail ZipCd, Mail Cnty and the resident address in five columns. Customers in Nura have
+/// no ZIPs. Some have a member ID and some a street. Every person and ID is invented, and the IDs start with X.
+#[test]
+fn a_carrier_export_fills_zips_and_counties_by_member_id_and_street() {
+    let bench = Bench::new();
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "member_id" => "XH10000001" });
+    let harold = bench.customer(row! { "name" => "Harold Finch", "address" => "9 Oak Ave" });
+    let joan = bench.customer(row! { "name" => "Joan Park", "member_id" => "XH10000004" });
+    // Her namesake, who must never get Joan's values.
+    let other_joan = bench.customer(row! { "name" => "Joan Park", "phone" => "555-555-0120" });
+    let flora = bench.customer(row! { "name" => "Flora Moss", "member_id" => "XH10000003" });
+    let edward = bench.customer(row! { "name" => "Edward Vale" });
+    let nina = bench.customer(row! { "name" => "Nina Cole", "member_id" => "XH10000006" });
+    let ivy = bench.customer(row! { "name" => "Ivy Chen", "address" => "2 Fir Way" });
+    let before: Vec<Row> = bench.customers();
+    assert!(before.iter().all(|p| p["zip"].is_null()));
+
+    let print = carrier_export(&[
+        ["ALVAREZ", "RUTH", "XH10000001", "45040", "Warren", "12 Elm St", "", "", "Mason", "OH"],
+        ["FINCH", "HAROLD", "XH10000002", "45044", "Butler", "9 Oak Ave", "", "", "Hamilton", "OH"],
+        ["PARK", "JOAN", "XH10000004", "45036", "Warren", "77 Birch Rd", "", "", "Lebanon", "OH"],
+        ["MOSS", "FLORA", "XH10000003", "45040", "", "4 Pine Ct", "Apt 2", "", "Mason", "OH"],
+        ["VALE", "EDWARD", "XH10000005", "45040", "Warren", "3 Pine Ct", "", "", "Mason", "OH"],
+        ["TRAN", "GUS", "XH10000007", "45040", "Warren", "5 Ash Ln", "", "", "Mason", "OH"],
+        ["COLE", "NINA", "XH10000099", "45040", "Warren", "6 Ash Ln", "", "", "Mason", "OH"],
+        ["CHEN", "IVY", "", "45040", "Warren", "2 Fir Way", "Unit 5", "", "Mason", "OH"],
+        ["MOSS", "FLORA", "XH10000003", "45040", "Warren", "4 Pine Ct", "Apt 2", "", "Mason", "OH"],
+    ]);
+    bench.fill(&[print]);
+    let group = bench.db(|db| records::groups(db)).unwrap().remove(0);
+    assert_eq!(
+        group.mapping.iter().map(|m| m.as_deref()).collect::<Vec<_>>(),
+        [
+            Some("last_name"),
+            Some("first_name"),
+            Some("member_id"),
+            Some("zip"),
+            Some("county"),
+            Some("address"),
+            Some("address2"),
+            Some("address3"),
+            Some("city"),
+            Some("state"),
+        ],
+        "{:?}",
+        group.headings
+    );
+    bench.confirm();
+    settle_fill(&bench);
+
+    let plan = bench.review();
+    let kind = |paper: &str| entry(&plan, paper).kind;
+    for (paper, want) in [
+        ("RUTH ALVAREZ", Kind::Ready),
+        ("HAROLD FINCH", Kind::Ready),
+        ("JOAN PARK", Kind::Ready),
+        ("FLORA MOSS", Kind::Ready),
+        ("EDWARD VALE", Kind::Question),
+        ("GUS TRAN", Kind::NotInNura),
+        ("NINA COLE", Kind::Question),
+        ("IVY CHEN", Kind::Ready),
+    ] {
+        assert_eq!(kind(paper), want, "{paper}: {plan:#?}");
+    }
+    // Flora is printed twice and is one customer.
+    assert_eq!(plan.entries.iter().filter(|e| e.paper_name == "FLORA MOSS").count(), 1, "{plan:#?}");
+    assert_eq!(entry(&plan, "JOAN PARK").customer.as_ref().unwrap().id, joan);
+    assert_eq!(entry(&plan, "NINA COLE").candidates[0].differ, [fill::Detail::MemberId]);
+    assert_eq!((plan.summary.customers, plan.summary.questions, plan.summary.skipped.not_in_nura), (5, 2, 1));
+    assert!(differ(entry(&plan, "IVY CHEN")).is_empty(), "a unit and the town only add to her street");
+    let harold_county = entry(&plan, "HAROLD FINCH").fills.iter().find(|f| f.field == "county_fips").cloned();
+    assert_eq!(
+        harold_county.map(|f| (f.value, f.from)),
+        Some((Some("39017".into()), fill::From::Paper)),
+        "45044 crosses a county line, and the County column names Butler"
+    );
+
+    // Reading can spell one of Flora's two rows a little differently. A Cyrillic H read in OH becomes the Latin one
+    // with a mark, but another misread letter can stay. Then her rows disagree on the address, and the user picks
+    // the one that reads right.
+    let want_address = "4 Pine Ct, Apt 2, Mason, OH";
+    if let Some(c) = entry(&plan, "FLORA MOSS").conflicts.iter().find(|c| c.field == "address") {
+        let (row, _) = c.values.iter().find(|(_, v)| v == want_address).expect("one row reads right");
+        bench.fill_decide(row, Some(&flora), "approved", &["address"]).unwrap();
+    }
+    assert_eq!(bench.review().summary.customers, 5);
+    let done = bench.apply(5).unwrap();
+    assert!(done.receipt.is_some());
+    // Flora's second row was part of her entry, so it isn't left over as changed.
+    let after = bench.review();
+    assert_eq!((after.summary.changed, after.summary.questions), (0, 2), "{after:#?}");
+    let got = |id: &str, field: &str| bench.row(id)[field].as_str().map(str::to_owned);
+    for (id, zip, county) in [
+        (&ruth, "45040", "39165"),
+        (&harold, "45044", "39017"),
+        (&joan, "45036", "39165"),
+        (&flora, "45040", "39165"),
+        (&ivy, "45040", "39165"),
+    ] {
+        assert_eq!((got(id, "zip").as_deref(), got(id, "county_fips").as_deref()), (Some(zip), Some(county)));
+    }
+    assert_eq!(got(&flora, "address").as_deref(), Some(want_address));
+    assert_eq!(got(&ruth, "address").as_deref(), Some("12 Elm St, Mason, OH"));
+    assert_eq!(got(&harold, "member_id").as_deref(), Some("XH10000002"));
+    assert_eq!(got(&ivy, "address").as_deref(), Some("2 Fir Way"), "a value in Nura never changes");
+    // Nobody else changed.
+    for id in [&other_joan, &edward, &nina] {
+        let was = before.iter().find(|r| r["id"] == id.as_str()).unwrap();
+        assert_eq!(&bench.row(id)["version"], &was["version"], "{}", was["name"]);
+    }
+}
+
+/// Verification: a "Humana ID" column where some rows print a Medicare ID. Such a value is never kept as a member
+/// ID or as text anywhere, and it still finds its person by the match tag. Every person and ID is invented.
+#[test]
+fn a_medicare_id_in_a_carrier_id_column_is_never_kept() {
+    let bench = Bench::new();
+    let sealer = bench.shared.vault().sealer().unwrap();
+    let nina = bench.customer(row! { "name" => "Nina Cole" });
+    let omar = bench.customer(row! { "name" => "Omar Diaz" });
+    let ruth = bench.customer(row! { "name" => "Ruth Alvarez", "member_id" => "XH10000001" });
+    let gus = bench.customer(row! { "name" => "Gus Tran", "member_id" => "XH10000007" });
+    let ivy = bench.customer(row! { "name" => "Ivy Chen", "member_id" => "XH10000008" });
+    bench
+        .db(|db| protected::save(db, &sealer, &nina, protected::Field::MedicareId, Some("1EG4-TE5-MK73")))
+        .unwrap();
+    let print = carrier_export(&[
+        ["ALVAREZ", "RUTH", "XH10000001", "45040", "Warren", "12 Elm St", "", "", "Mason", "OH"],
+        ["COLE", "NINA", "1EG4-TE5-MK73", "45040", "Warren", "6 Ash Ln", "", "", "Mason", "OH"],
+        ["DIAZ", "OMAR", "2EG4TE5MK73", "45040", "Warren", "7 Ash Ln", "", "", "Mason", "OH"],
+        ["TRAN", "GUS", "XH10000007", "45040", "Warren", "5 Ash Ln", "", "", "Mason", "OH"],
+        ["CHEN", "IVY", "XH10000008", "45040", "Warren", "2 Fir Way", "", "", "Mason", "OH"],
+    ]);
+    bench.fill(&[print]);
+    bench.confirm();
+    settle_fill(&bench);
+    let plan = bench.review();
+    let found = entry(&plan, "NINA COLE");
+    assert_eq!(
+        (found.kind, found.customer.as_ref().map(|c| c.id.as_str())),
+        (Kind::Ready, Some(nina.as_str()))
+    );
+    assert!(found.fills.iter().all(|f| f.field != "member_id"), "{found:#?}");
+    assert_eq!(
+        entry(&plan, "OMAR DIAZ").kind,
+        Kind::Question,
+        "only the name, and a Medicare ID Nura doesn't have"
+    );
+    let shown = serde_json::to_string(&plan).unwrap().to_uppercase();
+    for id in ["1EG4TE5MK73", "2EG4TE5MK73"] {
+        let runs: Vec<String> = (0..=id.len() - 4).map(|i| id[i..i + 4].to_owned()).collect();
+        let stored: Vec<String> = bench.db(|db| {
+            rows(
+                db,
+                "SELECT coalesce(words, '[]') AS kept FROM scan_page UNION ALL SELECT cells FROM scan_record",
+                [],
+            )
+            .unwrap()
+            .iter()
+            .flat_map(|r| texts(&serde_json::from_str(r["kept"].as_str().unwrap()).unwrap()))
+            .collect()
+        });
+        let plain: Vec<String> = stored.iter().map(|t| t.replace(['-', ' '], "").to_uppercase()).collect();
+        assert!(plain.iter().all(|t| runs.iter().all(|r| !t.contains(r.as_str()))), "{stored:?}");
+        assert!(!shown.replace('-', "").contains(id));
+    }
+    bench.fill_decide(&entry(&plan, "OMAR DIAZ").id, Some(&omar), "approved", &[]).unwrap();
+    let ready = bench.review().summary.customers;
+    bench.apply(ready).unwrap();
+    for id in [&nina, &omar] {
+        let row = bench.row(id);
+        assert!(row["member_id"].is_null(), "{row:?}");
+        assert_eq!(row["zip"], "45040");
+    }
+    for (id, member) in [(&ruth, "XH10000001"), (&gus, "XH10000007"), (&ivy, "XH10000008")] {
+        assert_eq!(bench.row(id)["member_id"], member);
+    }
+}
+
+/// A fill scan of a printed list whose words are given, without Vision, for tests outside this module. Each
+/// row is a name, a birth date, a phone and an address. Returns the plan after the review.
+pub fn fill_typed(db: &mut Connection, people: &[[&str; 4]]) -> Plan {
+    start(db, true, Mode::Fill).unwrap();
+    let head: &[(f64, &str)] = &[(0.04, "Name"), (0.26, "DOB"), (0.38, "Phone"), (0.55, "Address")];
+    let mut lines: Vec<(f64, Vec<(f64, &str)>)> = vec![(0.10, head.to_vec())];
+    for (i, person) in people.iter().enumerate() {
+        let at = [0.04, 0.26, 0.38, 0.55];
+        lines.push((0.14 + 0.04 * i as f64, at.into_iter().zip(person.iter().copied()).collect()));
+    }
+    let rows: Vec<(f64, &[(f64, &str)])> = lines.iter().map(|(y, l)| (*y, &l[..])).collect();
+    let words = layout::tests::page("p", &rows).words;
+    db.execute(
+        "INSERT INTO scan_page (id, scan_id, position, name, source_hash, file, wrapped, size, state, words)
+         SELECT 'p', id, 1, 'p', 'p', 'p', x'', 0, 'read', ?1 FROM scan",
+        [json(&words).unwrap()],
+    )
+    .unwrap();
+    records::rebuild(db).unwrap();
+    for group in records::groups(db).unwrap() {
+        records::matched(db, &group.signature, &group.mapping, None).unwrap();
+    }
+    fill::refresh(db).unwrap();
+    fill::plan(db).unwrap()
+}
+
+/// Applies the fill that `fill_typed` planned.
+pub fn fill_typed_apply(db: &mut Connection, expected: usize) -> Outcome {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::vault::store::Store::new(dir.path(), crate::vault::crypto::Key::random());
+    let choice = Choice { status: "lead".into(), keep: false, finish: true };
+    super::accept::fill(db, &store, &choice, &[], expected).unwrap()
+}
+
+#[test]
+fn a_typed_list_fills_without_vision() {
+    let mut db = crate::vault::db::memory();
+    let ruth = customers::save(
+        &mut db,
+        None,
+        row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12" },
+        None,
+        None,
+    )
+    .unwrap()
+    .id
+    .unwrap();
+    let plan = fill_typed(
+        &mut db,
+        &[["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040"]],
+    );
+    assert_eq!(plan.summary.customers, 1, "{plan:#?}");
+    fill_typed_apply(&mut db, 1);
+    assert_eq!(live(&db, "customer", &ruth).unwrap()["zip"], "45040");
+}
+
+/// A customer printed twice who already has everything is one customer in the review, not two. Invented.
+#[test]
+fn a_customer_printed_twice_with_nothing_to_fill_counts_once() {
+    let mut db = crate::vault::db::memory();
+    let ruth = customers::save(
+        &mut db,
+        None,
+        row! { "name" => "Ruth Alvarez", "birth_date" => "1958-04-12", "phone" => "555-555-0142",
+        "address" => "12 Elm St, Mason OH 45040", "zip" => "45040" },
+        None,
+        None,
+    )
+    .unwrap()
+    .id
+    .unwrap();
+    let row = ["ALVAREZ, RUTH", "04/12/1958", "(555) 555-0142", "12 Elm St, Mason OH 45040"];
+    let plan = fill_typed(&mut db, &[row, row]);
+    let nothing: Vec<&Entry> = plan.entries.iter().filter(|e| e.kind == Kind::Nothing).collect();
+    assert_eq!((plan.summary.nothing, nothing.len()), (1, 1), "{plan:#?}");
+    assert_eq!(
+        (nothing[0].customer.as_ref().unwrap().id.as_str(), nothing[0].rows.len()),
+        (ruth.as_str(), 1)
+    );
+}
+
+#[path = "fill_data_review_tests.rs"]
+mod fill_data_review;

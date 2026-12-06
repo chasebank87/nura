@@ -849,10 +849,10 @@ fn every_command_stamps_every_synced_column_it_changes() {
 
     // Scanning: read a printed list and add its people.
     run.ok("scan_status", scan::commands::scan_status(st()));
-    run.ok("scan_start", scan::commands::scan_start(st(), true));
+    run.ok("scan_start", scan::commands::scan_start(st(), true, None));
     let page = run.dir.path().join("printout.png");
     std::fs::write(&page, scan::tests::printout()).unwrap();
-    documents::dropped(Some(vec![page]));
+    documents::dropped(Some(vec![page.clone()]));
     let token = text(&js(&run.ok("document_dropped", documents::document_dropped(st()))), &["0", "token"]);
     run.ok("scan_add", scan::commands::scan_add(st(), token));
     let pages: Vec<String> = run.db(|db| {
@@ -930,12 +930,64 @@ fn every_command_stamps_every_synced_column_it_changes() {
         scan::commands::scan_stop();
         Ok(())
     });
-    run.ok("scan_start", scan::commands::scan_start(st(), true));
+    run.ok("scan_start", scan::commands::scan_start(st(), true, Some("add".into())));
     // The iPad or Mac takes the sent pages back out of the PDF.
     let added = run.ok("scan_add_document", scan::commands::scan_add_document(st(), sent_version));
     assert_eq!((added.pages, added.problem), (1, None), "the sent PDF holds the page");
     run.any("scan_page_remove", scan::commands::scan_page_remove(st(), "missing".into()));
     run.ok("scan_discard", scan::commands::scan_discard(st()));
+
+    // Filling in missing info: the same printout fills the ZIP that the customers it added don't have.
+    run.ok("scan_start", scan::commands::scan_start(st(), true, Some("fill".into())));
+    let status = js(&run.ok("scan_status", scan::commands::scan_status(st())));
+    assert_eq!(status["mode"], "fill");
+    documents::dropped(Some(vec![page]));
+    let token = text(&js(&run.ok("document_dropped", documents::document_dropped(st()))), &["0", "token"]);
+    run.ok("scan_add", scan::commands::scan_add(st(), token));
+    run.ok("scan_read", scan::commands::scan_read(st()));
+    let status = js(&run.ok("scan_status", scan::commands::scan_status(st())));
+    for group in status["groups"].as_array().unwrap() {
+        let mapping: Vec<Option<String>> = de(group["mapping"].clone());
+        run.ok("scan_match", scan::commands::scan_match(st(), text(group, &["signature"]), mapping, None));
+    }
+    let mut plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));
+    let is_ready = |plan: &Value| plan["entries"].as_array().unwrap().iter().any(|e| e["kind"] == "ready");
+    // As above: where Vision reads on the CPU, a second look can read a printed ZIP another way, which leaves the
+    // fill open. Settling the open values that were read makes someone ready on every Mac.
+    if !is_ready(&plan) {
+        let summaries = js(&run.ok("scan_records", scan::commands::scan_records(st())));
+        for id in summaries.as_array().unwrap().iter().map(|r| text(r, &["id"])) {
+            let detail = js(&run.ok("scan_record", scan::commands::scan_record(st(), id.clone())));
+            for read in detail["reads"].as_array().unwrap() {
+                if read["settled"] != true && !read["value"].is_null() {
+                    run.any(
+                        "scan_settle",
+                        scan::commands::scan_settle(st(), id.clone(), text(read, &["field"]), true),
+                    );
+                }
+            }
+        }
+        plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));
+    }
+    let ready = plan["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "ready").cloned();
+    let ready = ready.unwrap_or_else(|| panic!("nobody to fill: {plan}"));
+    run.any(
+        "scan_fill_decide",
+        scan::commands::scan_fill_decide(
+            st(),
+            vec![scan::commands::Step {
+                id: text(&ready, &["id"]),
+                target: Some(text(&ready, &["customer", "id"])),
+                state: "approved".into(),
+                used: vec![],
+                version: ready["version"].as_i64(),
+            }],
+        ),
+    );
+    let plan = js(&run.ok("scan_fill_review", scan::commands::scan_fill_review(st())));
+    let count = plan["summary"]["customers"].as_u64().unwrap() as usize;
+    assert!(count > 0, "{plan}");
+    run.write("scan_fill_apply", scan::commands::scan_fill_apply(st(), count, false, true));
 
     // Backups, the passphrase, and the lock.
     let folder = run.dir.path().join("backups");

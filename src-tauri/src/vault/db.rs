@@ -51,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     crate::sync::blobs::MIGRATION,
     crate::sync::restore::MIGRATION,
     crate::sync::unknown::MIGRATION,
+    crate::scan::FILL,
 ];
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
@@ -502,6 +503,17 @@ mod tests {
         let recovered = open(&copy, &key).unwrap();
         let value: String = recovered.query_row("SELECT value FROM setting", [], |r| r.get(0)).unwrap();
         assert_eq!(value, "new");
+    }
+
+    #[test]
+    fn a_scan_left_open_before_fill_mode_goes_on_adding() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let at = MIGRATIONS.iter().position(|m| *m == crate::scan::FILL).unwrap();
+        migrate(&mut db, &MIGRATIONS[..at]).unwrap();
+        db.execute("INSERT INTO scan (id, started_at, confirmed_at) VALUES ('s', 1, 1)", []).unwrap();
+        migrate(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(text(&db, "SELECT mode FROM scan"), "add");
+        assert!(db.execute("UPDATE scan SET mode = 'other'", []).is_err());
     }
 
     #[test]

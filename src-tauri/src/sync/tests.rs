@@ -387,8 +387,31 @@ fn a_batch_committed_just_before_a_crash_stays_dirty() {
     assert!(stamps.clocks.contains_key("name"));
 }
 
-/// This thread's CPU time in microseconds. Tests that run beside this one don't count in it, as they do in
-/// wall-clock time.
+/// The CPU time this thread has spent in its own code, in microseconds. Tests that run beside this one
+/// don't count in it, as they do in wall-clock time. On macOS it leaves out time in the kernel, which the
+/// rest of the suite inflates by contending for the same process's locks and memory.
+#[cfg(target_os = "macos")]
+fn cpu_us() -> u128 {
+    let mut info = std::mem::MaybeUninit::<libc::thread_basic_info>::zeroed();
+    let mut count = libc::THREAD_BASIC_INFO_COUNT;
+    // SAFETY: `pthread_mach_thread_np` borrows this thread's port without taking a reference, and `info`
+    // is a writable `thread_basic_info`, `count` words long, for the length of the call.
+    let done = unsafe {
+        libc::thread_info(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            libc::THREAD_BASIC_INFO as libc::thread_flavor_t,
+            info.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    assert_eq!(done, libc::KERN_SUCCESS, "no thread CPU time");
+    // SAFETY: the call succeeded, so it filled `info`.
+    let user = unsafe { info.assume_init() }.user_time;
+    u128::try_from(user.seconds).unwrap() * 1_000_000 + u128::try_from(user.microseconds).unwrap()
+}
+
+/// This thread's CPU time in microseconds, user and kernel together.
+#[cfg(not(target_os = "macos"))]
 fn cpu_us() -> u128 {
     let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `at` is a valid, writable timespec for the length of the call.
@@ -397,11 +420,12 @@ fn cpu_us() -> u128 {
     u128::try_from(at.tv_sec).unwrap() * 1_000_000 + u128::try_from(at.tv_nsec).unwrap() / 1_000
 }
 
-/// One run of 1,000 added customers and 1,000 edits, each its own batch: the CPU microseconds each took.
-fn timed_round(db: &mut Connection, round: usize) -> (u128, u128) {
+/// Adds `count` customers and then edits each, every write its own batch: the CPU microseconds the adds
+/// took, and the edits.
+fn timed_writes(db: &mut Connection, round: usize, count: usize) -> (u128, u128) {
     let start = cpu_us();
     let mut ids = vec![];
-    for n in 0..1_000 {
+    for n in 0..count {
         let batch = Batch::begin(db, "Add").unwrap();
         ids.push(batch.create("customer", row! { "name" => format!("Person {round} {n}") }).unwrap());
         batch.commit(None).unwrap();
@@ -416,18 +440,40 @@ fn timed_round(db: &mut Connection, round: usize) -> (u128, u128) {
     (created, cpu_us() - start)
 }
 
+fn median(mut ratios: Vec<f64>) -> f64 {
+    ratios.sort_by(f64::total_cmp);
+    ratios[ratios.len() / 2]
+}
+
 /// With sync off a write does one more statement than before, on an in-memory table. The before and
-/// after numbers are in ticket 03. This keeps the cost of capture itself in bounds. It counts CPU time, and
-/// the two vaults take turns, best of three each, so tests running beside it don't decide the result.
+/// after numbers are in ticket 03. This keeps the cost of capture itself in bounds: writes with sync on
+/// may cost up to three times what they cost with it off (about 1.3 times today).
+///
+/// It compares the two vaults, not either one against a fixed time, and does so in many short, paired
+/// rounds. A round writes 100 customers to one vault and then 100 to the other, swapping which goes
+/// first, and gives one ratio. The verdict is the median ratio. Inside the full suite the same writes
+/// take tens of times the CPU they take alone, mostly in the kernel, and the factor changes from one
+/// second to the next. The two halves of a pair run back to back, so they share whatever the rest of the
+/// suite is doing at the time, and the few rounds it hits unevenly fall outside the median. Times are
+/// this thread's CPU time, so time spent waiting for a core doesn't count at all.
 #[test]
 fn capture_keeps_writes_fast() {
     let (mut plain, mut syncing) = (memory(), on());
-    let (mut off, mut on) = ((u128::MAX, u128::MAX), (u128::MAX, u128::MAX));
-    for round in 0..3 {
-        let (a, b) = timed_round(&mut plain, round);
-        off = (off.0.min(a), off.1.min(b));
-        let (a, b) = timed_round(&mut syncing, round);
-        on = (on.0.min(a), on.1.min(b));
+    let (mut adds, mut edits) = (vec![], vec![]);
+    for round in 0..31 {
+        let (off, on) = if round % 2 == 0 {
+            let off = timed_writes(&mut plain, round, 100);
+            (off, timed_writes(&mut syncing, round, 100))
+        } else {
+            let on = timed_writes(&mut syncing, round, 100);
+            (timed_writes(&mut plain, round, 100), on)
+        };
+        adds.push(on.0 as f64 / off.0.max(1) as f64);
+        edits.push(on.1 as f64 / off.1.max(1) as f64);
     }
-    assert!(on.0 < off.0 * 3 && on.1 < off.1 * 3, "1,000 writes: off {off:?} us, on {on:?} us");
+    let (add, edit) = (median(adds.clone()), median(edits.clone()));
+    assert!(
+        add < 3.0 && edit < 3.0,
+        "sync on / sync off, median of 31: adds {add:.2}, edits {edit:.2}\nadds {adds:.2?}\nedits {edits:.2?}"
+    );
 }

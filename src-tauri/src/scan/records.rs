@@ -11,7 +11,7 @@ use super::{
     fields::{self, Edits, Extra, RECORD, Read},
     from_json, hash, json,
     layout::{self, Cell, Doubt, Group, Kind, Page, plain},
-    people, secret, sheet,
+    not_fill, people, secret, sheet,
 };
 use crate::{
     error::{AppError, Reason, Result, invalid},
@@ -741,14 +741,55 @@ pub fn allowance_spots(db: &Connection) -> Result<Vec<layout::Spot>> {
     Ok(out)
 }
 
-/// Puts records of an undone step back to approved.
+/// Puts records of an undone step back to approved. A fill takes the version its undo left, since that change
+/// was the user's own and the fill can be applied again. That holds only while the customer still has what it
+/// had before the fill: an edit made after the undo keeps the old version, so the fill waits for another look.
 pub fn follow_undo(db: &Connection) -> Result<()> {
-    db.execute(
-        "UPDATE scan_record SET state = 'approved', batch = NULL, policy_done = NULL WHERE batch IS NOT NULL
-         AND EXISTS (SELECT 1 FROM change c WHERE c.batch = scan_record.batch AND c.undone = 1)",
-        [],
-    )?;
+    let undone: Vec<(String, Option<String>, Option<String>, String)> = db
+        .prepare_cached(
+            "SELECT r.id, r.how, r.target, r.batch FROM scan_record r WHERE r.batch IS NOT NULL
+             AND EXISTS (SELECT 1 FROM change c WHERE c.batch = r.batch AND c.undone = 1)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, how, target, batch) in undone {
+        let version = match (how, target) {
+            (Some(_), Some(target)) => as_before_fill(db, &batch, &target)?,
+            _ => None,
+        };
+        db.execute(
+            "UPDATE scan_record SET state = 'approved', batch = NULL, policy_done = NULL,
+                target_version = coalesce(?2, target_version) WHERE id = ?1",
+            params![id, version],
+        )?;
+    }
     Ok(())
+}
+
+/// The customer's version now, when every value a fill can write is what it was before the fill of `batch`.
+fn as_before_fill(db: &Connection, batch: &str, target: &str) -> Result<Option<i64>> {
+    let before: Option<String> = db
+        .query_row(
+            "SELECT before FROM change WHERE batch = ?1 AND tbl = 'customer' AND row_id = ?2 ORDER BY id LIMIT 1",
+            params![batch, target],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(before) = before else { return Ok(None) };
+    let before: Row = from_json(&before)?;
+    let now = match live(db, "customer", target) {
+        Ok(now) => now,
+        Err(AppError::NotFound) => return Ok(None),
+        Err(other) => return Err(other),
+    };
+    let value = |row: &Row, field: &str| match row.get(field) {
+        Some(v) if !super::fill::blank(v) => v.clone(),
+        _ => Value::Null,
+    };
+    let fields = super::fill::FILLABLE.iter().chain(&["county_fips", "name", "first_name", "last_name"]);
+    let same = fields.into_iter().all(|f| value(&before, f) == value(&now, f));
+    Ok(if same { now["version"].as_i64() } else { None })
 }
 
 pub fn all(db: &Connection) -> Result<Vec<Record>> {
@@ -1223,6 +1264,7 @@ pub struct Decision {
 }
 
 pub fn decide(db: &Connection, id: &str, decision: Decision) -> Result<()> {
+    not_fill(db)?;
     let mut records = all(db)?;
     let lead = lead_of(&records, id)?.id.clone();
     let at = records.iter().position(|r| r.id == lead).ok_or(AppError::NotFound)?;
@@ -1269,6 +1311,7 @@ pub fn set_state(db: &Connection, records: &[Record], lead: &str, state: &str) -
 
 /// Approves every record without a mark. `expected` is the count that the user saw.
 pub fn approve_clear(db: &mut Connection, expected: usize) -> Result<()> {
+    not_fill(db)?;
     let records = all(db)?;
     let twins = Twins::load(db, &records)?;
     let ids: Vec<&str> = records.iter().filter(|r| clear(r, &twins.of(r))).map(|r| r.id.as_str()).collect();

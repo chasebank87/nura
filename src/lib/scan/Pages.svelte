@@ -11,7 +11,7 @@
   import { explainScan, scan, type Devices, type Page, type Status } from "./api";
   import { Pictures } from "./pictures.svelte";
   import Working from "./Working.svelte";
-  import { deviceProblem, refused } from "./words";
+  import { deviceProblem, refused, screenTip } from "./words";
 
   let { status, reload, onread, onmark }: { status: Status; reload: () => Promise<unknown>; onread: () => void; onmark: (page: Page) => void } = $props();
 
@@ -169,6 +169,7 @@
     {:else}<Button variant="secondary" aria-expanded={showDevices} aria-controls="scan-devices" onclick={toggleDevices}><ScanLine size={17} aria-hidden="true" />Scanner, iPhone or iPad</Button>{/if}
     {#if fromDocuments}<Button variant="secondary" aria-expanded={showDocuments} aria-controls="scan-documents" onclick={toggleDocuments}><FileText size={17} aria-hidden="true" />From Documents</Button>{/if}
   </div>
+  {#if ios}<p class="text-muted-foreground text-sm">{screenTip}</p>{/if}
   {#if showDocuments}
     <div id="scan-documents" class="devices grid gap-2">
       <p class="text-muted-foreground text-sm">PDFs and pictures in Documents, newest first. A scan sent from an iPhone is here.</p>
@@ -191,6 +192,7 @@
         <div class="grid justify-items-start gap-2">
           <h2 class="flex items-center gap-2"><Smartphone size={17} aria-hidden="true" />iPhone or iPad</h2>
           <p class="text-muted-foreground text-sm">macOS shows your devices that are nearby, unlocked and signed in to your Apple Account. Choose Scan Documents there.</p>
+          <p class="text-muted-foreground text-sm">{screenTip}</p>
           <Button variant="secondary" size="sm" onclick={() => device(scan.camera)}>Choose a device</Button>
         </div>
         <div class="grid justify-items-start gap-2">
@@ -231,14 +233,19 @@
             <button type="button" disabled={busy} aria-label="Remove page {i + 1}" title="Remove" onclick={() => change(() => scan.removePage(page.id), `Page ${i + 1} removed`)}><Trash2 size={16} aria-hidden="true" /></button>
           </div>
           <!-- Marking by hand is part of review, which an iPhone leaves to an iPad or Mac (owner decision 10). -->
-          {#if page.state === "read" && !phone}<button type="button" class="pill bg-secondary justify-self-start" onclick={() => onmark(page)}>{page.manual ? "Change your marks" : "Mark by hand"}</button>{/if}
+          {#if page.state === "read" && !phone}<button type="button" class="pill bg-secondary justify-self-start" onclick={() => onmark(page)}>{page.manual ? "Change your marks" : "Mark by hand"}</button>
+          {:else if page.unclear && phone}<p class="text-sm">Nura couldn't find the rows on this page. Turn it, or take it again.</p>{/if}
         </li>
       {/each}
     </ol>
   {/if}
   {#if pages.some((p) => p.seen)}<p class="note text-sm">Some of these pages were scanned and added before. Their records wait for a choice, so nobody is added twice by accident.</p>{/if}
   {#if pages.some((p) => p.state === "unread")}<p class="note text-sm">A page with no text makes no record. Turn it, or scan it again with more light.</p>{/if}
-  {#if status.totals.waiting}<div class="flex flex-wrap items-center gap-3"><Button size="lg" disabled={busy} onclick={onread}>Read {plural(status.totals.waiting, "page")}</Button><span class="text-muted-foreground text-sm">Put the pages in order first. A table can go on from one page to the next.</span></div>{/if}
+  {#if status.totals.waiting}
+    <p class="text-muted-foreground text-sm">Put the pages in order first. A table can go on from one page to the next.</p>
+    <!-- Stays in reach above the tab bar, so a tap never lands on it. -->
+    <div class="read" data-sticky-bar><Button size="lg" disabled={busy} onclick={onread}>Read {plural(status.totals.waiting, "page")}</Button></div>
+  {/if}
 </section>
 
 <style>
@@ -251,6 +258,8 @@
   .sheet i { position: absolute; border-radius: 2px; background: #352d48; }
   .thumb img { display: block; max-width: 152px; max-height: 174px; border-radius: 6px; background: #fff; box-shadow: 0 4px 14px rgb(0 0 0 / 0.18); }
   .tools { display: flex; gap: 4px; }
+  .read { position: sticky; z-index: 5; bottom: var(--bar-inset, max(12px, env(safe-area-inset-bottom))); display: flex; padding: 8px; margin: -8px; border-radius: 26px; background: color-mix(in srgb, var(--card) 88%, transparent); box-shadow: var(--shadow-float); backdrop-filter: blur(20px) saturate(1.3); -webkit-backdrop-filter: blur(20px) saturate(1.3); }
+  @media (max-width: 700px) { .read :global([data-slot="button"]) { flex: 1; } }
   .tools button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--pebble-1); background: var(--secondary); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .tools button:nth-child(even) { border-radius: var(--pebble-3); }
   @media (hover: hover) { .tools button:hover:not(:disabled) { border-radius: var(--pebble-2); } }

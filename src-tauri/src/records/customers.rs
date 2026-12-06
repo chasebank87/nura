@@ -166,7 +166,7 @@ pub fn check_new(patch: &mut Row) -> Result<()> {
 pub const NAMES: [&str; 3] = ["first_name", "last_name", "name"];
 
 /// Endings that belong with the last name.
-const SUFFIXES: &[&str] = &["jr", "sr", "ii", "iii", "iv", "v", "md", "phd", "esq", "dds", "cpa"];
+pub(crate) const SUFFIXES: &[&str] = &["jr", "sr", "ii", "iii", "iv", "v", "md", "phd", "esq", "dds", "cpa"];
 
 /// The first and last name in a whole name. "Last, First" is read in that order. Otherwise the last word is
 /// the last name, with a suffix such as "Jr." kept on it. One word is a first name.

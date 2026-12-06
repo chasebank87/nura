@@ -4,6 +4,8 @@
 mod accept;
 pub mod commands;
 mod fields;
+mod fill;
+mod grid;
 mod ink;
 mod layout;
 mod paper;
@@ -13,6 +15,8 @@ mod pieces;
 mod print;
 #[cfg(test)]
 mod print_random;
+#[cfg(test)]
+mod print_screen;
 mod records;
 mod secret;
 mod sheet;
@@ -85,6 +89,60 @@ CREATE TABLE scan_line (
     spot TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('record', 'left', 'unclear', 'unread')),
     decision TEXT CHECK (decision IN ('dismissed', 'typed'))
 ) STRICT;";
+
+/// A scan either adds new customers or fills what customers already in Nura are missing. Fill scans keep
+/// Medicare match tags of hidden values beside the words, and say how each person was matched.
+pub const FILL: &str = "
+ALTER TABLE scan ADD COLUMN mode TEXT NOT NULL DEFAULT 'add' CHECK (mode IN ('add', 'fill'));
+ALTER TABLE scan_page ADD COLUMN tags TEXT;
+ALTER TABLE scan_record ADD COLUMN how TEXT CHECK (how IN ('auto', 'confirmed'));";
+
+/// What a scan is for.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Adds the people on the pages as new customers.
+    Add,
+    /// Fills only the empty fields of customers who are in Nura already.
+    Fill,
+}
+
+impl Mode {
+    fn parse(text: Option<&str>) -> Result<Self> {
+        match text {
+            None | Some("add") => Ok(Self::Add),
+            Some("fill") => Ok(Self::Fill),
+            Some(_) => invalid("mode", Reason::NotAllowed),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Fill => "fill",
+        }
+    }
+}
+
+/// The mode of the scan in progress.
+fn mode(db: &Connection) -> Result<Option<Mode>> {
+    let text: Option<String> = db.query_row("SELECT mode FROM scan", [], |r| r.get(0)).optional()?;
+    text.map(|t| Mode::parse(Some(&t))).transpose()
+}
+
+/// Refuses a step of one mode in a scan of the other.
+fn only(db: &Connection, wanted: Mode) -> Result<()> {
+    match mode(db)? {
+        None => Err(AppError::NotFound),
+        Some(found) if found == wanted => Ok(()),
+        Some(_) => invalid("mode", Reason::NotAllowed),
+    }
+}
+
+/// The steps that add customers refuse a fill scan.
+fn not_fill(db: &Connection) -> Result<()> {
+    if mode(db)? == Some(Mode::Fill) { invalid("mode", Reason::NotAllowed) } else { Ok(()) }
+}
 
 const MAX_PAGES: usize = 200;
 const MAX_RECORDS: usize = 10_000;
@@ -185,18 +243,23 @@ fn tidy(vault: &mut Vault) -> Result<()> {
     pictures(vault)?.keep_only(&files)
 }
 
-/// Starts a scan. The user says first that they may keep what is on the pages.
-fn start(db: &Connection, confirmed: bool) -> Result<()> {
+/// Starts a scan. The user says first that they may keep what is on the pages. A scan of the other mode has to
+/// be finished or discarded first.
+fn start(db: &Connection, confirmed: bool, wanted: Mode) -> Result<()> {
     if !confirmed {
         return invalid("confirmed", Reason::Required);
     }
-    if current(db)?.is_none() {
-        db.execute(
-            "INSERT INTO scan (id, started_at, confirmed_at) VALUES (?1, ?2, ?2)",
-            params![uuid::Uuid::new_v4().to_string(), now() as i64],
-        )?;
+    match mode(db)? {
+        None => {
+            db.execute(
+                "INSERT INTO scan (id, started_at, confirmed_at, mode) VALUES (?1, ?2, ?2, ?3)",
+                params![uuid::Uuid::new_v4().to_string(), now() as i64, wanted.name()],
+            )?;
+            Ok(())
+        }
+        Some(found) if found == wanted => Ok(()),
+        Some(_) => Err(AppError::Conflict),
     }
-    Ok(())
 }
 
 /// Reads a whole file that the user chose. The file itself is never changed.
@@ -330,6 +393,14 @@ fn read(shared: &Shared, epoch: u64) -> Result<()> {
         Ok(shared.vault().require_open()?.query_row(&sql, [], |r| r.get::<_, i64>(0))? as usize)
     };
     let total = count("state = 'waiting'")?;
+    // A fill scan matches people by their Medicare ID without keeping it, through the vault's match tag.
+    let sealer = {
+        let vault = shared.vault();
+        match mode(vault.require_open()?)? {
+            Some(Mode::Fill) => Some(vault.sealer()?),
+            _ => None,
+        }
+    };
     for done in 0..total {
         step(done, total);
         check(shared, epoch)?;
@@ -382,7 +453,7 @@ fn read(shared: &Shared, epoch: u64) -> Result<()> {
             check(shared, epoch)?;
             // The text and the picture it belongs to change together.
             let tx = vault.require_open_mut()?.transaction()?;
-            save_text(&tx, &page, merged, (text.width, text.height))?;
+            save_text(&tx, &page, merged, (text.width, text.height), sealer.as_ref())?;
             if let Some(staged) = &staged {
                 tx.execute(
                     "UPDATE scan_page SET file = ?2, wrapped = ?3, size = ?4 WHERE id = ?1",
@@ -418,25 +489,37 @@ fn look(image: &[u8], text: &vision::Text) -> Result<pieces::Merged> {
     Ok(pieces::merge(&readings, inked, height))
 }
 
-/// Keeps the text of a page, without any value that looks like a protected number.
-fn save_text(db: &Connection, page: &Picture, merged: pieces::Merged, size: (u32, u32)) -> Result<()> {
+/// Keeps the text of a page, without any value that looks like a protected number. With a sealer, a Medicare ID
+/// among those values leaves only its match tag and where it was printed.
+fn save_text(
+    db: &Connection,
+    page: &Picture,
+    merged: pieces::Merged,
+    size: (u32, u32),
+    sealer: Option<&crate::vault::seal::Sealer>,
+) -> Result<()> {
     let mut words = merged.words;
     let found = secret::find(&layout::lines(&words));
+    let mut tags = sealer.map(|s| fill::tags(&words, &found, s));
     secret::hide(&mut words, &found);
     // A misread number in a column or after a label that names one, before the first time it is stored.
     let mut alone =
         layout::Page { id: page.id.clone(), words, lines: merged.lines, ..layout::Page::default() };
     let named: Vec<usize> =
         layout::find(std::slice::from_ref(&alone)).secret.into_iter().map(|(_, i)| i).collect();
+    if let (Some(tags), Some(sealer)) = (&mut tags, sealer) {
+        tags.extend(fill::tags(&alone.words, &named, sealer));
+    }
     secret::hide(&mut alone.words, &named);
+    let tags = tags.map(|t| json(&t)).transpose()?;
     let words = alone.words;
     let all: String = words.iter().map(|w| layout::plain(&w.t)).collect();
     let state = if all.is_empty() { "unread" } else { "read" };
     let text_hash = (!all.is_empty()).then(|| hash(all.as_bytes()));
     db.execute(
         "UPDATE scan_page SET state = ?2, words = ?3, text_hash = ?4, width = ?5, height = ?6, turn = 0, manual = NULL,
-            lines = ?7, columns = NULL, fits = 0 WHERE id = ?1",
-        params![page.id, state, json(&words)?, text_hash, size.0, size.1, json(&alone.lines)?],
+            lines = ?7, columns = NULL, fits = 0, tags = ?8 WHERE id = ?1",
+        params![page.id, state, json(&words)?, text_hash, size.0, size.1, json(&alone.lines)?, tags],
     )?;
     db.execute("DELETE FROM scan_line WHERE page_id = ?1", [&page.id])?;
     Ok(())
@@ -446,7 +529,7 @@ fn save_text(db: &Connection, page: &Picture, merged: pieces::Merged, size: (u32
 fn turn(db: &Connection, page: &str) -> Result<()> {
     let changed = db.execute(
         "UPDATE scan_page SET turn = (turn + 90) % 360, auto = 0, state = 'waiting', words = NULL, text_hash = NULL,
-            manual = NULL, lines = NULL, columns = NULL, fits = 0 WHERE id = ?1",
+            manual = NULL, lines = NULL, columns = NULL, fits = 0, tags = NULL WHERE id = ?1",
         [page],
     )?;
     db.execute("DELETE FROM scan_line WHERE page_id = ?1", [page])?;

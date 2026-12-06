@@ -3,9 +3,13 @@ import type { LeftOut, State } from "./api";
 /** Fields a column can be. Some are parts that join into one. */
 export const choices = [
   ["name", "Name"], ["first_name", "First name"], ["last_name", "Last name"], ["birth_date", "Birth date"], ["member_id", "Member ID"], ["phone", "Phone"], ["email", "Email"],
-  ["address", "Address"], ["city", "City, added to the address"], ["state", "State, added to the address"], ["zip", "ZIP"],
+  ["address", "Address"], ["address2", "Address line 2, added to the address"], ["address3", "Address line 3, added to the address"],
+  ["city", "City, added to the address"], ["state", "State, added to the address"], ["zip", "ZIP"], ["county", "County, to go with the ZIP"],
   ["current_coverage", "Current coverage"], ["status", "Customer status"], ["join_date", "Join date"], ["notes", "Notes"],
 ] as const;
+
+/** For a spreadsheet on a computer screen. */
+export const screenTip = "Scanning a spreadsheet on a computer screen? Turn the screen brightness up, avoid glare, and hold the phone square to the screen so the row numbers and column names are in the photo.";
 
 /** What a column can say about a policy. Each line then makes one. */
 export const policyChoices = [
@@ -57,6 +61,7 @@ export function markText(mark: string, field: string): string {
     case "not_allowed": return "It isn't one of the choices for this field.";
     case "hidden": return "It looks like a Social Security number or Medicare ID, so it wasn't kept.";
     case "crosses_column": return "It lies across two columns, so part of it may belong to the next one.";
+    case "between_rows": return "It sits between two rows of the photo, so it may belong to the person above or below.";
     case "name_part": return "Only one part of the name was read.";
     case "required": return "A customer needs a name.";
     case "disagree": return "Two looks at it read it differently.";
