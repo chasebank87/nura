@@ -324,6 +324,7 @@ pub fn nonce_set(account: &str, value: &str) -> bool {
 #[cfg(target_os = "ios")]
 unsafe extern "C" {
     fn ns_pairing_scan(done: extern "C" fn(i32, *const c_char));
+    fn ns_pairing_paste(done: extern "C" fn(i32, *const c_char));
 }
 
 /// The scan that waits for the camera. Only one runs at a time; a new one ends the old one's wait.
@@ -358,6 +359,39 @@ pub fn scan_pairing_code() -> super::commands::Scanned {
     }
     #[cfg(not(target_os = "ios"))]
     super::commands::Scanned::NoCamera
+}
+
+/// The paste that waits for iOS to read the clipboard.
+#[cfg(target_os = "ios")]
+static PASTE: std::sync::Mutex<Option<std::sync::mpsc::Sender<super::commands::Scanned>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+extern "C" fn paste_done(status: i32, found: *const c_char) {
+    use super::commands::Scanned;
+    let answer = match (status, text(found)) {
+        (0, Some(found)) => Scanned::Found { text: found.trim().to_owned() },
+        (3, _) => Scanned::Denied,
+        _ => Scanned::Cancelled,
+    };
+    if let Some(sender) = PASTE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = sender.send(answer);
+    }
+}
+
+/// Reads the clipboard with iOS's own pasteboard, which asks the user once instead of showing WebKit's
+/// paste bubble. Call it off the main thread. Other platforms paste into a text box instead.
+pub fn paste_pairing_code() -> super::commands::Scanned {
+    #[cfg(target_os = "ios")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *PASTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+        // SAFETY: see the declaration. `paste_done` is a plain function.
+        unsafe { ns_pairing_paste(paste_done) };
+        receiver.recv().unwrap_or(super::commands::Scanned::Cancelled)
+    }
+    #[cfg(not(target_os = "ios"))]
+    super::commands::Scanned::Cancelled
 }
 
 /// One zone of the user's private iCloud database that Nura reads and writes by record name: the pairing

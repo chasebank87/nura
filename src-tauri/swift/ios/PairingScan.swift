@@ -133,3 +133,17 @@ public func nsPairingScan(_ done: ScanDone) {
         }
     }
 }
+
+/// Reads the pairing code from the clipboard with UIPasteboard, so the page needs no WebKit paste bubble.
+/// iOS asks once whether Nura may paste from other apps. Calls `done` once: 0 with the text, 1 when the
+/// clipboard holds no text, 3 when the user didn't allow the paste. The text is only valid during the call.
+@_cdecl("ns_pairing_paste")
+public func nsPairingPaste(_ done: ScanDone) {
+    DispatchQueue.main.async {
+        let board = UIPasteboard.general
+        guard board.hasStrings else { return done(1, nil) }
+        // `string` is nil when the user taps Don't Allow.
+        guard let text = board.string else { return done(3, nil) }
+        text.withCString { done(0, $0) }
+    }
+}

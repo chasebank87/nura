@@ -515,15 +515,19 @@ input[type="radio"]:focus-visible {
 		justify-content: center;
 		min-height: 44px;
 	}
-	/* 16px text stops iOS zooming into a field when it gets focus. */
 	input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"]),
 	select,
 	.select {
 		min-height: 44px;
-		font-size: 16px;
 	}
-	textarea {
-		font-size: 16px;
+	/* iOS zooms the whole page into a field with text under 16px when it gets focus. Important, so no component's own size can go under.
+	   A field that wants bigger text sets --field-text instead of font-size. */
+	input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"]),
+	select,
+	.select,
+	textarea,
+	[contenteditable]:not([contenteditable="false"]) {
+		font-size: max(16px, var(--field-text, 16px)) !important;
 	}
 	summary {
 		min-height: 44px;

@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { toast } from "svelte-sonner";
   import Chip from "$lib/app/Chip.svelte";
+  import CodeBoxes from "$lib/app/CodeBoxes.svelte";
   import { device as thisKind, here } from "$lib/app/device";
   import { instant } from "$lib/app/format";
   import { Button } from "$lib/components/ui/button";
-  import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
   import { sayPairing, sync, type Device, type Offer, type OfferStage } from "./api";
 
@@ -16,6 +16,7 @@
   let code = $state("");
   let problem = $state("");
   let busy = $state(false);
+  let send = $state<HTMLElement | null>(null);
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const kind = (d: Device) => (d.platform === "mac" ? "Mac" : d.platform === "ios" ? "iPhone or iPad" : "Device");
@@ -141,11 +142,10 @@
         <p class="text-muted-foreground text-sm">This code works until {until(offer.expires_at)}, for one device. Waiting for the new device.</p>
       {:else if stage.stage === "confirm"}
         <p><b>{stage.device.name}</b> wants to join. It shows a 6-digit code. Type it here to send your vault to it.</p>
-        <form class="grid max-w-xs gap-2" onsubmit={confirm}>
-          <Label for="pairing-code">Code on {stage.device.name}</Label>
-          <Input id="pairing-code" inputmode="numeric" autocomplete="one-time-code" maxlength={7} bind:value={code} required />
+        <form class="grid gap-3" onsubmit={confirm}>
+          <CodeBoxes label="Code on {stage.device.name}" bind:value={code} disabled={busy} oncomplete={() => void tick().then(() => send?.focus())} />
           <div class="flex gap-2">
-            <Button type="submit" disabled={busy || code.replace(/\D/g, "").length !== 6}>{busy ? "Sending" : "Send vault"}</Button>
+            <Button type="submit" bind:ref={send} disabled={busy || code.length !== 6}>{busy ? "Sending" : "Send vault"}</Button>
             <Button variant="ghost" type="button" onclick={cancel}>Cancel</Button>
           </div>
         </form>

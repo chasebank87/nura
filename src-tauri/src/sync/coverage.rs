@@ -47,6 +47,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("sync_pair_offer_confirm", "needs iCloud; reads keys.json only, pairing_tests run `Offer::confirm`"),
     ("sync_pair_cancel", "needs iCloud for the rendezvous; no vault access"),
     ("sync_pair_scan", "opens the camera; no vault access"),
+    ("sync_pair_paste", "reads the iOS clipboard; no vault access"),
     ("sync_pair_join", "needs iCloud and a device with no vault; pairing_tests run `Joining`"),
     ("sync_pair_join_poll", "needs iCloud for the rendezvous; no vault access"),
     (
