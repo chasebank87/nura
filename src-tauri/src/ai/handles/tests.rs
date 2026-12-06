@@ -241,6 +241,24 @@ fn a_users_policy_or_meeting_with_a_customer_sets_has_person_and_a_set_of_one_ne
     mint(&mut db, &with, Minter::Chip, Prefix::Event, Target::Record(meeting)).unwrap();
     assert!(has_person(&db, &with), "a user-introduced meeting linked to a customer");
 
+    let sale =
+        add(&mut db, "event", row! { "name" => "Signing", "kind" => "meeting", "date" => "2026-12-03" });
+    add(&mut db, "event_policy", row! { "event_id" => sale, "policy_id" => b.policy, "kind" => "direct" });
+    let sold = conversation(&mut db);
+    mint(&mut db, &sold, Minter::Chip, Prefix::Event, Target::Record(sale)).unwrap();
+    assert!(has_person(&db, &sold), "a meeting linked to a customer through their policy");
+
+    let call =
+        add(&mut db, "event", row! { "name" => "Follow-up", "kind" => "meeting", "date" => "2026-12-04" });
+    add(
+        &mut db,
+        "activity",
+        row! { "type_id" => "at-call", "date" => "2026-12-04", "event_id" => call, "policy_id" => b.policy },
+    );
+    let logged = conversation(&mut db);
+    mint(&mut db, &logged, Minter::Chip, Prefix::Event, Target::Record(call)).unwrap();
+    assert!(has_person(&db, &logged), "a meeting an activity links to a policy");
+
     let document = conversation(&mut db);
     mint(&mut db, &document, Minter::Chip, Prefix::Document, Target::Record(b.document.clone())).unwrap();
     assert!(!has_person(&db, &document));

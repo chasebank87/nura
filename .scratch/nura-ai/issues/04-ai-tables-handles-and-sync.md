@@ -91,3 +91,9 @@ Deviations and readings:
 - A trashed conversation doesn't appear in the Trash list, which has no conversation kind. The 30-day purge still removes it.
 - The golden fixtures of format 1 stay unchanged. `AFTER_FORMAT_1` lists the new tables, which a format 1 build reads as rows of an unknown table.
 
+
+### 2026-12-05: review fixes
+
+An OCR review of the ticket's commit found one High issue. A meeting linked to a customer only through a sold policy (`event_policy`), or through an activity or task that names a policy, didn't set `has_person`. `tools.md` §2.1 and the person-bearing row in §5 count those links, so the conversation stayed out of person mode. `records::assistant::meeting_with_customer` now counts them, and the `has_person` test covers both.
+
+Left open (Medium): after a rename repair, messages that the losing device wrote before sync still show the old name, and it now resolves to the winning handle. This is the reading noted above. It needs the same 6 characters drawn in one conversation on two devices before sync.

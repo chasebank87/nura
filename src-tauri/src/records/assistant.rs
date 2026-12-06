@@ -171,12 +171,16 @@ pub fn is_live(db: &Connection, table: &str, id: &str) -> Result<bool> {
     Ok(count(db, &sql, [id])? > 0)
 }
 
-/// Whether an event is a meeting with a customer: one is an attendee, or an activity or task links both.
+/// Whether an event is a meeting with a customer: one is an attendee, one of their policies is linked to
+/// it, or an activity or task links it to a customer or a policy.
 pub fn meeting_with_customer(db: &Connection, event: &str) -> Result<bool> {
     let sql = "SELECT count(*) FROM event e WHERE e.id = ?1 AND e.kind = 'meeting' AND (
         EXISTS (SELECT 1 FROM event_attendee x WHERE x.event_id = e.id AND x.customer_id IS NOT NULL AND x.deleted_at IS NULL)
-        OR EXISTS (SELECT 1 FROM activity x WHERE x.event_id = e.id AND x.customer_id IS NOT NULL AND x.deleted_at IS NULL)
-        OR EXISTS (SELECT 1 FROM task x WHERE x.event_id = e.id AND x.customer_id IS NOT NULL AND x.deleted_at IS NULL))";
+        OR EXISTS (SELECT 1 FROM event_policy x WHERE x.event_id = e.id AND x.deleted_at IS NULL)
+        OR EXISTS (SELECT 1 FROM activity x WHERE x.event_id = e.id AND (x.customer_id IS NOT NULL OR x.policy_id IS NOT NULL)
+            AND x.deleted_at IS NULL)
+        OR EXISTS (SELECT 1 FROM task x WHERE x.event_id = e.id AND (x.customer_id IS NOT NULL OR x.policy_id IS NOT NULL)
+            AND x.deleted_at IS NULL))";
     Ok(count(db, sql, [event])? > 0)
 }
 
