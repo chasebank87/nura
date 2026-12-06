@@ -78,5 +78,11 @@ Readings and deviations:
 
 2026-12-06, phase 0 review fixes:
 - `event_performance`: a group, the unknown row or the total that holds a meeting needs 11 attendees, like a meeting's own row. Weekday groups follow the same rule. Venue groups still follow §7.4, which covers only venues used by meetings alone.
-- Not changed: the `unknown_county` and `missing_birth_date` warnings still count the whole book. A count of the breakdown's own population would equal its unknown cell without going through the ledger, so it could show a cell that secondary suppression hid. A correct fix releases the warning through the ledger; it stays open.
+- Not changed then (fixed below, 2026-12-06): the `unknown_county` and `missing_birth_date` warnings counted the whole book outside the ledger.
 - `ai.commission` turns money on only when unset or `"1"`. Any other value turns it off.
+
+2026-12-06, the gaps warning:
+- `unknown_county` and `missing_birth_date` now count the people the breakdown counts and go through the ledger (`agg::warning`). The predicates are the call's filters and terms plus the gap as an `unknown=` term on the area axes in `by` (`unknown=state`, `unknown=county`, `unknown=state+county`) or `unknown=age_band`. On a breakdown of people that is the key of the breakdown's own unknown cell, so the warning gets the same cell back. A warning also hides when a cell already decided under the same predicates, snapshot and scope was hidden. A breakdown of policies or money hides its unknown cell under another unit, and without this rule the people count would show what secondary suppression hid there.
+- `turning_65`'s `missing_birth_date` still counts the whole book, because a missing birth date keeps a person out of every month. It now goes through the ledger as `customers` with `unknown=age_band`.
+- The commission warnings on `event_performance` still use `agg::warn`, because no released cell holds their counts.
+- Test: `the_unknown_county_warning_never_shows_an_unknown_cell_that_secondary_suppression_hid`.

@@ -838,6 +838,63 @@ fn the_restricted_config_rejects_county_with_one_code() {
     assert_eq!(county["warnings"][0]["code"], json!("unknown_county"));
 }
 
+/// The book with 8 more people who have no county, so 11 can't be placed, and `kentucky` people in Kenton
+/// County, Kentucky.
+fn book_with_gaps(kentucky: usize) -> Connection {
+    let mut db = book();
+    let batch = Batch::begin(&mut db, "Book").unwrap();
+    people(&batch, &PLAIN, "u", 8, None, Some("1950-03-10"), "prospect");
+    people(&batch, &PLAIN, "k", kentucky, Some("21117"), Some("1950-03-10"), "prospect");
+    batch.commit(None).unwrap();
+    db
+}
+
+#[test]
+fn the_unknown_county_warning_never_shows_an_unknown_cell_that_secondary_suppression_hid() {
+    let by_state = json!({ "measure": "customers", "by": ["state"] });
+    // With nothing hidden, the 11 people with no county go out as the unknown cell and the warning.
+    let mut db = book_with_gaps(0);
+    let out = fresh(&mut db, "book_breakdown", by_state.clone());
+    assert_eq!(cells(&out["data"]).2, json!(11));
+    assert_eq!(out["warnings"], json!([{ "code": "unknown_county", "count": 11 }]));
+
+    // Kentucky's 5 are hidden, so secondary suppression hides the unknown cell: the total less Ohio would
+    // otherwise give them away. A warning of 11 would give them away all the same.
+    let mut db = book_with_gaps(5);
+    let out = fresh(&mut db, "book_breakdown", by_state);
+    let (states, total, unknown) = cells(&out["data"]);
+    assert_eq!(states, [(json!([{ "state": "KY" }]), lt()), (json!([{ "state": "OH" }]), json!(85))]);
+    assert_eq!((total, unknown), (json!(101), lt()));
+    assert_eq!(out["warnings"], json!([{ "code": "unknown_county", "count": lt() }]));
+
+    // The same with policies, where the unknown cell counts policies and the warning people: Kentucky's 5
+    // and 14 people with no county hold one supplement each.
+    let mut db = book_with_gaps(5);
+    let batch = Batch::begin(&mut db, "Book").unwrap();
+    people(&batch, &PLAIN, "v", 6, None, Some("1950-03-10"), "client");
+    for (group, n) in [("k", 5), ("u", 8), ("v", 6)] {
+        let sold = Sold {
+            group,
+            n,
+            plan_type: "Medicare Supplement",
+            carrier: "Example Carrier",
+            cms_id: None,
+            plan_year: 2026,
+            status: "active",
+            effective: Some("2025-06-01"),
+            end: None,
+            sale: "2025-05-01",
+            commission: 200,
+        };
+        policies(&batch, &PLAIN, sold);
+    }
+    batch.commit(None).unwrap();
+    let out = fresh(&mut db, "book_breakdown", json!({ "measure": "policies", "by": ["state"] }));
+    let (states, _, unknown) = cells(&out["data"]);
+    assert_eq!((states[0].1.clone(), unknown), (lt(), lt()));
+    assert_eq!(out["warnings"], json!([{ "code": "unknown_county", "count": lt() }]));
+}
+
 /// Every phase 0 book tool with arguments that read the whole book.
 fn every_call() -> Vec<(&'static str, Value)> {
     vec![

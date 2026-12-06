@@ -27,9 +27,9 @@ use crate::{
             PLAN_TYPES, PLANS, POLICIES, Projection, RESIDUALS, STATUS_STEPS, TASKS, Where,
         },
         wire::{
-            Band, CarrierId, Cat, ContractPlanId, Dim, EventKind, Fips, Handle, Outcome, Period, Prefix,
-            Public, Quarter, Snp, Status, Usps, Warning, Weekday, Wire, Year, YearMonth, Zip3, sanitize,
-            sealed, wire_types,
+            Band, CarrierId, Cat, Cell, ContractPlanId, Dim, EventKind, Fips, Handle, Outcome, Period,
+            Prefix, Public, Quarter, Snp, Status, Usps, Warning, Weekday, Wire, Year, YearMonth, Zip3,
+            sanitize, sealed, wire_types,
         },
     },
     error::Result,
@@ -845,6 +845,20 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
         Ok(self.release(spec, pop, &[], total)?.map(|r| r.total))
     }
 
+    /// Releases a warning's count: the people in `pop` that meet the spec's filters and terms and `term`.
+    fn warning(
+        &mut self,
+        spec: &Spec,
+        pop: &Pop,
+        term: &str,
+        make: fn(Cell<u64>) -> Warning,
+    ) -> std::result::Result<Warning, Rejected> {
+        let base = spec.base();
+        let gap = pop.people(&[base.clone(), vec![term.to_owned()]].concat());
+        let ask = Ask { by: vec![], unit: Unit::People, ..self.ask(spec, pop.people(&base)) };
+        agg::warning(&mut self.ledger, &ask, term, Exact::new(vec![], gap, gap), |p| pop.people(p), make)
+    }
+
     /// Releases a count that the ledger may withhold, such as an agent-own count paired with its total.
     fn count(&mut self, spec: &Spec, pop: &Pop) -> std::result::Result<Result<Counted>, Rejected> {
         let base = spec.base();
@@ -1082,20 +1096,22 @@ fn check_dims(config: Config, by: &[Axis], filters: &[Dim]) -> Option<Code> {
     (config.restricted && county).then_some(Code::OffInRestrictedConfig)
 }
 
-/// Warnings for the people a breakdown by area or age band can't place. The count is of the whole book,
-/// not of the breakdown's population: a population count would equal the breakdown's unknown cell without
-/// going through the ledger, so it could show a cell that secondary suppression hid.
-fn gaps(book: &Book, by: &[Axis], base: u64) -> Vec<Warning> {
+/// Warnings for the people a breakdown by area or age band can't place, among the people the breakdown
+/// counts. Each count goes through the ledger with the gap as an `unknown=` term on the axes it covers, so
+/// it never shows an unknown cell that secondary suppression hid.
+fn gaps(run: &mut Run, spec: &Spec, pop: &Pop) -> std::result::Result<Vec<Warning>, Rejected> {
     let mut out = vec![];
-    if by.iter().any(|a| matches!(a, Axis::County | Axis::State)) {
-        let n = book.people.iter().filter(|p| p.county.is_none()).count() as u64;
-        out.push(agg::warn(|count| Warning::UnknownCounty { count }, n, base));
+    let area: Vec<String> =
+        spec.by.iter().filter(|a| matches!(a, Axis::County | Axis::State)).map(|a| a.name()).collect();
+    if !area.is_empty() {
+        let term = format!("unknown={}", area.join("+"));
+        out.push(run.warning(spec, pop, &term, |count| Warning::UnknownCounty { count })?);
     }
-    if by.contains(&Axis::AgeBand) {
-        let n = book.people.iter().filter(|p| p.birth.is_none()).count() as u64;
-        out.push(agg::warn(|count| Warning::MissingBirthDate { count }, n, base));
+    if spec.by.contains(&Axis::AgeBand) {
+        let term = format!("unknown={}", Axis::AgeBand.name());
+        out.push(run.warning(spec, pop, &term, |count| Warning::MissingBirthDate { count })?);
     }
-    out
+    Ok(out)
 }
 
 // ---- book_breakdown ----
@@ -1225,7 +1241,6 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
         (Measure::Policies, StandingArg::Cancelled) => "policies:cancelled",
         (Measure::Policies, StandingArg::Ended) => "policies:ended",
     };
-    let base = |pop: &Pop| pop.people(&filters.iter().map(agg::predicate).collect::<Vec<_>>());
     let (released, warnings) = match a.measure {
         Measure::Customers | Measure::Policies => {
             let (pop, unit) = match a.measure {
@@ -1234,14 +1249,20 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
             };
             let spec = Spec::new(measure, unit).by(by.clone()).filters(filters.clone());
             let released = released!(run.release(&spec, &pop, &values, count));
-            (Figures::Count(released), gaps(&book, &by, base(&pop)))
+            let warnings = gaps(&mut run, &spec, &pop);
+            (Figures::Count(released), warnings)
         }
         Measure::Commission => {
             let pop = commission_items(&book, from, to, day);
             let spec = Spec::new(measure, Unit::Dollars).by(by.clone()).filters(filters.clone());
             let released = released!(run.release(&spec, &pop, &values, sum));
-            (Figures::Money(released), gaps(&book, &by, base(&pop)))
+            let warnings = gaps(&mut run, &spec, &pop);
+            (Figures::Money(released), warnings)
         }
+    };
+    let warnings = match warnings {
+        Ok(warnings) => warnings,
+        Err(rejected) => return refused(rejected),
     };
     let chart = run.finish()?;
     Ok(match released {
@@ -1659,15 +1680,22 @@ fn book_trend(ctx: &Ctx, input: Value) -> Result<Sent> {
         TrendMeasure::Commission => "commission",
         TrendMeasure::Residual => "residual",
     };
-    let warnings = gaps(&book, &by, pop.people(&[]));
     if money {
         let spec = Spec::new(measure, Unit::Dollars).by(axes);
         let released = released!(run.release(&spec, &pop, &values, sum));
+        let warnings = match gaps(&mut run, &spec, &pop) {
+            Ok(warnings) => warnings,
+            Err(rejected) => return refused(rejected),
+        };
         let chart = run.finish()?;
         return Ok(ctx.warned(released.status, as_of, Some(released.table(chart)), warnings));
     }
     let spec = Spec::new(measure, Unit::Policies).by(axes);
     let released = released!(run.release(&spec, &pop, &values, count));
+    let warnings = match gaps(&mut run, &spec, &pop) {
+        Ok(warnings) => warnings,
+        Err(rejected) => return refused(rejected),
+    };
     let chart = run.finish()?;
     Ok(ctx.warned(released.status, as_of, Some(released.table(chart)), warnings))
 }
@@ -2049,14 +2077,16 @@ fn turning_65(ctx: &Ctx, input: Value) -> Result<Sent> {
     axes.extend(by.iter().copied());
     let spec = Spec::new("customers", Unit::People).by(axes).terms(vec![term.clone()]);
     let released = released!(run.release(&spec, &pop, &[months], count));
-    let missing = book.people.iter().filter(|p| p.birth.is_none()).count() as u64;
-    let mut warnings =
-        vec![agg::warn(|count| Warning::MissingBirthDate { count }, missing, book.people.len() as u64)];
-    warnings.extend(
-        gaps(&book, &by, pop.people(std::slice::from_ref(&term)))
-            .into_iter()
-            .filter(|w| !matches!(w, Warning::MissingBirthDate { .. })),
-    );
+    // A missing birth date keeps a person out of every month, so its warning counts the whole book.
+    let birth = format!("unknown={}", Axis::AgeBand.name());
+    let everyone = Spec::new("customers", Unit::People);
+    let missing =
+        run.warning(&everyone, &customers(&book, day), &birth, |count| Warning::MissingBirthDate { count });
+    let warnings =
+        match missing.and_then(|missing| Ok([vec![missing], gaps(&mut run, &spec, &pop)?].concat())) {
+            Ok(warnings) => warnings,
+            Err(rejected) => return refused(rejected),
+        };
     let withheld = released.total.value.value().is_none();
     let set = run.set(Prefix::Person, members, vec![term], withheld)?;
     let status = released.status;

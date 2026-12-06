@@ -520,7 +520,8 @@ pub fn bucket(count: u64) -> Bucket {
     }
 }
 
-/// A warning's count, under k and the small-base rule like any cell.
+/// A warning's count under k and the small-base rule only, for a count that no released cell holds. A
+/// warning about a breakdown's own gaps goes through [`warning`] and the ledger.
 pub fn warn(make: fn(Cell<u64>) -> Warning, people: u64, base: u64) -> Warning {
     let hidden = small(people) || base < K;
     make(Cell::released((!hidden).then_some(people)))
@@ -672,6 +673,16 @@ impl Ledger {
         })
     }
 
+    /// Whether a cell under these same predicates, on the same snapshot and scope, was hidden.
+    fn hid(&self, key: &Key) -> bool {
+        self.entries.iter().any(|(k, e)| {
+            k.snapshot == key.snapshot
+                && k.scope == key.scope
+                && k.predicates == key.predicates
+                && e.cell.get("lt").is_some()
+        })
+    }
+
     /// Holds a grid line's total hidden for later calls, unless the ledger already has it.
     fn hold(&mut self, key: Key) {
         if self.entries.iter().any(|(k, _)| *k == key) {
@@ -745,9 +756,7 @@ fn run<T: Figure>(
     check(&ask.by, &ask.filters, &ask.terms, ask.has_person)?;
     let base: Vec<String> = ask.filters.iter().map(predicate).chain(ask.terms.iter().cloned()).collect();
     let base = canonical(base);
-    let open = predicates_release(base.len())?;
-    let day_window = ask.link == Link::Person && matches!(ask.when, When::Window(_));
-    let blocked = !open || ask.withheld || ask.person_scoped || day_window;
+    let blocked = blocked(ask, base.len())?;
 
     // Every item: the cells, then the unknown cell, then the total.
     let zero = Exact::new(vec![], T::ZERO, 0);
@@ -861,6 +870,47 @@ fn run<T: Figure>(
         chart,
     };
     Ok((release, by_ledger[total_at]))
+}
+
+/// Whether nothing in a call may go out: too many predicates, a withheld or person-scoped input, or a day
+/// window on a person-linked kind.
+fn blocked(ask: &Ask, predicates: usize) -> std::result::Result<bool, Rejected> {
+    let open = predicates_release(predicates)?;
+    let day_window = ask.link == Link::Person && matches!(ask.when, When::Window(_));
+    Ok(!open || ask.withheld || ask.person_scoped || day_window)
+}
+
+/// Releases a warning's count, such as the people a breakdown can't place, as a cell like any other. Its
+/// predicates are the call's filters and terms plus `term`, the gap as an `unknown=` term. Its key is the
+/// ask's with those predicates, so a warning on a breakdown of people has the key of that breakdown's
+/// unknown cell and gets the same cell back. Beyond k, the complement rule, the small-base rule and the
+/// ledger's neighbours, it hides when any cell already decided under the same predicates was hidden:
+/// a breakdown of policies or money hides its unknown cell under another unit, and the warning would
+/// otherwise show the count that secondary suppression hid there.
+pub fn warning(
+    ledger: &mut Ledger,
+    ask: &Ask,
+    term: &str,
+    exact: Exact<u64>,
+    parent: impl Fn(&[String]) -> u64,
+    make: fn(Cell<u64>) -> Warning,
+) -> std::result::Result<Warning, Rejected> {
+    check(&[], &ask.filters, &ask.terms, ask.has_person)?;
+    let base: Vec<String> = ask.filters.iter().map(predicate).chain(ask.terms.iter().cloned()).collect();
+    let blocked = blocked(ask, canonical(base.clone()).len())?;
+    let predicates = canonical(base.into_iter().chain([term.to_owned()]).collect());
+    let key = ask.key(predicates.clone());
+    if let Some((cell, _)) = ledger.answer(&key) {
+        return Ok(make(cell));
+    }
+    let by_ledger = ledger.hid(&key) || ledger.clashes(&key, exact.value.amount(), exact.people);
+    let hidden = by_ledger || !passes(&exact, &predicates, &parent) || ask.base < K;
+    if blocked {
+        return Ok(make(Cell::released(None)));
+    }
+    let cell = Cell::released((!hidden).then_some(exact.value));
+    ledger.record(key, cell, by_ledger, &exact);
+    Ok(make(cell))
 }
 
 /// Releases one count, such as a `find` set's. It is a release with no dimensions. A count too small to
