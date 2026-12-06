@@ -133,6 +133,21 @@ fn one_hidden_cell_in_a_row_hides_the_next_smallest() {
 }
 
 #[test]
+fn one_hidden_cell_with_only_zeros_beside_it_hides_the_total() {
+    // The ledger hides the lead cell; every other cell is zero, so the total would equal it.
+    let mut ledger = Ledger::default();
+    let leads = Ask { filters: vec![status(Status::Lead), cat(Cat::Ma)], ..ask("find", "customers") };
+    assert_eq!(counted(&mut ledger, &leads, 20, 20, far), json!(20));
+    let a = Ask { by: vec![Axis::Status], filters: vec![cat(Cat::Ma)], ..ask("book_breakdown", "customers") };
+    let cells = vec![people(vec![status(Status::Lead)], 25), people(vec![status(Status::Client)], 0)];
+    let data = Data { cells, unknown: Some(people(vec![], 0)), total: people(vec![], 25) };
+    let released = release(&mut ledger, &a, &data, far).unwrap();
+    let values: Vec<Value> = released.data.cells.iter().map(|g| to_json(&g.value)).collect();
+    assert_eq!(values, [json!({"lt": 11}), json!(0)]);
+    assert_eq!(to_json(&released.data.total), json!({"lt": 11}));
+}
+
+#[test]
 fn one_hidden_cell_in_a_row_or_a_column_of_a_grid_hides_another() {
     use Cat::*;
     use Status::*;
@@ -336,6 +351,25 @@ fn a_person_conversation_rejects_filters_that_could_point_at_them() {
         check_shape(&[Axis::Status], &[Dim::Interest(Cat::Ma), Dim::DocCategory(DocCat::Other)], true),
         Ok(())
     );
+    // A set's lineage counts as filters too.
+    for term in [
+        "county=39049",
+        "age_band=65_69",
+        "zip=z_1",
+        "t65_in=2027-01",
+        "interest=ltc",
+        "doc_category=medical",
+    ] {
+        let a = Ask { has_person: true, terms: vec![term.into()], ..ask("find", "customers") };
+        let refused = count(&mut Ledger::default(), &a, Exact::new(vec![], 40, 40), far).unwrap_err();
+        assert_eq!(refused, Rejected::HasPersonBlocksFilter, "{term}");
+    }
+    let plain = Ask { has_person: true, terms: vec!["interest=ma".into()], ..ask("find", "customers") };
+    assert_eq!(counted(&mut Ledger::default(), &plain, 40, 40, far), json!(40));
+    let snp =
+        Ask { by: vec![Axis::AgeBand], terms: vec!["snp_type=D-SNP".into()], ..ask("find", "customers") };
+    let data = Data { cells: vec![], unknown: None, total: people(vec![], 40) };
+    assert_eq!(release(&mut Ledger::default(), &snp, &data, far).unwrap_err(), Rejected::SnpWithAgeBand);
     let a = Ask { has_person: true, filters: vec![Dim::County(county())], ..ask("find", "customers") };
     let refused = count(&mut Ledger::default(), &a, Exact::new(vec![], 40, 40), far).unwrap_err();
     assert_eq!(to_json(&refused), json!({"code": "has_person_blocks_filter"}));

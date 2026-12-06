@@ -133,20 +133,43 @@ fn canonical(mut predicates: Vec<String>) -> Vec<String> {
 /// Checks the dimensions and filters of one call against the combination rules (`tools.md` §7.4).
 /// `has_person` is the conversation's flag.
 pub fn check_shape(by: &[Axis], filters: &[Dim], has_person: bool) -> std::result::Result<(), Rejected> {
+    check(by, filters, &[], has_person)
+}
+
+/// Predicates outside `Dim` that can point at one person too (`tools.md` §7.4).
+const PERSON_TERMS: &[&str] = &["zip", "t65_in", "birthday_within"];
+
+/// The combination rules over the flattened list: the call's dimensions and filters, and the `terms` that
+/// come with it, such as an `in:` set's lineage. A term is `name=value`, named like a `Dim`.
+fn check(
+    by: &[Axis],
+    filters: &[Dim],
+    terms: &[String],
+    has_person: bool,
+) -> std::result::Result<(), Rejected> {
     if by.len() > 2 {
         return Err(Rejected::TooManyDims);
     }
     if filters.len() > 2 {
         return Err(Rejected::TooManyFilters);
     }
+    let terms: Vec<(&str, &str)> = terms.iter().map(|t| t.split_once('=').unwrap_or((t, ""))).collect();
     let axes: Vec<Axis> = by.iter().copied().chain(filters.iter().map(Axis::of)).collect();
-    let has = |axis: Axis| axes.contains(&axis);
+    let has = |axis: Axis| axes.contains(&axis) || terms.iter().any(|(name, _)| *name == axis.name());
     // A breakdown by interest has an LTC group, and one by document category has the sensitive ones.
-    let ltc = by.contains(&Axis::Interest) || filters.contains(&Dim::Interest(Cat::Ltc));
+    let ltc = by.contains(&Axis::Interest)
+        || filters.contains(&Dim::Interest(Cat::Ltc))
+        || terms.iter().any(|(name, value)| (*name, *value) == (Axis::Interest.name().as_str(), "ltc"));
     let sensitive = by.contains(&Axis::DocCategory)
-        || filters.iter().any(|d| matches!(d, Dim::DocCategory(c) if c.sensitive()));
-    let points_at_one =
-        has(Axis::County) || has(Axis::Zip3) || has(Axis::AgeBand) || has(Axis::SnpType) || ltc || sensitive;
+        || filters.iter().any(|d| matches!(d, Dim::DocCategory(c) if c.sensitive()))
+        || terms.iter().any(|(name, value)| *name == Axis::DocCategory.name() && *value != "other");
+    let points_at_one = has(Axis::County)
+        || has(Axis::Zip3)
+        || has(Axis::AgeBand)
+        || has(Axis::SnpType)
+        || ltc
+        || sensitive
+        || terms.iter().any(|(name, _)| PERSON_TERMS.contains(name));
     if has_person && points_at_one {
         return Err(Rejected::HasPersonBlocksFilter);
     }
@@ -660,7 +683,7 @@ fn run<T: Figure>(
     data: &Data<T>,
     parent: impl Fn(&[String]) -> u64,
 ) -> std::result::Result<(Release<T>, bool), Rejected> {
-    check_shape(&ask.by, &ask.filters, ask.has_person)?;
+    check(&ask.by, &ask.filters, &ask.terms, ask.has_person)?;
     let base: Vec<String> = ask.filters.iter().map(predicate).chain(ask.terms.iter().cloned()).collect();
     let base = canonical(base);
     let open = predicates_release(base.len())?;
@@ -720,6 +743,10 @@ fn run<T: Figure>(
                 });
             if let Some(i) = next {
                 hidden[i] = true;
+                changed = true;
+            } else if ask.by.len() == 1 && fixed[total_at].is_none() {
+                // Nothing else in the row can hide, so the total would give the hidden cell away.
+                hidden[total_at] = true;
                 changed = true;
             }
         }

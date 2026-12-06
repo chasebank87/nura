@@ -101,3 +101,9 @@ Deviations and readings:
 - The ZIP3 table comes from 2020 data. The 17 areas in the HHS guidance came from the 2000 census. In 2020, 063, 790, 830, 831 and 890 are over 20,000, and 202, 204, 205, 369, 753 and 772 are new to the list.
 - Residual: two devices that pin one conversation before syncing could merge `snapshot_id` from one and the watermark from the other, since fields merge one by one.
 - Copies stay on a device after the assistant is turned off. They are pruned only while it is on.
+
+### 2026-12-05: review fixes
+
+- The combination rules now run over the flattened list: the call's `by` and filters plus `Ask.terms`, such as an `in:` set's lineage. A term is `name=value` with a `Dim` name. In person mode a lineage term on county, ZIP3, age band, SNP type, LTC interest, a sensitive document category, `zip`, `t65_in` or `birthday_within` gets `has_person_blocks_filter`. SNP with age band and LTC with age band or county are rejected across terms too.
+- Secondary suppression on a one-dimension breakdown: when a row has one hidden cell and no other cell can hide (the rest are zero or answered by the ledger), the total is hidden instead, since it would equal the hidden cell plus known values.
+- Left open: a hidden cell in a two-dimension grid whose row is otherwise zero has nothing to hide in the same release; the row total from a later one-dimension breakdown could give it away. Ledger rows that fail to parse are skipped on load. The watermark is one HLC, not a per-device vector. Snapshot copies keep county, birth date and status rows of later trashed customers until they are pruned.
