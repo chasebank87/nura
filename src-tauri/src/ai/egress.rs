@@ -30,10 +30,15 @@ pub enum Form {
     Zip3,
     /// An age band from a birth date. The date and the exact age stay.
     AgeBand,
-    /// A plan type mapped to its category.
+    /// A plan type mapped to its category. Only in aggregates.
     Category,
-    /// A carrier name matched to a CMS organization, otherwise "Other carrier".
+    /// A plan type's category on one person's description. LTC goes as `other`, since it hints at health.
+    PersonCategory,
+    /// A carrier name matched to a CMS organization, otherwise "Other carrier". Only in aggregates.
     Carrier,
+    /// A carrier on one person's description, as `Carrier`. A carrier that sells only SNP plans goes as
+    /// "Other carrier", since it hints at Medicaid or a chronic condition.
+    PersonCarrier,
     /// A public CMS contract and plan id. Only in aggregates.
     CmsPlan,
     /// The CMS special needs type joined to a policy. Only in aggregates, and never beside an age band.
@@ -58,6 +63,7 @@ impl Form {
         match self {
             Form::AgeBand => Some(&["under_65", "65_69", "70_74", "75_79", "80_84", "85_89", "90_plus"]),
             Form::Category => Some(&["ma", "mapd", "pdp", "supplement", "ltc", "other"]),
+            Form::PersonCategory => Some(&["ma", "mapd", "pdp", "supplement", "other"]),
             Form::CapacityBand => Some(&["under_11", "11_25", "26_50", "over_50", "none"]),
             Form::ProofState => Some(&["valid", "expiring_30_days", "none"]),
             _ => None,
@@ -113,7 +119,7 @@ const MONTH_MEASURE: &[Use] = &[to(Dimension, Form::Month), to(Measure, Form::Mo
 const COUNT: &[Use] = &[to(Measure, Form::Value)];
 const MONEY: &[Use] = &[to(Measure, Form::Money)];
 const CATEGORY: &[Use] = &[to(Dimension, Form::Category)];
-const CATEGORY_COARSE: &[Use] = &[to(Dimension, Form::Category), to(Coarse, Form::Category)];
+const CATEGORY_COARSE: &[Use] = &[to(Dimension, Form::Category), to(Coarse, Form::PersonCategory)];
 
 /// `customer.county_fips`. Counsel's answer to Q1, or the restricted release config, may make it `LOCAL`.
 pub const COUNTY_FIPS: &[Use] = DIMENSION;
@@ -212,7 +218,7 @@ pub const TABLES: &[Table] = &[
         [
             ("customer_id", LOCAL),
             ("date", &[to(Coarse, Form::ProofState)]),
-            ("plan_type_ids", &[to(Coarse, Form::Category)]),
+            ("plan_type_ids", &[to(Coarse, Form::PersonCategory)]),
             ("document_id", LOCAL),
         ]
     ),
@@ -244,7 +250,7 @@ pub const TABLES: &[Table] = &[
             ("plan_id", LOCAL),
             ("plan_name", LOCAL),
             ("plan_type", CATEGORY_COARSE),
-            ("carrier", &[to(Dimension, Form::Carrier), to(Coarse, Form::Carrier)]),
+            ("carrier", &[to(Dimension, Form::Carrier), to(Coarse, Form::PersonCarrier)]),
             ("cms_id", &[to(Local, Form::Value), to(Dimension, Form::CmsPlan)]),
             ("plan_year", LOCAL),
             ("snapshot_is_current", LOCAL),
@@ -666,6 +672,35 @@ mod tests {
     }
 
     #[test]
+    fn one_persons_description_never_names_ltc_or_an_snp_only_carrier() {
+        let db = memory();
+        let mut coarse = 0;
+        for t in TABLES {
+            for column in names(&db, "SELECT name FROM pragma_table_info(?1)", &[t.name]) {
+                for u in uses(t.name, &column).iter().filter(|u| u.class == Coarse) {
+                    assert!(
+                        ![
+                            Form::Category,
+                            Form::Carrier,
+                            Form::SnpType,
+                            Form::CmsPlan,
+                            Form::AgeBand,
+                            Form::Month
+                        ]
+                        .contains(&u.form),
+                        "{}.{column} is Coarse as {:?}",
+                        t.name,
+                        u.form
+                    );
+                    assert!(!u.form.values().unwrap_or_default().contains(&"ltc"), "{}.{column}", t.name);
+                    coarse += 1;
+                }
+            }
+        }
+        assert!(coarse > 5, "{coarse}");
+    }
+
+    #[test]
     fn the_snp_type_never_shares_a_breakdown_with_an_age_band() {
         assert!(!Form::SnpType.can_share_breakdown(Form::AgeBand));
         assert!(!Form::AgeBand.can_share_breakdown(Form::SnpType));
@@ -735,11 +770,11 @@ mod tests {
             ("policy", "allowance", &[local]),
             ("policy", "allowance_on", &[local]),
             ("allowance_undo", "after", &[local]),
-            ("policy", "plan_type", &[to(Dimension, Category), to(Coarse, Category)]),
+            ("policy", "plan_type", &[to(Dimension, Category), to(Coarse, PersonCategory)]),
             ("cms_plan_detail", "snp_type", &[to(Reference, Value), local, to(Dimension, SnpType)]),
             ("policy", "cms_id", &[local, to(Dimension, CmsPlan)]),
             ("policy", "plan_name", &[local]),
-            ("policy", "carrier", &[to(Dimension, Carrier), to(Coarse, Carrier)]),
+            ("policy", "carrier", &[to(Dimension, Carrier), to(Coarse, PersonCarrier)]),
             ("policy", "sale_date", &[month]),
             ("policy", "effective_date", &[month]),
             ("policy", "end_date", &[month]),
@@ -773,7 +808,7 @@ mod tests {
             ("task", "due_date", &[month, to(Measure, Month)]),
             ("task", "title", &[local]),
             ("appointment_proof", "date", &[to(Coarse, ProofState)]),
-            ("appointment_proof", "plan_type_ids", &[to(Coarse, Category)]),
+            ("appointment_proof", "plan_type_ids", &[to(Coarse, PersonCategory)]),
             ("document", "name", &[local]),
             ("document_version", "file", &[local]),
             ("folder", "name", &[local]),

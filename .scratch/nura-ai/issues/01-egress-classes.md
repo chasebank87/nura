@@ -74,3 +74,14 @@ Readings where the spec left a choice:
 - `folder` is unreachable as a whole, not only `folder.name`. `document_link` holds only ids, so it stays reachable with every column `Local`.
 - Fields that `tools.md` adds beyond the §4.2 table (status_set, plan_year, attribution and others) stay `Local` here. Ticket 02 can widen them when it declares the projections that need them.
 
+
+### 2026-12-05 (review)
+
+OCR review of the ticket commit. One High finding, now fixed:
+
+- The `Coarse` uses of `policy.plan_type` and `appointment_proof.plan_type_ids` used `Form::Category`, whose values include `ltc`, and `policy.carrier` used the aggregate `Form::Carrier`. `tools.md` §5.6 says one person's description shows LTC as `other` and a carrier that sells only SNP plans as `other_carrier`. They now use `Form::PersonCategory` (no `ltc`) and `Form::PersonCarrier`. A new test, `one_persons_description_never_names_ltc_or_an_snp_only_carrier`, checks that no `Coarse` use takes an aggregate-only form.
+
+Left for later tickets:
+
+- `cms_plan_detail.snp_type` allows `Reference` as rows and `Dimension` as `SnpType`. The map can't tell a direct CMS read from one joined to a policy, so ticket 02's projections must not take the `Reference` use on a policy join.
+- `appointment_proof.date` keeps the ticket's `valid | expiring_30_days | none`. `tools.md` §6.1 also lists `expired` and `date_unknown`. Ticket 02 should settle which set is right.
