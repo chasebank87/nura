@@ -2,7 +2,7 @@
 
 Status: needs-triage
 Phase: 0
-Spec: `spec.md` §4.2, §4.7
+Spec: `spec.md` §4.2, §4.7; `tools.md` §9.1
 
 ## Goal
 
@@ -11,7 +11,7 @@ Every column in the fully migrated vault schema has one egress class, and the bu
 ## Scope
 
 - New module `src-tauri/src/ai/mod.rs` with the feature switch stub, and `src-tauri/src/ai/egress.rs`.
-- An `Egress` enum with the five classes: `Reference`, `Dimension`, `Measure`, `Coarse`, `Local`.
+- An `Egress` enum with the six classes: `Reference`, `Dimension`, `Measure`, `Coarse`, `Operational`, `Local`. No column is `Operational` yet. Ticket 23 names the columns the status functions read.
 - A column can allow more than one use, each with its coarsening. `customer.status` is `Dimension` and `Coarse`. `customer.zip` is `Local` as ZIP5 and `Dimension` as ZIP3. `customer.birth_date` is `Local` as a date and `Dimension` as an age band. `appointment_proof.date` is `Coarse` only as `valid`, `expiring_30_days` or `none`.
 - Fill the map from the field table in §4.2. Every column not listed is `Local`. Points that changed in revision 2:
   - `policy.cms_id` is `Dimension` as `Dim::CmsPlan`, `Local` per person.
@@ -19,10 +19,14 @@ Every column in the fully migrated vault schema has one egress class, and the bu
   - `cms_plan_detail.snp_type` joined to a policy is `Dimension` as `Dim::SnpType`, `Local` per person, and can't share a breakdown with an age band.
   - `policy.sale_date`, `effective_date` and `end_date` are `Dimension` as month and never `Coarse`.
   - `event_attendee.*` is `Local`, except `role` and `attended` as `Measure`.
+- Points that changed in revision 4:
+  - `event.capacity` is `Dimension` only as a band (`under_11 | 11_25 | 26_50 | over_50 | none`);
+  - `customer.zip` typed by the user becomes a `z_` handle in the redactor (ticket 10). The class stays `Local` as ZIP5 and `Dimension` as ZIP3;
+  - the `change.*`, `sync_*`, `setting.*` row is split: raw rows stay `Local` and unreachable, and ticket 23 marks the named status columns `Operational`.
 - Unreachable groups: `protected.*` (including `last4` and `match_tag`), `protected_undo`, `document.*`, `document_version.*`, `folder.name`, `scan_*`, `draft.*`, `change.*`, `sync_*`, `setting.*`.
 - `policy.allowance`, `allowance_on` and `allowance_undo` are `Local` and excluded from AI projections and wire types.
 - The free-text columns (`notes`, `reason`, `source`, `description`, `title`, `location`, `unmatched_reason`, `coverage`, `retired_reason`, `document_url`) are `Local` wherever they appear.
-- Money columns in §4.2 are `Measure` with a flag the R3 switch can turn off.
+- Money columns in §4.2 are `Measure` with a flag that the synced setting `ai.commission` (R3) turns off.
 - `cms_*` tables are `Reference`.
 
 ## Acceptance criteria
@@ -32,6 +36,8 @@ Every column in the fully migrated vault schema has one egress class, and the bu
 - `customer.name`, `first_name`, `last_name`, `phone`, `email`, `address`, `member_id`, `notes`, `current_coverage`, `permission_source`, `policy.policy_number` and `policy.plan_name` resolve to `Local` with no other use.
 - `customer.county_fips` resolves to `Dimension` through one constant, so switching it to `Local` (Q1, or the restricted release config in §13) is one edit plus tests.
 - `plan.name`, `event.name`, `task.title` and `activity.notes` are `Local`.
+- `event.capacity` resolves to a band, never the raw number.
+- No column maps to `Operational` until ticket 23. A test asserts the list is empty.
 - No other module reads the map yet. `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` pass.
 
 ## Test notes

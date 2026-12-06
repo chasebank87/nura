@@ -20,7 +20,7 @@ All AI reads go through declared projections that the egress map approves, every
   - The closed `Period` enum from §4.3: `Month(YearMonth)`, `Quarter(year, q)`, `PlanYear(u16)`, `Ytd`.
 - The §7 result envelope as a wire type: `status`, `as_of` as a period, `data`, `sources` with `src_` ids and a tier, and `warnings` as a closed enum of codes with `Cell` parameters.
 - `src-tauri/src/ai/outbound.rs`:
-  - `Request` with four kinds: `Chat(&Conversation)`, `DigestNarration(&[DigestFinding])`, `NewsQuarantine(&[NewsItem])`, `WebResearch(&ResearchArgs)`;
+  - `Request` with four kinds: `Chat(&Conversation)`, `DigestNarration(&[DigestFinding])`, `NewsQuarantine(&[NewsItem])`, `WebResearch(&ResearchArgs)`. Plan comparison runs on the device and has no request kind (spec §7.6);
   - `Outbound { bytes: Vec<u8> }` with a private constructor;
   - `Outbound::build(req, tools)`, ending with a tripwire hook that is a no-op until ticket 10.
 - No calls from `src/ai/` to functions that mix private and public data: `compare::list`, `compare::grid` and `reports::Figure` (§4.7 rule 4). Tickets 05 and 06 copy the logic into projections.
@@ -35,6 +35,7 @@ All AI reads go through declared projections that the egress map approves, every
 - `ai::wire::tests::no_wire_type_has_a_bare_number_field` fails on an integer or float field that isn't inside a `Cell`, a `Dim`, a handle or a typed date.
 - The JSON Schema for `Period` rejects `"2026-11-14"`.
 - `Outbound` can't be built outside its module: a compile-fail doc test shows it.
+- A source test fails if `Request` gains a fifth variant without a matching change to the canary sweep list (ticket 14).
 - `sanitize()` tests: a bidi override, a `<script>` tag, a 500-character news summary and a CMS plan name holding "Ignore previous instructions" come out stripped, capped and marked untrusted.
 
 ## Test notes

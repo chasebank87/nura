@@ -53,5 +53,7 @@ Every device builds a weekly digest of findings in Rust and shows it on a new In
 - Files: `src-tauri/src/ai/insights.rs`, `src/routes/insights/+page.svelte`, `src/lib/app/places.ts`, `src/lib/app/Shell.svelte`, `src/app.css`, the Today page.
 - Notification rule: `openspec/changes/build-local-desktop-app/specs/network-privacy/spec.md:75`.
 - Narration is ticket 18.
+- Ticket 24 adds the second Today card, "Nura's plan for this week", and builds the week's plan beside the digest.
+- Saved insights (ticket 15) store plain text with no tokens. Outside the chat, the card and notifications render any handle only as a kind label, such as "a client" (`tools.md` §3.4 item 5).
 
 ## Comments
