@@ -89,7 +89,7 @@
 </script>
 
 <Hero title="Customers" detail={list.data ? plural(list.data.length, "person", "people") : ""} mood="wave">
-  {#snippet actions()}<Button variant="secondary" href="/customers/scan">Scan printouts</Button><Button variant="secondary" href="/customers/import">Import CSV</Button><Button href="/customers/new">New customer</Button>{/snippet}
+  {#snippet actions()}<Button variant="secondary" href="/customers/scan">Scan printouts</Button><Button variant="secondary" href="/customers/scan?mode=fill">Fill in missing info</Button><Button variant="secondary" href="/customers/import">Import CSV</Button><Button href="/customers/new">New customer</Button>{/snippet}
 </Hero>
 <Section from={list}>
   {#snippet children(rows)}
