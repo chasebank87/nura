@@ -792,7 +792,7 @@ fn golden_12_find_then_create_tasks_waits_shows_who_is_left_out_and_writes_exact
     assert!(body.contains(r#"\"status\":\"confirmed\""#), "{body}");
     assert!(!body.contains("Invented"), "no name is sent");
     assert!(!body.contains("Check in") && body.contains("tg_"), "the title goes back as its task group");
-    assert_eq!(agent::PHASE, 2, "actions are offered from phase 2");
+    const { assert!(agent::PHASE >= 2, "actions are offered from phase 2") };
 }
 
 // MARK: draft_message

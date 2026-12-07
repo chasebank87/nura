@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{
     handles::{HandleMap, Target},
-    wire::{Handle, Prefix},
+    wire::{Handle, Prefix, Tier},
 };
 use crate::{error::Result, records::assistant};
 
@@ -290,25 +290,27 @@ pub fn figure(db: &Connection, conversation: &str, handle: &str, results: &Resul
     }))
 }
 
-/// How far a source is trusted, from its host.
-const HOSTS: &[(&str, &str)] =
-    &[("cms.gov", "Government"), ("federalregister.gov", "Government"), ("medicare.gov", "Government")];
-
 /// The host of a source key: a CMS file key names www.cms.gov; a URL key names its own host, accepted
-/// only when it is a listed domain or ends with "." and one.
+/// only when the fixed host table (`research::tier`) lists it, as a domain or ending with "." and one.
 fn host_of(key: &str) -> Option<(String, Option<String>)> {
     if key.starts_with("cms_landscape:") || key.starts_with("cms_pbp:") {
         return Some(("www.cms.gov".to_owned(), None));
     }
     let rest = key.strip_prefix("https://")?;
     let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
-    let ok = !host.contains(['@', ':'])
-        && HOSTS.iter().any(|(d, _)| host == *d || host.ends_with(&format!(".{d}")));
+    let ok = !host.contains(['@', ':']) && super::research::tier(&host).is_some();
     ok.then(|| (host, Some(key.to_owned())))
 }
 
+/// How far a source is trusted, from its host.
 fn tier_label(host: &str) -> &'static str {
-    HOSTS.iter().find(|(d, _)| host == *d || host.ends_with(&format!(".{d}"))).map_or("Source", |(_, t)| t)
+    match super::research::tier(host) {
+        Some(Tier::Gov) => "Government",
+        Some(Tier::Carrier) => "Carrier",
+        Some(Tier::TradePress) => "Trade press",
+        Some(Tier::PressRelease) => "Press release",
+        None => "Source",
+    }
 }
 
 /// A source chip, built from the source registry key and the host table.

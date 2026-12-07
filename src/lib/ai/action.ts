@@ -16,7 +16,8 @@ export type Tool =
   | "export_report_pdf"
   | "export_retirement_pdf"
   | "email_report"
-  | "draft_message";
+  | "draft_message"
+  | "web_research";
 
 /** A group of records by id: who gets the task, or who is left out for one reason. */
 export type Group = { group: string; kind: string; ids: string[] };
@@ -88,6 +89,7 @@ export function title(tool: Tool): string {
     export_retirement_pdf: "Save the retirement report",
     email_report: "Email a report",
     draft_message: "Review drafts",
+    web_research: "Search the web",
   }[tool];
 }
 
@@ -105,6 +107,7 @@ export function confirmLabel(tool: Tool): string {
     export_retirement_pdf: "Save file",
     email_report: "Open Mail",
     draft_message: "Done",
+    web_research: "Search",
   }[tool];
 }
 
@@ -150,6 +153,9 @@ export function effect(p: Pending): string {
       return "Saves the plan retirement report as a PDF with the fields you pick. You choose where.";
     case "email_report":
       // The dialog shows Rust's line, which knows whether the agent's address is set.
+      return "";
+    case "web_research":
+      // Research.svelte asks its own question, from the pickers.
       return "";
   }
 }

@@ -121,6 +121,11 @@ const NOT_RUN: &[(&str, &str)] = &[
         "carries a turn on to openrouter.ai on its own thread; the test runs `agent::decide`, which runs the \
          confirmed action and stores the answer; ai::tools::actions::tests run each action",
     ),
+    (
+        "ai_research",
+        "sends a confirmed web search to openrouter.ai on its own thread; ai::agent::tests run `agent::search` \
+         and `agent::research` on a fake transport, which store the search's cited results as the call's answer",
+    ),
     ("ai_models", "asks openrouter.ai for the model and ZDR lists; no vault access"),
     (
         "insights_narrate",
@@ -804,6 +809,9 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("market_news_states", ai::news::market_news_states(st(), vec!["OH".into()]));
     run.ok("market_news_turn", ai::news::market_news_turn(st(), false));
     run.ok("market_news_check", ai::news::market_news_check(st()));
+    // So does the web research switch.
+    run.ok("web_research_status", ai::research::web_research_status(st()));
+    run.ok("web_research_turn", ai::research::web_research_turn(st(), false));
     run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));
     run.ok("ai_checklist_set", ai::prefs::ai_checklist_set(st(), vec!["zdr_only".into()]));
     run.write("ai_narrator_set", ai::prefs::ai_narrator_set(st(), "00000000000000ab".into()));

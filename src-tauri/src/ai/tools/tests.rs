@@ -42,7 +42,8 @@ fn every_tool_has_closed_schemas_and_its_hints() {
         open_objects(&(tool.input)(), "input", &mut open);
         open_objects(&(tool.output)(), "output", &mut open);
         assert_eq!(open, Vec::<String>::new(), "{}", tool.name);
-        assert!(!tool.open_world, "{}", tool.name);
+        // Only web research reaches past the device, once the user confirms its scope.
+        assert_eq!(tool.open_world, tool.name == "web_research", "{}", tool.name);
         // An action waits for the user and is never offered over MCP.
         assert!(tool.read_only || (tool.mcp == Mcp::No && tool.phase >= 2), "{}", tool.name);
         assert!(tool.needs.iter().all(|n| super::tool(n).is_some()), "{}", tool.name);

@@ -51,7 +51,7 @@ pub enum Failed {
 }
 
 /// A fresh session id for one structured call.
-fn session() -> String {
+pub(super) fn session() -> String {
     let mut bytes = [0u8; 16];
     let _ = super::draw(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()

@@ -684,8 +684,8 @@ fn every_request_kind_is_in_the_canary_sweep() {
     let (_, outbound) = files.iter().find(|(path, _)| path == "src/ai/outbound.rs").unwrap();
     assert_eq!(request_kinds(outbound), CANARY_REQUESTS);
     let fifth = outbound.replace(
-        "    WebResearch(&'a ResearchArgs),\n",
-        "    WebResearch(&'a ResearchArgs),\n    PlanComparison(&'a Comparison),\n",
+        "    WebResearch(&'a Research, &'a Routing),\n",
+        "    WebResearch(&'a Research, &'a Routing),\n    PlanComparison(&'a Comparison),\n",
     );
     assert_ne!(request_kinds(&fifth), CANARY_REQUESTS);
 }

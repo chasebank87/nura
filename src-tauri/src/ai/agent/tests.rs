@@ -682,7 +682,10 @@ fn a_public_only_conversation_offers_no_book_tool() {
     for book in ["book_overview", "book_breakdown", "turning_65", "attention_summary", "book_areas"] {
         assert!(!names.contains(&book), "{book}");
     }
-    assert!(!names.contains(&"market_stats"), "a phase 3 tool waits for its phase");
+    assert!(names.contains(&"market_stats") && names.contains(&"web_research"), "phase 3 tools ship");
+    // A tool from a later phase waits for it.
+    static LATER: &[Tool] = &[Tool { phase: PHASE + 1, ..cms::GEO_LOOKUP }];
+    assert!(tool_set(LATER, Flags { has_person: false, public_only: false }).names().is_empty());
     // A full conversation gets them.
     let t = scripted(&["answer"]);
     room.ask(&t, None, "How is my book doing?");
@@ -1104,3 +1107,5 @@ fn golden_question_4_lists_the_people_on_the_device_and_no_request_names_them() 
         .collect();
     assert_eq!(tokens, [format!("{set}.each.name")]);
 }
+
+mod research;

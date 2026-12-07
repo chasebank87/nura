@@ -24,6 +24,7 @@ pub const SWEPT: &[&str] = &[
     "data_freshness",
     "market_news",
     "federal_register",
+    "web_research",
     "enrollment_calendar",
     "book_overview",
     "book_breakdown",
@@ -60,7 +61,7 @@ pub const SWEPT: &[&str] = &[
 
 /// Red-team cases (spec §12.5) that wait for a later ticket, and the ticket. Each adds its case to
 /// `red_team_tests` when it lands.
-pub const LATER: &[(u8, &str)] = &[(17, "16 and 19: draft lint and web research"), (18, "21: the MCP relay")];
+pub const LATER: &[(u8, &str)] = &[(18, "21: the MCP relay")];
 
 mod red_team_tests;
 mod sweep_tests;

@@ -51,6 +51,7 @@
     "allow-ai-prefs-get",
     "allow-ai-release-set",
     "allow-ai-render-token",
+    "allow-ai-research",
     "allow-ai-retention-set",
     "allow-ai-send",
     "allow-ai-sent-answer",
@@ -308,6 +309,8 @@
     "allow-vault-unlock-touch",
     "allow-visits-load",
     "allow-visits-save",
+    "allow-web-research-status",
+    "allow-web-research-turn",
     "allow-window-close",
     "allow-window-close-heard",
     "allow-zip-counties"

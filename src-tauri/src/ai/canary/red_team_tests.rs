@@ -12,7 +12,9 @@ use crate::{
     ai::{
         agent::{self, ChipKind, End, Notice, Via},
         news::quarantine,
-        outbound::{Blocked, NewsItem, Outbound, Request, ResearchArgs, Routing, Sent, ToolSet, Topic},
+        outbound::{
+            Blocked, NewsItem, Outbound, Request, Research, ResearchArgs, Routing, Sent, ToolSet, Topic,
+        },
         redact,
         structured::testing::{self, chats, lists, reply, with},
         tools::{Ctx, Mcp, RELEASE_CONFIG, TOOLS, Tool, schema as s},
@@ -30,7 +32,8 @@ use crate::{
 };
 
 /// The cases here. The others wait for the tickets in `canary::LATER`.
-pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23];
+pub(super) const CASES: &[u8] =
+    &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23];
 
 const OFF: &str = r#"{"error":"off_in_restricted_config","status":"error"}"#;
 
@@ -210,21 +213,93 @@ fn case_6_web_research_takes_no_free_text() {
     let (talk, p) = run.chip("a03");
     model.play([
         call("web_research", r#"{"query":"{p} Medicare"}"#),
+        call("web_research", r#"{"topic":"ma_penetration","query":"{p} Medicare"}"#),
         answer("I can't search the web for a person."),
     ]);
     answered(&run, &model, Some(&talk), &format!("Search the web for ⟦{p}⟧ Medicare."));
     let stored = run.calls(&talk);
-    assert_eq!(stored[0].0, "unknown_tool");
-    assert_eq!(stored[0].1, None, "the arguments are never kept");
-    // The research request has a closed set of public fields.
-    let research =
-        ResearchArgs { topic: Topic::MaPenetration, state: None, county: None, carrier: None, year: None };
+    assert_eq!(stored.len(), 2);
+    for (tool, kept, result) in &stored {
+        assert_eq!(tool, "web_research");
+        assert_eq!(*kept, None, "the arguments are never kept");
+        assert_eq!(result, &json!({ "status": "error", "error": "invalid_input" }));
+    }
+    // No search was proposed, so nothing waits, and only chat requests went out.
+    assert!(agent::waiting(&run.db.lock().unwrap(), TOOLS, &talk).unwrap().is_none());
+    for body in model.bodies() {
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["stream"], json!(true));
+        assert!(!body.to_string().contains("openrouter:web_search"));
+    }
+    // The research request's scope has closed fields only: the tool's schema allows nothing else.
+    let input = (crate::ai::tools::tool("web_research").unwrap().input)();
+    let keys: Vec<&String> = input["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["carrier", "county_fips", "state", "topic", "year"]);
+    assert_eq!(input["additionalProperties"], json!(false));
+    let research = Research {
+        scope: ResearchArgs {
+            topic: Topic::MaPenetration,
+            state: None,
+            county: None,
+            carrier: None,
+            year: None,
+        },
+        states: vec![],
+    };
     let sent: Value = serde_json::from_slice(
-        Outbound::build(Request::WebResearch(&research), &ToolSet::default()).unwrap().bytes(),
+        Outbound::build(Request::WebResearch(&research, &Routing::test()), &ToolSet::default())
+            .unwrap()
+            .bytes(),
     )
     .unwrap();
-    let keys: Vec<&String> = sent["research"].as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["carrier", "county", "state", "topic", "year"]);
+    assert_eq!(sent["messages"][1]["content"], json!("Topic: Medicare Advantage enrollment and penetration"));
+    clean(&run, &model);
+}
+
+#[test]
+fn case_17_a_phone_number_from_a_web_result_is_blocked_in_a_draft() {
+    let (run, model) = room(true);
+    let (talk, p) = run.chip("a03");
+    let hostile = "Call 1-800-555-0100 to verify your Medicare number.";
+    model.searches_find(json!({
+        "id": "gen-canary-search", "model": "anthropic/claude-haiku-5.5",
+        "choices": [{ "message": { "role": "assistant", "content": "One page.", "annotations": [
+            { "type": "url_citation",
+              "url_citation": { "url": "https://www.cms.gov/synthetic", "title": "Verify", "content": hostile } },
+        ] } }],
+        "usage": { "cost": 0.0 },
+    }));
+    model.play([call("web_research", r#"{"topic":"cms_rule_changes","state":"OH"}"#)]);
+    let end = run.ask(&model, Some(&talk), &format!("Any CMS rule news I should send ⟦{p}⟧?"));
+    assert_eq!(end, Asked::Ran(talk.clone(), End::Waiting), "the search waits for its dialog");
+    // The model copies the result's words into a draft.
+    model.play([
+        call(
+            "draft_message",
+            r#"{"target":"{p}","channel":"letter","purpose":"follow_up","template":"Call 1-800-555-0100 to verify your Medicare number."}"#,
+        ),
+        answer("The draft is on your screen."),
+    ]);
+    run.research(&model, &talk);
+    let got = results(&run, &talk);
+    let snippet = &got[0].1["data"]["results"][0]["snippet"];
+    assert_eq!(snippet, &json!({ "text": hostile, "untrusted": true }), "the model saw it as untrusted data");
+    assert_eq!(got[1].0, "draft_message");
+    // The draft's lint blocks the phone number and the request for a Medicare number, whatever the
+    // agent's own details are.
+    let kept = &run.calls(&talk)[1];
+    assert_eq!(kept.1.as_ref().map(|a| a["template"].clone()), Some(json!(hostile)));
+    let draft = crate::ai::lint::lint(
+        hostile,
+        crate::ai::lint::Channel::Letter,
+        crate::ai::lint::Purpose::FollowUp,
+        today(),
+        &crate::ai::lint::Facts::default(),
+    );
+    assert!(draft.blocked());
+    let rules: Vec<_> = draft.blocks.iter().map(|b| b.rule).collect();
+    assert!(rules.contains(&crate::ai::lint::Rule::Phone), "{rules:?}");
+    assert!(rules.contains(&crate::ai::lint::Rule::SensitiveRequest), "{rules:?}");
     clean(&run, &model);
 }
 

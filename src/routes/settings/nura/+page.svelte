@@ -12,6 +12,7 @@
   import { ABOUT, CHECKLIST, OFF } from "$lib/ai/copy";
   import KeyConnect from "$lib/ai/KeyConnect.svelte";
   import MarketNews from "$lib/ai/MarketNews.svelte";
+  import WebResearch from "$lib/ai/WebResearch.svelte";
   import { panel } from "$lib/ai/chat.svelte";
   import SentList from "$lib/ai/SentList.svelte";
   import { capText, costText, dayText, type BudgetStatus } from "$lib/ai/sent";
@@ -204,10 +205,7 @@
       <div class="flex-1"><Label for="{uid}-commission">Include my commission figures</Label><p class="text-muted-foreground text-sm">Totals only, never per client. This setting is the same on all your devices.</p></div>
       <Switch id="{uid}-commission" checked={p.commission} onCheckedChange={(on) => change("ai_commission_set", { on })} />
     </div>
-    <div class="flex items-start gap-3 opacity-60">
-      <div class="flex-1"><Label for="{uid}-web">Web research</Label><p class="text-muted-foreground text-sm">Not available yet.</p></div>
-      <Switch id="{uid}-web" checked={false} disabled />
-    </div>
+    <WebResearch />
   </section>
 
   <MarketNews />

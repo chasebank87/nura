@@ -1,6 +1,6 @@
 <script lang="ts">
   // The confirmation for an action Nura proposed. The effect and every name are read from the vault on this device; the
-  // model only learns whether the user confirmed. Rust checks each person's permission again on Confirm, and a lock
+  // model only learns whether the user confirmed. A web search has its own dialog, with the scope's pickers. Rust checks each person's permission again on Confirm, and a lock
   // since the dialog opened makes Confirm write nothing.
   import QuickLog from "$lib/activities/QuickLog.svelte";
   import { asError, call, explain } from "$lib/app/call";
@@ -10,6 +10,7 @@
   import EmailBody from "$lib/reports/EmailBody.svelte";
   import { fromFile, type Email, type EmailDialog } from "$lib/reports/email";
   import Drafts from "./Drafts.svelte";
+  import Research from "./Research.svelte";
   import { draftRequest } from "./draft";
   import { CHECK_FIRST, NOT_SENT, type Choice, canConfirm, confirmLabel, effect as effectLine, group, leftOut, leftOutLine, quickLog, reasonLabel, saveCall, title, type Pending } from "./action";
 
@@ -108,7 +109,9 @@
   const line = $derived(pending ? leftOutLine(pending) : null);
 </script>
 
-{#if pending && log}
+{#if pending?.tool === "web_research"}
+  <Research {conversation} pending={pending} onanswered={(turn) => { pending = null; onanswered(turn); }} />
+{:else if pending && log}
   <QuickLog to={log.to} given={log.given} onsaved={() => { saved = true; void answer(true); }} onclose={() => { if (!saved) void answer(false); }} />
 {:else if pending}
   {@const p = pending}

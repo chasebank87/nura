@@ -17,7 +17,7 @@
 //! and `ai_render_token` outside `src/ai/` for records.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -34,8 +34,8 @@ use super::{
     budget::{self, Ask as Reserve, Limit, Steps},
     handles::{HandleError, HandleMap, Minter, Target},
     outbound::{
-        Blocked, CallId, Conversation, MAX_TOKENS, Outbound, Part, ReplyText, Request, Routing, Sent,
-        ToolSet, UserText,
+        Blocked, CallId, Conversation, MAX_TOKENS, Outbound, Part, ReplyText, Request, Research,
+        ResearchArgs, Routing, Sent, ToolSet, UserText,
     },
     redact::{self, Draft},
     sent::{self, Attempt, Call, Db, Held},
@@ -57,7 +57,7 @@ use crate::{
 };
 
 /// The phase the tool set is at. Tools from later phases stay out of requests until they ship.
-pub const PHASE: u8 = 2;
+pub const PHASE: u8 = 3;
 
 /// The voice rules of spec §10.7, the token rules and the rule on untrusted fields. Compiled in, with no
 /// book data, so the cached prefix holds none.
@@ -519,10 +519,15 @@ pub fn run<D: Db>(
     turn: &str,
     redactions: BTreeMap<&'static str, u32>,
 ) -> End {
+    guarded(env, conversation, |guard| turn_loop(env, guard, conversation, turn, redactions))
+}
+
+/// Runs `work` as the conversation's turn: Stop cancels it, and the page hears when it ends.
+fn guarded<D: Db>(env: &Env<D>, conversation: &str, work: impl FnOnce(&Arc<Guard>) -> End) -> End {
     let id = transport::next_id();
     let guard = Arc::new(Guard::new(Arc::clone(&env.transport), id));
     transport::begin(conversation, id, Arc::clone(&guard) as Arc<dyn Transport>);
-    let end = turn_loop(env, &guard, conversation, turn, redactions);
+    let end = work(&guard);
     let failure = match end {
         End::Discarded => Some(Failure::Cancelled),
         _ => None,
@@ -570,23 +575,9 @@ fn turn_loop<D: Db>(
     let current = || (env.alive)() && !guard.stopped();
     let t: &dyn Transport = guard.as_ref();
     let stop = |notice: Notice, text: &str| stopped(env, conversation, turn, notice, text, &current);
-    if KEY_BLOCKED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| (env.now as u64) < until) {
-        return stop(Notice::KeyBudget, "");
-    }
-    let model = match env.db.write(|db| super::prefs::model(db)) {
-        Ok(model) => model,
-        Err(_) => return stop(Notice::Broke, ""),
-    };
-    let routing = match env.catalog.zdr(t, env.now as u64) {
-        Ok(list) => Routing::with_model(&list, &session(conversation), &model),
-        Err(NoZdr::Unfetched(f)) if offline(f) => return stop(Notice::Offline, ""),
-        Err(_) => None,
-    };
-    let Some(routing) = routing else { return stop(Notice::NoZdr, "") };
-    let prices = match env.catalog.models(t, env.now as u64) {
-        Ok(listed) => listed.list,
-        Err(f) if offline(f) => return stop(Notice::Offline, ""),
-        Err(_) => return stop(Notice::NoZdr, ""),
+    let (routing, prices) = match routed(env, t, &session(conversation)) {
+        Ok(routed) => routed,
+        Err(notice) => return stop(notice, ""),
     };
     let mut steps = Steps::default();
     let mut redactions = Some(redactions);
@@ -647,24 +638,15 @@ fn turn_loop<D: Db>(
             &mut wait,
             &mut on_text,
         );
-        let streamed = match attempt {
-            Attempt::Blocked { blocked: Blocked::Tripwire(_), .. } => return stop(Notice::Tripwire, ""),
-            Attempt::Blocked { .. } | Attempt::Held(Held::Unlogged) => return stop(Notice::NotSent, ""),
-            Attempt::Held(Held::OverBudget) => return stop(Notice::Budget, ""),
-            Attempt::Held(Held::Unpriced) => return stop(Notice::NoZdr, ""),
-            Attempt::Held(Held::Stopped { limit: Limit::InputTokens }) => return stop(Notice::TooLarge, ""),
-            Attempt::Held(Held::Stopped { .. }) => return stop(Notice::Stopped, ""),
-            Attempt::Attempted { streamed, .. } => streamed,
+        let streamed = match handed(attempt) {
+            Ok(streamed) => streamed,
+            Err(notice) => return stop(notice, ""),
         };
         if !current() {
             return End::Discarded;
         }
         if let Some(failure) = streamed.failure {
-            if failure == Failure::Blocked {
-                let until = streamed.resets_at.unwrap_or(env.now as u64 + 3600);
-                *KEY_BLOCKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
-            }
-            return stop(notice_for(failure, streamed.started), &streamed.text);
+            return stop(failed(env, failure, &streamed), &streamed.text);
         }
         let reply = said(&streamed.text, &streamed.chunks);
         match store_step(env, conversation, turn, &tools, reply, &current) {
@@ -679,6 +661,53 @@ fn turn_loop<D: Db>(
             Err(_) => return stop(Notice::Broke, ""),
         }
     }
+}
+
+/// Where a call may go and the prices for its reserve, or the notice that stops it. Routing fails closed,
+/// and nothing goes before a 403 budget block on the key lifts.
+fn routed<D: Db>(
+    env: &Env<D>,
+    t: &dyn Transport,
+    session: &str,
+) -> std::result::Result<(Routing, Vec<transport::Model>), Notice> {
+    if KEY_BLOCKED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| (env.now as u64) < until) {
+        return Err(Notice::KeyBudget);
+    }
+    let model = env.db.write(|db| super::prefs::model(db)).map_err(|_| Notice::Broke)?;
+    let routing = match env.catalog.zdr(t, env.now as u64) {
+        Ok(list) => Routing::with_model(&list, session, &model),
+        Err(NoZdr::Unfetched(f)) if offline(f) => return Err(Notice::Offline),
+        Err(_) => None,
+    };
+    let routing = routing.ok_or(Notice::NoZdr)?;
+    let prices = match env.catalog.models(t, env.now as u64) {
+        Ok(listed) => listed.list,
+        Err(f) if offline(f) => return Err(Notice::Offline),
+        Err(_) => return Err(Notice::NoZdr),
+    };
+    Ok((routing, prices))
+}
+
+/// The reply of an attempt that went to Swift, or the notice for one that didn't.
+fn handed(attempt: Attempt) -> std::result::Result<transport::Streamed, Notice> {
+    match attempt {
+        Attempt::Blocked { blocked: Blocked::Tripwire(_), .. } => Err(Notice::Tripwire),
+        Attempt::Blocked { .. } | Attempt::Held(Held::Unlogged) => Err(Notice::NotSent),
+        Attempt::Held(Held::OverBudget) => Err(Notice::Budget),
+        Attempt::Held(Held::Unpriced) => Err(Notice::NoZdr),
+        Attempt::Held(Held::Stopped { limit: Limit::InputTokens }) => Err(Notice::TooLarge),
+        Attempt::Held(Held::Stopped { .. }) => Err(Notice::Stopped),
+        Attempt::Attempted { streamed, .. } => Ok(streamed),
+    }
+}
+
+/// The notice for a reply that failed. A 403 budget block holds every later call until it lifts.
+fn failed<D: Db>(env: &Env<D>, failure: Failure, streamed: &transport::Streamed) -> Notice {
+    if failure == Failure::Blocked {
+        let until = streamed.resets_at.unwrap_or(env.now as u64 + 3600);
+        *KEY_BLOCKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(until);
+    }
+    notice_for(failure, streamed.started)
 }
 
 /// Ends a turn with a notice and the text that arrived, unless the lock came first.
@@ -775,6 +804,12 @@ fn is_error(result: &Sent) -> bool {
     result.value()["status"] == "error"
 }
 
+/// Whether an action's preview is its answer: a refusal, or `unavailable` as `web_research` gives with its
+/// switch off. Nothing waits for the user then.
+fn answers_now(preview: &Sent) -> bool {
+    matches!(preview.value()["status"].as_str(), Some("error" | "unavailable"))
+}
+
 /// Stores one response, and runs its first tool call. The others get the fixed "one at a time" code.
 fn store_step<D: Db>(
     env: &Env<D>,
@@ -815,9 +850,9 @@ fn store_step<D: Db>(
     match (tool, &checked) {
         (Some(t), Some(args)) if !t.read_only => {
             // An action works out its effect now and waits for the user. Its result comes from `ai_confirm`.
-            // One it refuses gets its code at once, as a read-only tool would.
+            // One it refuses, or one that is unavailable, gets its answer at once, as a read-only tool would.
             let (preview, replayed) = run_action(env, conversation, &id, t, args, current)?;
-            if is_error(&preview) {
+            if answers_now(&preview) {
                 assistant_parts.push(json!({ "part": "call", "id": id.as_str(), "tool": name }));
                 results.push(
                     json!({ "part": "result", "id": id.as_str(), "tool": name, "result": preview.value() }),
@@ -1152,6 +1187,10 @@ pub fn waiting(db: &Connection, registry: &'static [Tool], conversation: &str) -
 /// rule again, and its result is stored for the turn to carry on with. `None` when nothing waits. Once
 /// `alive` turns false, as a lock makes it, nothing more is written, unless the action already wrote: then
 /// its answer is stored with it.
+///
+/// A web search is different. Its Search goes through [`search`] and [`research`] with the scope the user
+/// confirmed. Its Cancel stores `{"status": "declined"}` here and gives `None`: the turn doesn't carry on,
+/// so nothing is sent.
 pub fn answer(
     db: &mut Connection,
     registry: &'static [Tool],
@@ -1163,6 +1202,10 @@ pub fn answer(
     let Some(w) = waiting(db, registry, conversation)? else { return Ok(None) };
     if !alive() {
         return Err(AppError::Locked);
+    }
+    let carry_on = w.tool != RESEARCH;
+    if confirmed && !carry_on {
+        return invalid("web_research", Reason::NotAllowed);
     }
     let applied =
         if confirmed { actions::apply(db, conversation, &w, today, alive)? } else { Default::default() };
@@ -1190,7 +1233,7 @@ pub fn answer(
         return Err(AppError::Locked);
     }
     batch.commit(None)?;
-    Ok(Some(w.turn))
+    Ok(carry_on.then_some(w.turn))
 }
 
 /// [`answer`] with no lock in sight, as the tests and the coverage check run it.
@@ -1213,6 +1256,143 @@ pub fn pending(
     match waiting(db, registry, conversation)? {
         Some(w) => actions::pending(db, conversation, &w, today).map(Some),
         None => Ok(None),
+    }
+}
+
+// MARK: web research
+
+/// The tool whose call waits for a confirmed scope rather than a Confirm.
+pub const RESEARCH: &str = "web_research";
+
+/// A web search the user confirmed in the dialog, ready to send.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Search {
+    pub waiting: Waiting,
+    pub scope: ResearchArgs,
+}
+
+/// Checks a Search from the dialog: a web search waits, web research is still on on this device, and the
+/// scope the user confirmed, perhaps changed in the pickers, fits the closed schema. Nothing is stored or
+/// sent here.
+pub fn search(
+    db: &Connection,
+    registry: &'static [Tool],
+    conversation: &str,
+    scope: Value,
+) -> Result<Search> {
+    let Some(waiting) = waiting(db, registry, conversation)?.filter(|w| w.tool == RESEARCH) else {
+        return Err(AppError::NotFound);
+    };
+    if !super::research::on(db)? {
+        return invalid("web_research", Reason::NotAllowed);
+    }
+    let Some(scope) = tools::news::research_scope(scope) else { return invalid("scope", Reason::Format) };
+    Ok(Search { waiting, scope })
+}
+
+/// Sends a confirmed web search in a request of its own, stores its cited results as the call's answer,
+/// and carries the turn on. A search that fails ends the turn with its notice, and the call goes unanswered.
+pub fn research<D: Db>(env: &Env<D>, conversation: &str, search: &Search) -> End {
+    guarded(env, conversation, |guard| match searched(env, guard, conversation, search) {
+        Ok(()) => turn_loop(env, guard, conversation, &search.waiting.turn, BTreeMap::new()),
+        Err(end) => end,
+    })
+}
+
+/// The search itself (spec §8.3). Its request holds the compiled prompt and the confirmed scope, under a
+/// fresh session, with the reserve for three searches. Only citations on allowed domains come back.
+fn searched<D: Db>(
+    env: &Env<D>,
+    guard: &Arc<Guard>,
+    conversation: &str,
+    search: &Search,
+) -> std::result::Result<(), End> {
+    let current = || (env.alive)() && !guard.stopped();
+    let t: &dyn Transport = guard.as_ref();
+    let w = &search.waiting;
+    let stop = |notice: Notice| Err(stopped(env, conversation, &w.turn, notice, "", &current));
+    // Never the chat's session.
+    let (routing, prices) = match routed(env, t, &super::structured::session()) {
+        Ok(routed) => routed,
+        Err(notice) => return stop(notice),
+    };
+    let built = env.db.write(|db| {
+        if !super::enabled(db)? || !super::research::on(db)? {
+            return Ok(None);
+        }
+        // The call must still be the one that waits: a message sent since ends it.
+        if waiting(db, env.registry, conversation)?.is_none_or(|now| now.id != w.id) {
+            return Ok(None);
+        }
+        vault_index::refresh(db)?;
+        Ok(Some(super::news::states(db)?))
+    });
+    let states = match built {
+        Ok(Some(states)) => states,
+        Ok(None) => return stop(Notice::NotSent),
+        Err(_) if current() => return stop(Notice::Broke),
+        Err(_) => return Err(End::Discarded),
+    };
+    let research = Research {
+        scope: search.scope.clone(),
+        states: states.iter().filter_map(|s| crate::ai::wire::Usps::parse(s)).collect(),
+    };
+    let body = Outbound::build(Request::WebResearch(&research, &routing), &ToolSet::default());
+    let call = Call {
+        ask: Reserve {
+            models: routing.models().to_vec(),
+            max_tokens: MAX_TOKENS,
+            web_searches: super::research::SEARCHES,
+        },
+        routing: Some(routing.provider()),
+        conversation: Some(conversation),
+        turn: Some(&w.turn),
+        today: env.today,
+        at: env.now,
+        ..Call::default()
+    };
+    let mut wait = |d: Duration| current() && (env.wait)(d) && current();
+    let attempt = sent::send_with_retries(
+        env.db,
+        t,
+        &prices,
+        &call,
+        body.as_ref().map_err(|b| *b),
+        &current,
+        &mut wait,
+        &mut |_| {},
+    );
+    let streamed = match handed(attempt) {
+        Ok(streamed) => streamed,
+        Err(notice) => return stop(notice),
+    };
+    if !current() {
+        return Err(End::Discarded);
+    }
+    if let Some(failure) = streamed.failure {
+        return stop(failed(env, failure, &streamed));
+    }
+    let allowed = super::research::allowed(&states);
+    let found =
+        streamed.chunks.first().map(|reply| super::research::citations(reply, &allowed)).unwrap_or_default();
+    let stored = env.db.write(|db| {
+        if !current() {
+            return Err(AppError::Locked);
+        }
+        let batch = Batch::begin(db, "Nura")?;
+        let ctx = Ctx::new(&batch, conversation, &w.id, env.today)?.on(env.now, env.device);
+        let result = tools::news::research_results(&ctx, &found);
+        drop(ctx);
+        let result = result?;
+        let seq = next_seq(&batch.tx, conversation)?;
+        let part = json!({ "part": "result", "id": w.id, "tool": w.tool, "result": result.value() });
+        add(&batch, conversation, Role::Tool, seq, &w.turn, vec![part])?;
+        batch.commit(None).map(drop)
+    });
+    match stored {
+        Ok(()) => Ok(()),
+        Err(_) if !current() => Err(End::Discarded),
+        Err(_) => stop(Notice::Broke),
     }
 }
 
@@ -1267,8 +1447,16 @@ pub struct View {
 pub fn view(db: &Connection, conversation: &str, today: NaiveDate) -> Result<View> {
     let flags = assistant::flags(db, conversation)?;
     let results = super::figures::Results::of(db, conversation)?;
+    let all = ordered(db, conversation)?;
+    let answered: BTreeSet<String> = all
+        .iter()
+        .flat_map(|m| m.parts["parts"].as_array().cloned().unwrap_or_default())
+        .filter(|p| p["part"] == "result")
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect();
+    let last = all.last().map(|m| m.id.clone());
     let mut messages = vec![];
-    for m in ordered(db, conversation)?.into_iter().filter(|m| m.role != "tool") {
+    for m in all.into_iter().filter(|m| m.role != "tool") {
         let parts = m.parts["parts"].as_array().cloned().unwrap_or_default();
         let mut text = String::new();
         let mut tools = vec![];
@@ -1292,6 +1480,15 @@ pub fn view(db: &Connection, conversation: &str, today: NaiveDate) -> Result<Vie
                 Some("notice") => notice = serde_json::from_value::<Notice>(part["code"].clone()).ok(),
                 _ => {}
             }
+        }
+        // "Waiting for your confirmation" holds only while the action still waits: in the last message,
+        // with a call that has no answer. A cancelled web search leaves no turn after it.
+        let open = parts
+            .iter()
+            .filter(|p| p["part"] == "call")
+            .any(|p| p["id"].as_str().is_some_and(|id| !answered.contains(id)));
+        if notice == Some(Notice::Waiting) && !(open && last.as_deref() == Some(m.id.as_str())) {
+            notice = None;
         }
         // The user's own words are shown as typed, so only the model's numbers are checked.
         let blocks = super::figures::blocks(db, conversation, &results, &text, m.role == "assistant")?;
@@ -1327,6 +1524,13 @@ fn spawn(
     turn: String,
     redactions: BTreeMap<&'static str, u32>,
 ) {
+    spawn_with(shared, app, move |env| {
+        run(env, &conversation, &turn, redactions);
+    });
+}
+
+/// Runs `work` on its own thread against the open vault and OpenRouter, under the lock epoch from now.
+fn spawn_with(shared: Arc<Shared>, app: tauri::AppHandle, work: impl FnOnce(&Env<Shared>) + Send + 'static) {
     let epoch = shared.epoch.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let alive = || shared.epoch.load(Ordering::SeqCst) == epoch;
@@ -1352,7 +1556,7 @@ fn spawn(
             wait: &wait,
             device: &device,
         };
-        run(&env, &conversation, &turn, redactions);
+        work(&env);
     });
 }
 
@@ -1385,7 +1589,7 @@ pub async fn ai_pending(shared: App<'_>, conversation: String) -> Result<Option<
 
 /// The user's answer to the action that waits. On Confirm the action runs first, unless the vault locked
 /// since the dialog opened under `epoch`. The turn then carries on with `{"status": "confirmed"}` or
-/// `{"status": "declined"}`. Returns the turn, or `None` when nothing waits.
+/// `{"status": "declined"}`. Returns the turn, or `None` when nothing waits or a web search was cancelled.
 #[tauri::command]
 pub async fn ai_confirm(
     app: tauri::AppHandle,
@@ -1411,6 +1615,44 @@ pub async fn ai_confirm(
     if let Some(turn) = &turn {
         spawn(Arc::clone(&shared), app, conversation, turn.clone(), BTreeMap::new());
     }
+    Ok(turn)
+}
+
+/// Conversations whose web search is on its way. A second Search waits for the first.
+static SEARCHING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Search in the web research dialog, with the scope the user confirmed. Checks it now, unless the vault
+/// locked since the dialog opened under `epoch`, then sends the search on its own thread and carries the
+/// turn on with its results. Returns the turn. Cancel goes through `ai_confirm` and sends nothing.
+#[tauri::command]
+pub async fn ai_research(
+    app: tauri::AppHandle,
+    shared: App<'_>,
+    conversation: String,
+    scope: Value,
+    epoch: u64,
+) -> Result<String> {
+    let talk = conversation.clone();
+    let found = crate::app::blocking(&shared, move |s, _| {
+        if s.epoch.load(Ordering::SeqCst) != epoch {
+            return Err(AppError::Locked);
+        }
+        let vault = s.vault();
+        let db = vault.require_open()?;
+        if !super::enabled(db)? {
+            return invalid("assistant", Reason::NotAllowed);
+        }
+        search(db, tools::TOOLS, &talk, scope)
+    })
+    .await?;
+    if !SEARCHING.lock().unwrap_or_else(|e| e.into_inner()).insert(conversation.clone()) {
+        return invalid("web_research", Reason::NotAllowed);
+    }
+    let turn = found.waiting.turn.clone();
+    spawn_with(Arc::clone(&shared), app, move |env| {
+        research(env, &conversation, &found);
+        SEARCHING.lock().unwrap_or_else(|e| e.into_inner()).remove(&conversation);
+    });
     Ok(turn)
 }
 

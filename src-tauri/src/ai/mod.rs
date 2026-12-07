@@ -17,6 +17,8 @@
 //!   the Settings page: model, account checklist, narrator, commission figures and the release config.
 //! - `structured` sends the calls that aren't chat and get a JSON reply: the digest narration and the news
 //!   quarantine.
+//! - `research` holds web research's allowed domains, its switch and the citation filter. The model proposes a
+//!   search; it runs, in a request of its own, only after the user confirms its scope.
 //! - `sent` writes the `ai_egress` row of each attempt before its bytes go to Swift, and `budget` holds the
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
 //! - `vault_index` holds `VaultIndex` and `redact::FreeTextIndex`, built at unlock and dropped at lock.
@@ -45,6 +47,7 @@ pub mod outbound;
 pub mod prefs;
 pub mod project;
 pub mod redact;
+pub mod research;
 pub mod sent;
 pub mod structured;
 pub mod tools;

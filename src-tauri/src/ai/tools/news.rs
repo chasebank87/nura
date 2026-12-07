@@ -1,7 +1,11 @@
-//! The news tools (spec §7.3): `market_news` and `federal_register`. They read the public cache on the
-//! device; no tool call makes a request. Titles and summaries are the publishers' own text, cleaned and
-//! marked untrusted. A feed that failed three checks in a row makes its tool return `stale`, with what the
-//! cache still holds.
+//! The news tools (spec §7.3): `market_news`, `federal_register` and `web_research`. The first two read the
+//! public cache on the device; no tool call makes a request. Titles and summaries are the publishers' own
+//! text, cleaned and marked untrusted. A feed that failed three checks in a row makes its tool return
+//! `stale`, with what the cache still holds.
+//!
+//! `web_research` only proposes a search. It waits for the user to confirm the scope in a dialog, and the
+//! agent then sends it in a request of its own (`agent::research`). Its results are the citations on allowed
+//! domains, built here.
 
 use std::collections::BTreeSet;
 
@@ -10,21 +14,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Code, Ctx, Mcp, Tool, args,
+    Code, Ctx, Mcp, Tool,
+    actions::Status,
+    args,
     book::{AreasOf, areas_of},
     refuse, schema as s,
 };
 use crate::{
     ai::{
         news::{self, Feed},
-        outbound::Sent,
+        outbound::{Carrier, ResearchArgs, Sent, Topic as ResearchTopic},
+        research::{self, Cited},
         wire::{
-            Contract, Day, Fips, Outcome, Period, Public, RefText, SourceKind, Tier, Usps, YearMonth,
-            sanitize, wire_types,
+            Contract, Day, Fips, Handle, Outcome, Period, Public, RefText, SourceKind, Tier, Usps, Year,
+            YearMonth, sanitize, wire_types,
         },
     },
     error::Result,
-    records::market::{Cache, NewsItem, Summary},
+    records::{
+        counties,
+        market::{Cache, NewsItem, Summary},
+    },
 };
 
 /// The public cache, while Market news is on for this device and something was fetched.
@@ -415,6 +425,132 @@ pub const FEDERAL_REGISTER: Tool = Tool {
     input: register_input,
     output: register_output,
     run: federal_register,
+};
+
+// ---- web_research ----
+
+/// What the model writes, and what the dialog sends back once the user has confirmed or changed it. No free
+/// text: a topic and a public scope from closed lists.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResearchInput {
+    topic: ResearchTopic,
+    state: Option<String>,
+    county_fips: Option<String>,
+    carrier: Option<Carrier>,
+    year: Option<u16>,
+}
+
+/// A scope the closed schema and the bundled lists accept. A county must lie in the state when both are
+/// given. `None` for anything else.
+pub fn research_scope(input: Value) -> Option<ResearchArgs> {
+    if !s::valid(&research_input(), &input) {
+        return None;
+    }
+    let a: ResearchInput = args(input)?;
+    let state = match a.state.as_deref() {
+        Some(text) => Some(Usps::parse(text)?),
+        None => None,
+    };
+    let county = match a.county_fips.as_deref() {
+        Some(text) => Some(Fips::parse(text)?),
+        None => None,
+    };
+    if let (Some(state), Some(county)) = (state, county) {
+        let (_, of) = counties::find(&county.to_string())?;
+        if of != state.to_string() {
+            return None;
+        }
+    }
+    let year = match a.year {
+        Some(year) => Some(Year::new(year)?),
+        None => None,
+    };
+    Some(ResearchArgs { topic: a.topic, state, county, carrier: a.carrier, year })
+}
+
+/// The proposal the turn stores while the dialog is open. The model never sees it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Proposal {
+    pub status: Status,
+    pub scope: ResearchArgs,
+}
+
+/// One cited page: its title and the snippet the search returned, both the page's own text and untrusted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Found {
+    pub title: RefText,
+    pub source: Handle,
+    pub snippet: RefText,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WebResults {
+    pub results: Vec<Found>,
+}
+
+wire_types!(Proposal, Found, WebResults);
+
+/// Checks the scope and proposes the search. With the switch off on this device it is `unavailable`, and
+/// nothing waits.
+fn web_research(ctx: &Ctx, input: Value) -> Result<Sent> {
+    let Some(scope) = research_scope(input) else { return refuse(Code::InvalidInput) };
+    if !research::on(ctx.db())? {
+        return unavailable::<WebResults>(ctx, as_of(ctx.today));
+    }
+    Ok(Sent::of(&Proposal { status: Status::Ready, scope }))
+}
+
+/// The result the model gets after Search: each allowed citation as a source chip with its host's tier, and
+/// its title and snippet cleaned and marked untrusted.
+pub fn research_results(ctx: &Ctx, found: &[Cited]) -> Result<Sent> {
+    let mut results = vec![];
+    for cited in found {
+        let label = clean(Public::Name, &cited.host);
+        let source = ctx.source(&cited.url, SourceKind::Web, cited.tier, label)?;
+        let title = if cited.title.trim().is_empty() { &cited.host } else { &cited.title };
+        results.push(Found {
+            title: clean(Public::NewsTitle, title),
+            source,
+            snippet: clean(Public::NewsSummary, &cited.snippet),
+        });
+    }
+    Ok(ctx.envelope(Outcome::Ok, as_of(ctx.today), Some(WebResults { results })))
+}
+
+fn research_input() -> Value {
+    let carriers: Vec<&str> = Carrier::ALL.iter().map(|c| c.id()).collect();
+    s::object(
+        &[
+            ("topic", s::one_of(TOPICS)),
+            ("state", s::usps()),
+            ("county_fips", s::fips()),
+            ("carrier", s::one_of(&carriers)),
+            ("year", s::year()),
+        ],
+        &["topic"],
+    )
+}
+
+fn research_output() -> Value {
+    let found =
+        s::record(&[("title", s::ref_text()), ("source", s::handle("src")), ("snippet", s::ref_text())]);
+    let results = s::envelope(s::record(&[("results", s::array(found, research::MAX_TOTAL_RESULTS))]));
+    // Cancel answers `{"status": "declined"}`.
+    json!({ "oneOf": [results, s::object(&[("status", json!({ "const": "declined" }))], &["status"])] })
+}
+
+pub const WEB_RESEARCH: Tool = Tool {
+    name: "web_research",
+    phase: 3,
+    // It waits for the user like an action, and reaches past the device once they confirm.
+    read_only: false,
+    open_world: true,
+    mcp: Mcp::No,
+    needs: &["market_news"],
+    input: research_input,
+    output: research_output,
+    run: web_research,
 };
 
 #[cfg(test)]

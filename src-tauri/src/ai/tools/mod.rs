@@ -60,7 +60,8 @@ pub struct Tool {
     /// When it ships.
     pub phase: u8,
     pub read_only: bool,
-    /// Whether it reaches past the device. No tool here does: CMS data is the local copy.
+    /// Whether it reaches past the device. Only `web_research` does, after the user confirms it: CMS data
+    /// is the local copy.
     pub open_world: bool,
     pub mcp: Mcp,
     /// Tools whose results it builds on or whose logic it shares.
@@ -84,6 +85,7 @@ pub const TOOLS: &[Tool] = &[
     cms::DATA_FRESHNESS,
     news::MARKET_NEWS,
     news::FEDERAL_REGISTER,
+    news::WEB_RESEARCH,
     super::compliance::ENROLLMENT_CALENDAR,
     book::BOOK_OVERVIEW,
     book::BOOK_BREAKDOWN,
@@ -137,6 +139,7 @@ pub const PUBLIC: &[&str] = &[
     "data_freshness",
     "market_news",
     "federal_register",
+    "web_research",
     "enrollment_calendar",
     "rank_plans",
 ];
@@ -163,6 +166,9 @@ pub fn description(name: &str) -> &'static str {
         "data_freshness" => "When the local copies of CMS data and the book snapshot were taken.",
         "market_news" => "CMS and Federal Register news for the agent's areas, a state or a county.",
         "federal_register" => "CMS Federal Register documents on Medicare Advantage.",
+        "web_research" => {
+            "Proposes a web search of government and carrier sites. The agent confirms it first."
+        }
         "enrollment_calendar" => "Medicare enrollment periods and marketing dates, with citations.",
         "book_overview" => "Released totals for the agent's book: people by status, policies, money.",
         "book_breakdown" => "Released counts or sums of the book by up to two dimensions.",
