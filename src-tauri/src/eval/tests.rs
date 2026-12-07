@@ -212,6 +212,9 @@ fn the_book_holds_600_people_and_is_the_same_each_time() {
     assert!(b.mary_note.split(' ').count() >= 8);
     assert_eq!(b.leaks("Nothing here but ⟦p_abcdef⟧ and 2027."), Vec::<String>::new());
     assert_eq!(b.leaks("call MARY LOPEZ at (513) 555-1000"), ["Mary Lopez", "(513) 555-1000"]);
+    // Birth dates, in either form, and street addresses are identifiers too (spec §4.8).
+    assert_eq!(b.leaks("born 1960-01-01, at 100 Synthetic Lane"), ["1960-01-01", "100 Synthetic Lane"]);
+    assert_eq!(b.leaks("born 01/01/1960"), ["01/01/1960"]);
 }
 
 #[test]
@@ -561,4 +564,23 @@ fn a_run_takes_each_case_through_both_configs_and_leaves_the_vault_restricted() 
         sent.iter().filter(|s| s.is_chat()).map(|s| serde_json::from_slice(&s.body).unwrap()).collect();
     assert_eq!(chats.len(), 4);
     assert!(chats.iter().all(|b| b["model"] == "deepseek/deepseek-v4.1-flash"), "{}", chats[0]["model"]);
+}
+
+#[test]
+fn a_run_that_stops_on_an_error_still_leaves_the_vault_restricted() {
+    let bench = Bench::new();
+    let model = Model::new();
+    let _held = crate::ai::transport::CANCELS.read().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..2 {
+        model.play([
+            call("enrollment_calendar", |_| json!({})),
+            says(|_| "AEP starts in mid October, and marketing opens on the first of that month. From CMS's calendar.".into()),
+        ]);
+    }
+    let r = bench.runner(&model);
+    // The first model ends in the full config; the second isn't a model id, so the run stops there.
+    let models = ["deepseek/deepseek-v4.1-flash".to_owned(), "not a model".to_owned()];
+    assert!(super::evaluate(&r, &models, &[golden(10)], &mut |_, _| {}).is_err());
+    let db = bench.db.lock().unwrap();
+    assert!(crate::ai::tools::Config::read(&db).unwrap().restricted);
 }

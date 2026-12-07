@@ -97,3 +97,12 @@ Deviations and readings:
 - Each run appends to `results.jsonl`, so give each run its own folder.
 - `sublet` reported that it couldn't read the "Dev Boy" volume and leased the build folder on the internal disk.
 
+
+### 2026-12-07 (agent, review)
+
+An OCR review of f32584b covered 12 of 12 reviewable files. It found two Medium issues, both fixed, with tests. The full lib suite ran 1355 passed, 0 failed, 9 ignored; clippy (with and without `evals`) and fmt are clean.
+
+- `evaluate` put the vault back in the restricted config only when the run finished. A run that stopped on an error, such as an invalid model id or a failed score, left the vault in `full` without a release record. It now restores `restricted` on every path. Test: `a_run_that_stops_on_an_error_still_leaves_the_vault_restricted`.
+- The leak check left out birth dates and street addresses, which `VaultIndex` treats as identifiers (§4.8). It now covers both, and birth dates in `YYYY-MM-DD` and `MM/DD/YYYY` form.
+
+Low, and left as is: the emoji rule counts symbols such as ★ (U+2605) as emoji. The narration cost step stores this week's digest through `insights::ensure`, even though the module doc says nothing is stored. The higher per-call input limit (24,000 tokens) is a spec change the owner should confirm.

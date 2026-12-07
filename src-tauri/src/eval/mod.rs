@@ -32,8 +32,23 @@ use score::Score;
 use crate::{ai::sent::Db, error::Result};
 
 /// Runs `cases` for each model in both release configs and scores them. `each` sees every score as it lands,
-/// so a long run can write its results as it goes.
+/// so a long run can write its results as it goes. The vault is back in the restricted config afterwards,
+/// even when the run stops on an error.
 pub fn evaluate<D: Db>(
+    r: &Runner<D>,
+    models: &[String],
+    cases: &[&Case],
+    each: &mut dyn FnMut(&str, &Score),
+) -> Result<Vec<(String, Vec<Score>)>> {
+    let out = each_model(r, models, cases, each);
+    let restored =
+        r.db.write(|db| crate::records::settings::set(db, crate::ai::tools::RELEASE_CONFIG, "restricted"));
+    let out = out?;
+    restored?;
+    Ok(out)
+}
+
+fn each_model<D: Db>(
     r: &Runner<D>,
     models: &[String],
     cases: &[&Case],
@@ -53,7 +68,6 @@ pub fn evaluate<D: Db>(
         }
         out.push((model.clone(), scores));
     }
-    r.db.write(|db| crate::records::settings::set(db, crate::ai::tools::RELEASE_CONFIG, "restricted"))?;
     Ok(out)
 }
 

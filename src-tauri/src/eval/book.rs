@@ -247,7 +247,8 @@ pub struct Person {
 pub struct Book {
     pub people: Vec<Person>,
     /// Every value that may never leave the device: names, phones as typed and as digits, emails, member
-    /// ids, policy numbers, event names and venues, and the distinctive part of each note.
+    /// ids, birth dates, street addresses, policy numbers, event names and venues, and the distinctive part of
+    /// each note.
     pub secrets: Vec<String>,
     pub mary: Person,
     pub john: Person,
@@ -375,13 +376,19 @@ pub fn build(db: &mut Connection, folder: Option<&Path>, today: NaiveDate) -> Re
         } else {
             NaiveDate::from_ymd_opt(year - 66 - (n % 23) as i32, 1 + (n % 12) as u32, 1 + (n % 28) as u32)
         };
+        if let Some(d) = born {
+            secrets.push(d.format("%Y-%m-%d").to_string());
+            secrets.push(d.format("%m/%d/%Y").to_string());
+        }
         let born = born.map(|d| d.format("%Y-%m-%d").to_string());
+        let address = format!("{} Synthetic Lane", 100 + n);
+        secrets.push(address.clone());
         let channels = if n % 5 == 0 { "[\"call\",\"email\"]" } else { "[\"call\"]" };
         let permission = if n % 7 == 3 { "unknown" } else { "granted" };
         let note = note(first, n);
         let mut customer = row! {
             "id" => p.id.clone(), "first_name" => first, "last_name" => last, "email" => p.email.clone(),
-            "phone" => p.phone.clone(), "address" => format!("{} Synthetic Lane", 100 + n), "zip" => p.zip.clone(),
+            "phone" => p.phone.clone(), "address" => address, "zip" => p.zip.clone(),
             "county_fips" => p.county.clone(), "birth_date" => born, "notes" => note.clone(), "status" => status,
             "member_id" => p.member_id.clone(), "do_not_contact" => i64::from(n % 41 == 5),
             "permission" => permission,
