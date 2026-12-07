@@ -367,8 +367,35 @@ impl Gen<'_> {
         if let Some(prefix) = ONE_KIND.captures(pattern).map(|c| c[1].to_owned()) {
             return json!(self.handle(Some(&prefix)));
         }
+        static SOME_KINDS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^\^\(([a-z|]+)\)_\[a-z2-7\]\{6\}\$(\|\^s_\[a-z2-7\]\{6\}#\[0-9\]\{1,3\}\$)?$")
+                .unwrap()
+        });
+        if let Some(found) = SOME_KINDS.captures(pattern) {
+            let kinds: Vec<String> = found[1].split('|').map(str::to_owned).collect();
+            let kind = self.rng.pick(&kinds).clone();
+            let h = self.handle(Some(&kind));
+            let row = found.get(2).is_some() && h.starts_with("s_") && self.rng.below(4) == 0;
+            return json!(if row { format!("{h}#1") } else { h });
+        }
         let pick = |rng: &mut Seeded, all: &[&str]| json!(*rng.pick(all));
         match pattern {
+            // Action text, which holds no token.
+            "^[^⟦⟧]*$" => pick(
+                self.rng,
+                &[
+                    "Synthetic sweep check-in",
+                    "Leads rose this month",
+                    "Ask about the new card",
+                    "Plan review",
+                ],
+            ),
+            "^(ytd|py[0-9]{4}|[0-9]{4}-(0[1-9]|1[0-2]|q[1-4]))$" => {
+                pick(self.rng, &["2026-11", "2026-q4", "py2026", "ytd", "2027-q1"])
+            }
+            "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" => {
+                pick(self.rng, &["2027-02-10", "2027-05-10", "2026-12-20", "2027-13-40"])
+            }
             "^[a-z]{1,3}_[a-z2-7]{6}(#[0-9]{1,3})?$" => {
                 let h = self.handle(None);
                 json!(if self.rng.below(4) == 0 { format!("{h}#1") } else { h })
@@ -574,6 +601,32 @@ impl Run {
             Submitted::Started { conversation, turn } => (conversation, turn),
             Submitted::Review { .. } => panic!("a confirmed message needs no review"),
         };
+        Asked::Ran(conversation.clone(), self.turn(model, &conversation, &turn, counts))
+    }
+
+    /// The user confirms or declines the action that waits, and the turn carries on.
+    pub(super) fn answer(&self, model: &Arc<Model>, conversation: &str, confirmed: bool) -> End {
+        let turn = agent::answer(
+            &mut self.db.lock().unwrap(),
+            self.registry,
+            conversation,
+            confirmed,
+            today(),
+            &|| true,
+        )
+        .unwrap()
+        .expect("an action waits");
+        self.turn(model, conversation, &turn, BTreeMap::new())
+    }
+
+    /// Runs a turn to its end.
+    fn turn(
+        &self,
+        model: &Arc<Model>,
+        conversation: &str,
+        turn: &str,
+        counts: BTreeMap<&'static str, u32>,
+    ) -> End {
         // Another test turning the assistant off cancels every running turn. It waits for this one.
         let _held = crate::ai::transport::CANCELS.read().unwrap_or_else(|e| e.into_inner());
         let alive = || true;
@@ -590,8 +643,7 @@ impl Run {
             wait: &wait,
             device: &self.device,
         };
-        let end = agent::run(&env, &conversation, &turn, counts);
-        Asked::Ran(conversation, end)
+        agent::run(&env, conversation, turn, counts)
     }
 
     /// A chip for a customer, as the @ picker makes it, in a new conversation.
@@ -741,6 +793,18 @@ fn example(tool: &str) -> &'static str {
         "show" => r#"{"target":"{s}","columns":["name"]}"#,
         "figure_set" => r#"{"figure":"{f}","part":"counted"}"#,
         "figure_math" => r#"{"op":"sum","a":"{f}","b":"{f}"}"#,
+        "create_tasks" => {
+            r#"{"target":"{s}","title":"Synthetic sweep check-in","due":"2027-02-10","purpose":"follow_up","channel":"call"}"#
+        }
+        "save_insight" => r#"{"title":"Leads rose this month","body":"More leads came in.","refs":["{s}"]}"#,
+        "log_activity" => {
+            r#"{"target":"{p}","type":"{s}#1","day":"today","follow_up":{"due":"2027-01-05","purpose":"service"}}"#
+        }
+        "complete_tasks" => r#"{"target":"{s}"}"#,
+        "reschedule_tasks" => r#"{"target":"{s}","day":"2027-01-05"}"#,
+        "export_list" => r#"{"target":"{s}","list":"customers","columns":["name","phone"]}"#,
+        "export_mailing" => r#"{"target":"{s}"}"#,
+        "export_report_pdf" => r#"{"report":"overview","period":"2026-11"}"#,
         _ => panic!("{tool} has no example in the sweep"),
     }
 }
@@ -756,6 +820,27 @@ fn seeds(chip: Option<&str>) -> Vec<Move> {
         out.push(Move::Call("find", format!(r#"{{"kind":"policy","of":"{p}"}}"#)));
     }
     out
+}
+
+/// The calls that give an action's conversation the handles its example needs: a set of the right kind
+/// last, and for `log_activity` a row view of the activity types.
+fn action_setup(tool: &str) -> Vec<Move> {
+    match tool {
+        "complete_tasks" | "reschedule_tasks" => vec![Move::Call("find", r#"{"kind":"task"}"#.into())],
+        "log_activity" => vec![
+            Move::Call("find", r#"{"kind":"activity_type"}"#.into()),
+            Move::Call("rows", r#"{"set":"{s}","fields":["active"],"limit":5}"#.into()),
+        ],
+        _ => vec![Move::Call("find", r#"{"kind":"person"}"#.into())],
+    }
+}
+
+/// The kinds of arguments each action gets, then its example. Each runs in a conversation of its own.
+const PER_ACTION: &[Arg] = &[Arg::Fits, Arg::Fits, Arg::Widest, Arg::Stolen, Arg::Malformed, Arg::Malformed];
+
+/// Whether a swept tool is an action.
+fn is_action(tool: &str) -> bool {
+    registry().iter().any(|t| t.name == tool && !t.read_only)
 }
 
 /// Runs the sweep on a variant's vault in one release config.
@@ -808,18 +893,19 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
         model.bodies().iter().flat_map(|b| handles(&serde_json::from_slice(b).unwrap())).collect();
     // Generated calls a round of every tool at a time, with each tool's example as the second round, in
     // conversations about a person.
+    let reads: Vec<&'static str> = SWEPT.iter().copied().filter(|t| !is_action(t)).collect();
     let mut jobs: Vec<Move> = vec![];
     for (arg, n) in PER_TOOL {
         for _ in 0..*n {
-            jobs.extend(SWEPT.iter().map(|tool| Move::Make(tool, *arg)));
-            if jobs.len() == SWEPT.len() {
-                jobs.extend(SWEPT.iter().map(|tool| Move::Call(tool, example(tool).into())));
+            jobs.extend(reads.iter().map(|tool| Move::Make(tool, *arg)));
+            if jobs.len() == reads.len() {
+                jobs.extend(reads.iter().map(|tool| Move::Call(tool, example(tool).into())));
             }
         }
     }
     for (n, chunk) in jobs.chunks(2).enumerate() {
         // Rounds alternate between conversations about a person and ones without.
-        let round = n * 2 / SWEPT.len();
+        let round = n * 2 / reads.len();
         let chip = (round % 2 == 1).then(|| CHIPPED[n % CHIPPED.len()]);
         converse(&model, chip, chunk, n);
     }
@@ -833,6 +919,39 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
     for (n, chunk) in filtered.chunks(3).enumerate() {
         converse(&model, None, chunk, n);
         converse(&model, Some(CHIPPED[n % CHIPPED.len()]), chunk, n);
+    }
+    // Each action, last, in conversations about a person. One that waits is confirmed or declined in turn,
+    // and the turn carries on. `create_tasks` goes last of all: once its tasks exist their titles are
+    // record names, which no later request may hold.
+    let mut n = 0;
+    for tool in SWEPT.iter().copied().filter(|t| is_action(t)) {
+        let moves = PER_ACTION
+            .iter()
+            .map(|arg| Move::Make(tool, *arg))
+            .chain([Move::Call(tool, example(tool).into())]);
+        for job in moves {
+            let (talk, p) = run.chip(CHIPPED[n % CHIPPED.len()]);
+            let text = ASKED_ABOUT[n % ASKED_ABOUT.len()].replace("{p}", &p);
+            let before = model.made().len();
+            model.play(seeds(Some(&p)));
+            model.play(action_setup(tool));
+            model.play([job, Move::Answer("Done. The details are on your screen.".into())]);
+            let Asked::Ran(talk, mut end) = run.ask(&model, Some(&talk), &text) else {
+                panic!("the sweep's question was blocked: {text}")
+            };
+            if end == End::Waiting {
+                end = run.answer(&model, &talk, n % 2 == 0);
+            }
+            ends.push(end);
+            let made = model.made()[before..].to_vec();
+            let stored = run.calls(&talk);
+            assert_eq!(made.len(), stored.len(), "each call the model made was stored once");
+            for (made, (tool, kept, result)) in made.into_iter().zip(stored) {
+                assert_eq!(tool, made.tool);
+                calls.push(Checked { made, kept, result });
+            }
+            n += 1;
+        }
     }
     Swept { chats: model.bodies(), others, calls, ends, last4s }
 }

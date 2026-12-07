@@ -7,6 +7,8 @@
   import { asError, call, explain } from "$lib/app/call";
   import { Button } from "$lib/components/ui/button";
   import Nura from "$lib/nura/Nura.svelte";
+  import Action from "./Action.svelte";
+  import { waits } from "./action";
   import Composer from "./Composer.svelte";
   import Consent from "./Consent.svelte";
   import { ANSWERING, Announcer, IS_OFF, LOCKED, PUBLIC_ONLY, plainOf, type Mode, type View } from "./copy";
@@ -122,7 +124,9 @@
     }
   }
 
-  const failed = $derived(!!problem || !!view?.messages.at(-1)?.notice);
+  /** An action waits for the user: its dialog opens, with the effect and the names read here. */
+  const asking = $derived(!panel.streaming && waits(view?.messages.at(-1)?.notice));
+  const failed = $derived(!!problem || (!!view?.messages.at(-1)?.notice && !asking));
   const mood = $derived(panel.streaming ? "think" : failed ? "worry" : "happy");
   const status = $derived(panel.streaming ? ANSWERING : failed ? "Nura hit a problem" : "Nura is ready");
   const shownText = $derived(live.replace(/⟦[^⟧]*⟧?/g, "…"));
@@ -167,6 +171,9 @@
           <Message {conversation} said={m} last={m.role === "assistant" && (i === view.messages.length - 1 || view.messages[i + 1].role === "user")} onset={(h) => (showing = h)} />
         {/each}
         <SetList {conversation} bind:handle={showing} />
+        {#if asking}
+          <Action {conversation} onanswered={(turn) => (turn ? started(conversation, turn) : void load(conversation))} />
+        {/if}
       {/if}
       {#if panel.streaming && panel.streaming === panel.conversation}
         <p class="streaming" aria-hidden="true">{shownText}<span class="caret"></span></p>

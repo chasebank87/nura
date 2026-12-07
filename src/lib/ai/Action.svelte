@@ -1,0 +1,121 @@
+<script lang="ts">
+  // The confirmation for an action Nura proposed. The effect and every name are read from the vault on this device; the
+  // model only learns whether the user confirmed. Rust checks each person's permission again on Confirm, and a lock
+  // since the dialog opened makes Confirm write nothing.
+  import QuickLog from "$lib/activities/QuickLog.svelte";
+  import { asError, call, explain } from "$lib/app/call";
+  import { Button } from "$lib/components/ui/button";
+  import * as Dialog from "$lib/components/ui/dialog";
+  import { CHECK_FIRST, NOT_SENT, canConfirm, confirmLabel, effect as effectLine, group, leftOut, leftOutLine, quickLog, reasonLabel, saveCall, title, type Pending } from "./action";
+
+  type Member = { id: string; label: string };
+  let { conversation, onanswered }: { conversation: string; onanswered: (turn: string | null) => void } = $props();
+  const uid = $props.id();
+
+  let pending = $state.raw<Pending | null>(null);
+  let names = $state.raw<Record<string, Member[]>>({});
+  let busy = $state(false);
+  let problem = $state("");
+  // Quick Log saved the activity itself; closing it after that is not a "no".
+  let saved = false;
+
+  $effect(() => void open(conversation));
+
+  async function open(talk: string) {
+    pending = null;
+    names = {};
+    problem = "";
+    try {
+      const found = await call<Pending | null>("ai_pending", { conversation: talk });
+      if (talk !== conversation) return;
+      pending = found;
+      const labelled: Record<string, Member[]> = {};
+      for (const g of found?.groups ?? []) {
+        if (!g.ids.length) continue;
+        labelled[g.group] = await call<Member[]>("ai_labels", { kind: g.kind, ids: g.ids }).catch(() => []);
+      }
+      names = labelled;
+    } catch (error) {
+      problem = explain(asError(error));
+    }
+  }
+
+  async function answer(confirmed: boolean) {
+    if (!pending || busy) return;
+    busy = true;
+    problem = "";
+    try {
+      const save = confirmed ? saveCall(pending) : null;
+      // The save panel's Cancel keeps the dialog open, so the user can try again or decline.
+      if (save && !(await call<unknown>(save.command, save.args))) return;
+      const turn = await call<string | null>("ai_confirm", { conversation, confirmed, epoch: pending.epoch });
+      pending = null;
+      onanswered(turn);
+    } catch (error) {
+      problem = explain(asError(error));
+    } finally {
+      busy = false;
+    }
+  }
+
+  const log = $derived(pending ? quickLog(pending) : null);
+  const line = $derived(pending ? leftOutLine(pending) : null);
+</script>
+
+{#if pending && log}
+  <QuickLog to={log.to} given={log.given} onsaved={() => { saved = true; void answer(true); }} onclose={() => { if (!saved) void answer(false); }} />
+{:else if pending}
+  {@const p = pending}
+  {@const included = names.included ?? []}
+  {@const check = names.check_first ?? []}
+  <Dialog.Root bind:open={() => pending !== null, (open) => { if (!open) void answer(false); }}>
+    <Dialog.Content class="action sm:max-w-lg" aria-describedby="{uid}-effect">
+      <Dialog.Header>
+        <Dialog.Title>{title(p.tool)}</Dialog.Title>
+        <Dialog.Description id="{uid}-effect">{effectLine(p)}</Dialog.Description>
+      </Dialog.Header>
+      {#if included.length}
+        <details class="group" open={included.length <= 5}>
+          <summary>{p.tool === "create_tasks" || p.tool === "export_mailing" ? "Included" : "In this list"} <span class="count">{group(p, "included").length}</span></summary>
+          <ul>{#each included as m (m.id)}<li>{m.label}</li>{/each}</ul>
+        </details>
+      {/if}
+      {#if line}
+        <p class="note">{line}</p>
+        {#each leftOut(p) as g (g.group)}
+          <details class="group">
+            <summary>{reasonLabel(g.group)} <span class="count">{g.ids.length}</span></summary>
+            <ul>{#each names[g.group] ?? [] as m (m.id)}<li>{m.label}</li>{/each}</ul>
+          </details>
+        {/each}
+      {/if}
+      {#if group(p, "check_first").length}
+        <section class="check" aria-labelledby="{uid}-check">
+          <h3 id="{uid}-check">{CHECK_FIRST}</h3>
+          <p class="text-muted-foreground text-sm">They may be in an enrollment period. Nothing is added for them.</p>
+          <ul>{#each check as m (m.id)}<li>{m.label}</li>{/each}</ul>
+        </section>
+      {/if}
+      {#if p.groups.length}<p class="text-muted-foreground text-xs">{NOT_SENT}</p>{/if}
+      {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
+      <Dialog.Footer>
+        <Button variant="secondary" disabled={busy} onclick={() => answer(false)}>Cancel</Button>
+        <Button disabled={busy || !canConfirm(p)} onclick={() => answer(true)}>{busy ? "Working" : confirmLabel(p.tool)}</Button>
+      </Dialog.Footer>
+    </Dialog.Content>
+  </Dialog.Root>
+{:else if problem}
+  <p class="note bad" role="alert">{problem}</p>
+{/if}
+
+<style>
+  :global([data-slot="dialog-content"].action) { max-height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2rem); overflow: auto; }
+  .group { padding: 8px 14px; border-radius: var(--pebble-2); background: var(--section-soft); }
+  .group summary { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; font-weight: 700; }
+  .group summary::first-letter { text-transform: uppercase; }
+  .count { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+  .group ul, .check ul { display: grid; gap: 2px; max-height: 12rem; overflow: auto; padding: 4px 0 6px; }
+  .check { display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--pebble-3); outline: 2px solid var(--section); }
+  .check h3 { font-weight: 800; }
+  @media (pointer: coarse) { .group summary { min-height: 44px; } }
+</style>

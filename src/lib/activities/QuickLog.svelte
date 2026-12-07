@@ -18,13 +18,17 @@
   import TypeIcon from "./TypeIcon.svelte";
 
   // Logs an activity over the page that is open. Shell mounts it while it shows, so each opening starts a new form.
-  let { to, onclose }: { to: LogFor; onclose: () => void } = $props();
+  // Nura's log_activity opens it with the type, day and follow-up filled in; the user still types the notes and saves.
+  type Given = { type_id: string; date: string; follow_date: string };
+  let { to, given, onsaved, onclose }: { to: LogFor; given?: Given; onsaved?: () => void; onclose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
   const start = to;
+  // svelte-ignore state_referenced_locally
+  const first = given;
   const form = new Form(quickDraft(start), {
-    type_id: "", date: todayText(), time: nowTime(), notes: "",
-    customer_id: start.customer, policy_id: start.policy, event_id: start.event, follow_date: "",
+    type_id: first?.type_id ?? "", date: first?.date || todayText(), time: nowTime(), notes: "",
+    customer_id: start.customer, policy_id: start.policy, event_id: start.event, follow_date: first?.follow_date ?? "",
   });
   const links = new Loaded(tasks.links);
   const kinds = new Loaded(types.list);
@@ -48,7 +52,9 @@
     const { follow_date, ...v } = form.values;
     const follow = follow_date ? { title: followTitle(typeName), due_date: follow_date as string, due_time: null } : null;
     const receipt = await form.submit(() => activities.save(null, filled(v), null, follow), follow ? "Activity and follow-up saved" : "Activity saved");
-    if (receipt) onclose();
+    if (!receipt) return;
+    onsaved?.();
+    onclose();
   }
 
   function dismiss() {

@@ -6,6 +6,7 @@
 //! Arguments that don't fit the schema get a fixed code, never the bad input back. Figures and sources get
 //! handles, so a tool runs inside the batch that stores its result.
 
+pub mod actions;
 pub mod app;
 pub mod book;
 pub mod cms;
@@ -98,6 +99,14 @@ pub const TOOLS: &[Tool] = &[
     show::SHOW,
     figure::FIGURE_SET,
     figure::FIGURE_MATH,
+    actions::CREATE_TASKS,
+    actions::SAVE_INSIGHT,
+    actions::LOG_ACTIVITY,
+    actions::COMPLETE_TASKS,
+    actions::RESCHEDULE_TASKS,
+    actions::EXPORT_LIST,
+    actions::EXPORT_MAILING,
+    actions::EXPORT_REPORT_PDF,
 ];
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
@@ -163,6 +172,14 @@ pub fn description(name: &str) -> &'static str {
         "show" => "Shows a table, card or section on the device.",
         "figure_set" => "The records behind a released figure, as a set.",
         "figure_math" => "Ratio, difference, change, sum or average of two figures.",
+        "create_tasks" => "One task per person in a set or for one person. Waits for the agent to confirm.",
+        "save_insight" => "Saves a plain-text insight and its charts to Insights.",
+        "log_activity" => "Opens the activity form for a person or event. The agent types the notes.",
+        "complete_tasks" => "Completes the open tasks in a set.",
+        "reschedule_tasks" => "Moves the open tasks in a set to a day.",
+        "export_list" => "Saves a set's records as a CSV file.",
+        "export_mailing" => "Saves a mailing list of the people in a set who allow mail.",
+        "export_report_pdf" => "Saves a report for a period as a PDF.",
         _ => "",
     }
 }
@@ -195,6 +212,10 @@ pub enum Code {
     FigureMathResult,
     /// The tool couldn't read the vault. Nothing it made was kept.
     ToolFailed,
+    /// Outreach and follow-up tasks need a channel: permission is given for each one.
+    ChannelRequired,
+    /// Text about the OEP, such as "switch plans before March 31", in the OEP (42 CFR 422.2263(b)(7)).
+    OepThemed,
 }
 
 /// Every refusal code, as the output schemas list them.
@@ -214,6 +235,8 @@ pub const CODES: &[&str] = &[
     "rows_need_person_scope",
     "figure_math_result",
     "tool_failed",
+    "channel_required",
+    "oep_themed",
 ];
 
 impl From<agg::Rejected> for Code {

@@ -42,7 +42,9 @@ fn every_tool_has_closed_schemas_and_its_hints() {
         open_objects(&(tool.input)(), "input", &mut open);
         open_objects(&(tool.output)(), "output", &mut open);
         assert_eq!(open, Vec::<String>::new(), "{}", tool.name);
-        assert!(tool.read_only && !tool.open_world, "{}", tool.name);
+        assert!(!tool.open_world, "{}", tool.name);
+        // An action waits for the user and is never offered over MCP.
+        assert!(tool.read_only || (tool.mcp == Mcp::No && tool.phase >= 2), "{}", tool.name);
         assert!(tool.needs.iter().all(|n| super::tool(n).is_some()), "{}", tool.name);
         names.push(tool.name);
     }

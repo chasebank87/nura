@@ -116,8 +116,8 @@ const NOT_RUN: &[(&str, &str)] = &[
     ),
     (
         "ai_confirm",
-        "carries a turn on to openrouter.ai on its own thread; the test runs `agent::decide`, which stores \
-         the answer",
+        "carries a turn on to openrouter.ai on its own thread; the test runs `agent::decide`, which runs the \
+         confirmed action and stores the answer; ai::tools::actions::tests run each action",
     ),
     ("ai_models", "asks openrouter.ai for the model and ZDR lists; no vault access"),
 ];
@@ -726,6 +726,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
         ai::agent::Message { text: "How many clients turn 65 next month?".into(), ..Default::default() };
     let started = run.instead("ai_send", Expect::Write, |db| ai::agent::submit(db, &message).map(|(s, _)| s));
     let ai::agent::Submitted::Started { conversation: talk, .. } = started else { panic!("{started:?}") };
+    run.ok("ai_pending", ai::agent::ai_pending(st(), talk.clone()));
     run.instead("ai_confirm", Expect::Ok, |db| ai::agent::decide(db, ai::tools::TOOLS, &talk, true));
     run.ok("ai_messages", ai::agent::ai_messages(st(), talk.clone()));
     run.ok(
@@ -735,6 +736,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("ai_show", records::render_show::ai_show(st(), talk.clone(), "no-call".into(), None));
     run.ok("ai_show_set", records::render_token::ai_show_set(st(), talk.clone(), "s_abcdef".into()));
     run.ok("ai_show_chart", records::render_token::ai_show_chart(st(), talk.clone(), "ch_abcdef".into()));
+    run.any("ai_insight_charts", records::render_token::ai_insight_charts(st(), "no-insight".into()));
     run.ok("ai_labels", records::render_token::ai_labels(st(), "customer".into(), vec![ann.clone()]));
     run.ok("ai_prefs_get", ai::prefs::ai_prefs_get(st()));
     run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));

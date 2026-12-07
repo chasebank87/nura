@@ -1,16 +1,17 @@
 <script lang="ts">
   // A frozen chart with its exact figures, drawn on the device, and its table view. The model only had the released numbers.
   import { call } from "$lib/app/call";
-  import { CAPTION } from "./copy";
+  import { CAPTION, type Bar, type ChartView as Chart } from "./copy";
 
-  type Bar = { label: string; value: number; text: string };
-  type Chart = { caption: string; as_of: string; series: { measure: string; bars: Bar[]; unknown: Bar | null; total: Bar | null }[] };
-  let { conversation, handle }: { conversation: string; handle: string } = $props();
+  // A saved insight's copy comes as `given`; a chart in a conversation is read by its handle.
+  let { conversation = "", handle = "", given }: { conversation?: string; handle?: string; given?: Chart } = $props();
   const uid = $props.id();
-  let chart = $state.raw<Chart | null>(null);
+  let read = $state.raw<Chart | null>(null);
+  const chart = $derived(given ?? read);
   let table = $state(false);
   $effect(() => {
-    void call<Chart | null>("ai_show_chart", { conversation, handle }).then((c) => (chart = c), () => (chart = null));
+    if (given || !handle) return;
+    void call<Chart | null>("ai_show_chart", { conversation, handle }).then((c) => (read = c), () => (read = null));
   });
   const most = (bars: Bar[]) => Math.max(1, ...bars.map((b) => Math.abs(b.value)));
 </script>

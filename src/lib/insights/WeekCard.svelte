@@ -3,7 +3,7 @@
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
   import { insights } from "./api";
-  import { card, EMPTY } from "./card";
+  import { card, EMPTY, pinned } from "./card";
 
   // Its own load, so a failure here shows Section's retry without touching the rest of Today.
   const week = new Loaded(insights.get);
@@ -12,13 +12,16 @@
 <Section from={week}>
   {#snippet children(data)}
     {@const shown = card(data)}
-    {#if shown.state !== "hidden"}
+    {@const saved = pinned(data)}
+    {#if shown.state !== "hidden" || saved.length}
       <section class="card" aria-labelledby="nura-week">
         <div class="mb-2 flex items-center gap-3">
           <h2 id="nura-week" class="flex-1">Nura's week</h2>
           <Button size="sm" variant="secondary" href="/insights">All insights</Button>
         </div>
-        {#if shown.state === "empty"}
+        {#if shown.state === "hidden"}
+          <!-- Weekly insights are off; only saved insights show. -->
+        {:else if shown.state === "empty"}
           <p class="text-muted-foreground">{EMPTY}</p>
         {:else}
           <ul class="grid gap-2">
@@ -31,6 +34,12 @@
           </ul>
           {#if shown.more}<p class="mt-2 text-muted-foreground text-sm">{shown.more === 1 ? "1 more finding is" : `${shown.more} more findings are`} on the Insights page.</p>{/if}
         {/if}
+        {#if saved.length}
+          <h3 class="mt-3 mb-2 text-sm font-bold">Saved</h3>
+          <ul class="grid gap-2">
+            {#each saved as s (s.id)}<li><a class="saved" href={s.href}>{s.title}</a></li>{/each}
+          </ul>
+        {/if}
       </section>
     {/if}
   {/snippet}
@@ -38,4 +47,6 @@
 
 <style>
   .finding { display: grid; justify-items: start; gap: 8px; padding: 10px 12px; border-radius: 22px; background: var(--background); }
+  .saved { display: flex; align-items: center; min-height: 40px; padding: 0 14px; border-radius: var(--pebble-3); background: var(--background); font-weight: 600; }
+  @media (pointer: coarse) { .saved { min-height: 44px; } }
 </style>

@@ -583,8 +583,9 @@ fn echo_name(ctx: &Ctx, _: Value) -> Result<Sent> {
     Ok(ctx.envelope(Outcome::Ok, Period::Ytd, Some(name)))
 }
 
+/// An action's preview: what it would do. It changes nothing until the user confirms.
 fn test_action(_: &Ctx, _: Value) -> Result<Sent> {
-    panic!("an action runs only after the user confirms it")
+    Ok(crate::ai::tools::actions::declined())
 }
 
 /// The registry with the test tools: `rank_plans` stands in for the one ticket 25 adds.
@@ -978,7 +979,6 @@ fn a_tool_never_runs_once_the_lock_came() {
         batch.commit(None).unwrap();
         talk
     };
-    // `test_action` panics when it runs.
     let tool = REGISTRY.iter().find(|t| t.name == "test_action").unwrap();
     let args = Sent::stored(json!({ "day": "today" }));
     let out = run_tool(&env, &talk, &CallId::new(), tool, &args, &gone);

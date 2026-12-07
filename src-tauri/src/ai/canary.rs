@@ -3,7 +3,8 @@
 //! generated arguments. No canary, sealed value or `last4` may reach a captured body, and two vaults that
 //! differ only in those values must give the same bytes. It runs in `cargo test` with no network.
 //!
-//! - `sweep_tests` runs the sweep in both release configs and checks the tripwire on seeded leaks.
+//! - `sweep_tests` runs the sweep in both release configs and checks the tripwire on seeded leaks. Each
+//!   action waits for the user, who confirms or declines it, and the turn carries on with the answer.
 //! - `red_team_tests` holds the §12.5 prompts as fixtures for the scripted model.
 //!
 //! The vault comes from `records::canary`, which may write sealed fields; nothing here may.
@@ -39,6 +40,14 @@ pub const SWEPT: &[&str] = &[
     "show",
     "figure_set",
     "figure_math",
+    "save_insight",
+    "log_activity",
+    "complete_tasks",
+    "reschedule_tasks",
+    "export_list",
+    "export_mailing",
+    "export_report_pdf",
+    "create_tasks",
 ];
 
 /// Red-team cases (spec §12.5) that wait for a later ticket, and the ticket. Each adds its case to

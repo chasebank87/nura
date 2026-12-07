@@ -1,6 +1,6 @@
 # Confirmed actions, the contact gate and the OEP guard
 
-Status: needs-triage
+Status: resolved
 Blocked by: 13, 22
 Phase: 2
 Spec: `spec.md` §7.4, §11.1; `tools.md` §10
@@ -76,3 +76,26 @@ Nura can create tasks, save insights and run the other `tools.md` §10 actions o
 - Tokens are rejected in every action string argument (`tools.md` §3.4 item 4), so a task title never holds `⟦p_x⟧`.
 
 ## Comments
+
+### 2026-12-06: built
+
+What it does: when the model calls an action, its `run` checks the arguments and works out the effect (the preview), and the turn ends with "Waiting for your confirmation." The preview is kept with the call as a `preview` part that replay never sends. `ai_pending` gives the dialog the groups by record id and the lock epoch. The page names everyone with `ai_labels`, so no name goes through `src/ai/`. On Confirm, `ai_confirm` (with that epoch) runs `agent::answer`. Answer reads every person's rules again and writes inside one `Batch` labelled "Nura". Then it stores `{"status": "confirmed"}`, plus fresh `included` and `left_out_by_reason` sets and counts for `create_tasks` and `export_mailing`. Declining stores `{"status": "declined"}` and writes nothing. A lock since the dialog opened, or one that comes while Confirm runs, writes nothing.
+
+- `compliance.rs`: `Intent`, `Basis`, `Contact`, `contact_gate` (the §11.1 table, on `consent::decide`), `Coverage`, `oep_guard` (AEP sales, December 31 MA endings, the new-enrollee window from the first MA month, and uncertain cases sent to "Check before contacting") and `oep_themed`.
+- `tools/actions.rs`: `create_tasks`, `save_insight`, `log_activity`, `complete_tasks`, `reschedule_tasks`, `export_list`, `export_mailing` and `export_report_pdf`. All are phase 2, `Mcp::No`, and their strings take no token characters. Each group set follows k: a group of 1 to 10 is `{"lt": 11}`, and then the other non-empty groups are withheld. A withheld target, a `p_` or a row ref gives withheld groups. Confirm binds to the people the dialog showed as included.
+- `project.rs`: a `CONTACTS` projection, with `permission_refused` read on the device only. `privacy.rs` lets `src/ai/` name `consent` and bans its whole-record reads.
+- Page: `src/lib/ai/Action.svelte` and `action.ts` (the dialog and its copy), Panel opening it while an action waits, Quick Log taking `given` and `onsaved`, saved insights pinned on the Today card, and the Insights page drawing a saved insight's chart copies (`ai_insight_charts`) with its refs as kind chips.
+- Agent `PHASE` is now 2. The canary sweep covers every action with each argument kind, confirming or declining in turn.
+
+Tests: `ai::tools::actions::tests` (20, one or more per acceptance criterion, golden 12 on the fake transport included), `ai::compliance::tests` (the contact_gate table, OEP cases, the new enrollee through June 30, OEP-themed text), `records::render_token::tests::a_saved_insights_chart_copies_render_without_their_conversation`, the canary sweeps, `scripts/ai-action.test.ts` (6) and two more in `scripts/insights.test.ts`.
+
+Deviations and readings:
+- `left_out_by_reason` has two keys beyond `tools.md` §10: `oep` (removed for sure by `oep_guard`) and `former_member` (service to a former member). A Review from `contact_gate` goes under `check_first`.
+- `oep_guard` also takes `basis`, so a recorded `beneficiary_requested` passes. `create_tasks` has no `basis` argument, so it always passes none; the sales plan (ticket 24) records it.
+- Uncertain cases are read as: an ended MA or PDP policy with no end date, a sale after the effective date, an end before the effective date, and the new-enrollee window (always a stand-in).
+- An OEP-themed `create_tasks` title for non-service work due January to March is refused with the new code `oep_themed`. A missing channel gets `channel_required`.
+- Replay sends a `create_tasks` title as its task group's `tg_` handle. The real title stays in the preview part. Once the tasks exist, the title is a batch-task record name that the tripwire blocks, so the model's own words would have stopped every later request. If the model repeats a task title in its reply text, the next request is still blocked.
+- `log_activity`'s `type` also takes a row ref of an activity-type view. Built-in type names are common words the redactor never chips, so `rows` is the only way to reach one in the restricted config. The follow-up `purpose` isn't used: Quick Log's follow-up has none. Quick Log saves through its own command; Confirm writes nothing more. "Open full form" counts as declining.
+- The exports end in the page's existing commands (`export_list`, `mailing_export`, `report_pdf`) after Confirm, so no file or name passes through `src/ai/`. `mailing_export` also leaves out people with no address when it saves. That count isn't in the model's cells, and `oep_guard` doesn't run for a mailing (there is no contact date). `export_report_pdf` takes a period as `find` writes it (`2026-11`, `2026-q4`, `py2026`, `ytd`) and has no `digest` report yet (ticket 26). Its column and period schemas are kept small: the eight actions add about 3 KB to every request, and one sweep request had come within 140 tokens of the 12,000 limit.
+- `restore_from_trash` and `undo` aren't built. They come after the rest of phase 2, and `undo` needs the `change` kind (`tools.md` §6.15), which no ticket has made yet.
+- Golden 12's fake model calls `find(person, status: client)` without the six-month filter.

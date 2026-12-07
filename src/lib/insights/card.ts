@@ -28,3 +28,35 @@ export function weekName(week: string): string {
   const [year, number] = week.split("-W");
   return number ? `Week ${Number(number)}, ${year}` : week;
 }
+
+/** A saved insight pinned to the Today card: its plain-text title and where it is on the Insights page. */
+export type Pinned = { id: string; title: string; href: string };
+
+/** The newest saved insights, at most `MOST`. They show whether or not weekly insights are on. */
+export function pinned(data: Insights | undefined): Pinned[] {
+  return (data?.saved ?? []).slice(0, MOST).map((s) => ({ id: s.id, title: s.title, href: `/insights#saved-${s.id}` }));
+}
+
+const KINDS: Record<string, string> = {
+  ch: "a chart",
+  s: "a list",
+  pl: "a plan",
+  pt: "a plan type",
+  at: "an activity type",
+  ca: "a carrier",
+  e: "an event",
+  vn: "a venue",
+  src: "a source",
+};
+
+/** A saved insight's refs as chips. Outside the chat a handle shows only as its kind (`tools.md` §3.4 rule 5). */
+export function refLabels(refs: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(refs);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((r) => KINDS[String((r as { kind?: unknown })?.kind)] ?? "a record");
+}

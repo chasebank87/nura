@@ -134,6 +134,9 @@ export type Said = {
   id: string; role: "user" | "assistant"; turn: string; blocks: Block[]; tools: string[]; charts: string[]; sets: string[]; shows: string[];
   notice: { code: string; copy: string; try_again: boolean } | null; cost: number | null;
 };
+/** A chart's exact figures as `ai_show_chart` and `ai_insight_charts` give them. */
+export type Bar = { label: string; value: number; text: string };
+export type ChartView = { caption: string; as_of: string; series: { measure: string; bars: Bar[]; unknown: Bar | null; total: Bar | null }[] };
 /** A conversation as `ai_messages` gives it. */
 export type View = { title: string | null; has_person: boolean; public_only: boolean; messages: Said[] };
 

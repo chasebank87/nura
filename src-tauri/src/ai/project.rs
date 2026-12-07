@@ -71,6 +71,11 @@ pub const ON_DEVICE: &[(&str, &str, &str)] = &[
     ("cms_plan_detail", "segment", "to find a policy's plan by its CMS id"),
     ("cms_plan_detail", "drugs", "whether a policy's plan covers drugs, which puts it in MA or MAPD"),
     ("task", "source_ref", "to group a batch's tasks under one `tg_` handle"),
+    (
+        "customer",
+        "permission_refused",
+        "an unverified refusal leaves a person out of every contact an action proposes",
+    ),
 ];
 
 /// Whether a `Local` column may be read for use on the device: a record id, a link to one, or a column in
@@ -246,6 +251,15 @@ pub const PROOFS: Projection = Projection {
     local: &["customer_id", "date"],
 };
 
+/// One person's contact rules, read live when an action proposes contact and again on Confirm
+/// (spec §11.1). Nothing it reads goes in a result: only who is in which group, as counts.
+pub const CONTACTS: Projection = Projection {
+    table: "customer",
+    columns: &["status", "was_client", "do_not_contact", "permission", "permission_channels"],
+    use_: Purpose::Aggregate,
+    local: &["id", "permission_refused"],
+};
+
 /// What the book and record tools and the digest read, in each copy.
 pub const BOOK: &[Projection] = &[
     CUSTOMERS,
@@ -343,6 +357,7 @@ pub const CMS_DATASETS: Projection = Projection {
 /// Every declared projection. A test checks each one against the egress map.
 pub const ALL: &[Projection] = &[
     CUSTOMERS,
+    CONTACTS,
     INTERESTS,
     ACTIVITY_TYPES,
     DOCUMENTS,

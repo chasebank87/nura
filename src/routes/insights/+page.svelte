@@ -12,6 +12,7 @@
   import { Switch } from "$lib/components/ui/switch";
   import { insights, type Chart, type Finding, type Kind, type Week } from "$lib/insights/api";
   import { EMPTY, href, weekName } from "$lib/insights/card";
+  import SavedInsight from "$lib/insights/SavedInsight.svelte";
 
   const data = new Loaded(insights.get);
   let busy = $state(false);
@@ -80,11 +81,13 @@
 
     <section class="card" aria-labelledby="saved">
       <h2 id="saved" class="mb-3">Saved insights</h2>
+      <div class="grid gap-2">
       {#each d.saved as s (s.id)}
-        <article class="item"><h3>{s.title}</h3><p>{s.body}</p><p class="text-muted-foreground text-sm">Saved {new Date(s.created_at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</p></article>
+        <SavedInsight saved={s} />
       {:else}
         <p class="text-muted-foreground">No saved insights yet.</p>
       {/each}
+      </div>
     </section>
 
     {@const library = charts([...(d.on && d.current ? [d.current] : []), ...d.earlier])}

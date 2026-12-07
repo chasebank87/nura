@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sectionOf } from "../src/lib/app/places";
 import type { Finding, Insights } from "../src/lib/insights/api";
-import { card, EMPTY, href, MOST, weekName } from "../src/lib/insights/card";
+import { card, EMPTY, href, MOST, pinned, refLabels, weekName } from "../src/lib/insights/card";
 
 const read = (file: string) => readFileSync(join(import.meta.dir, "..", file), "utf8");
 
@@ -81,4 +81,23 @@ test("Today holds the card inside the split grid", () => {
   const split = today.indexOf('<div class="split">');
   expect(split).toBeGreaterThan(0);
   expect(today.indexOf("<WeekCard />")).toBeGreaterThan(split);
+});
+
+test("saved insights are pinned to the Today card, newest first, even with weekly insights off", () => {
+  const saved = ["a", "b", "c", "d"].map((id) => ({ id, title: `Insight ${id}`, body: "Plain text.", refs: "[]", charts: "[]", created_at: 1 }));
+  const off = { ...data(null, false), saved };
+  expect(card(off)).toEqual({ state: "hidden" });
+  expect(pinned(off)).toEqual(saved.slice(0, MOST).map((s) => ({ id: s.id, title: s.title, href: `/insights#saved-${s.id}` })));
+  expect(pinned(undefined)).toEqual([]);
+  const week = read("src/lib/insights/WeekCard.svelte");
+  expect(week).toContain('shown.state !== "hidden" || saved.length');
+  const page = read("src/lib/insights/SavedInsight.svelte");
+  expect(page).toContain('id="saved-{saved.id}"');
+  expect(page).toContain("ai_insight_charts");
+});
+
+test("a saved insight's refs show only as kinds", () => {
+  expect(refLabels(JSON.stringify([{ handle: "ch_abcdef", kind: "ch" }, { handle: "s_abcdef", kind: "s" }, { handle: "x_abcdef", kind: "x" }]))).toEqual(["a chart", "a list", "a record"]);
+  expect(refLabels("not json")).toEqual([]);
+  expect(refLabels("{}")).toEqual([]);
 });

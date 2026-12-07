@@ -807,6 +807,7 @@ const RECORD_ITEMS: &[&str] = &[
     "ai_sent",
     "assistant",
     "cms",
+    "consent",
     "counties",
     "matching",
     "merge",
@@ -827,6 +828,13 @@ const RECORD_READS: &[(&str, &str)] = &[
     ("tasks", "get"),
     ("tasks", "links"),
     ("tasks", "preview"),
+    // `consent::decide` and `Channel` work on rows the projections read. These read customers by id, with
+    // their names and addresses.
+    ("consent", "check"),
+    ("consent", "review"),
+    ("consent", "mailing"),
+    ("consent", "mailing_csv"),
+    ("consent", "mailing_bytes"),
     ("matching", "for_customer"),
     ("matching", "match_plan"),
     ("cms", "find"),

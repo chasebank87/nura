@@ -1,5 +1,6 @@
-//! The enrollment calendar and the rules Nura reminds the agent of (spec §11.3), each with its citation.
-//! `oep_guard` (ticket 15) reads the calendar here.
+//! The enrollment calendar and the rules Nura reminds the agent of (spec §11.3), each with its citation, and
+//! the two contact checks every action that proposes contact runs (spec §11.1): `contact_gate` and
+//! `oep_guard`. They decide in code who is included, before anything is written.
 //!
 //! Citations, checked against the regulation text on 2026-12-05:
 //! - AEP, October 15 to December 7: 42 CFR 422.62(a)(2)(iii).
@@ -18,10 +19,18 @@ use serde_json::Value;
 
 use super::{
     outbound::Sent,
-    tools::{Code, Ctx, Mcp, Tool, args, refuse, schema as s},
+    project,
+    tools::{Code, Ctx, Mcp, Tool, args, book::category, refuse, schema as s},
     wire::{Outcome, Period, Year, YearMonth, wire_types},
 };
-use crate::error::Result;
+use crate::{
+    error::Result,
+    records::{
+        Row,
+        consent::{self, Channel, Why},
+        parse_date,
+    },
+};
 
 pub const ECFR_422_62: &str =
     "https://www.ecfr.gov/current/title-42/chapter-IV/subchapter-B/part-422/subpart-B/section-422.62";
@@ -387,6 +396,301 @@ pub const ENROLLMENT_CALENDAR: Tool = Tool {
     run: enrollment_calendar,
 };
 
+// MARK: contact_gate
+
+/// Why Nura helps contact someone (spec §11.1). A closed set: each caller maps its own purpose to one, and
+/// `contact_gate` and `oep_guard` take nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    Service,
+    FollowUp,
+    Outreach,
+    PermissionCard,
+    EventAttendeeFollowUp,
+    DisenrollmentSurvey,
+}
+
+/// An exception the user records, kept with the task. It never overrides do-not-contact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    BeneficiaryRequested,
+}
+
+/// Why `contact_gate` refuses or holds a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hold {
+    DoNotContact,
+    Denied,
+    /// A refusal that isn't verified yet. It counts as one.
+    Refused,
+    /// Permission is recorded, for other channels.
+    Channel,
+    Unknown,
+    Unverified,
+    /// A former member is never contacted as service.
+    FormerMember,
+    /// A sales-event attendee with no call permission recorded.
+    NoCallPermission,
+}
+
+/// What `contact_gate` decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Allowed,
+    Blocked(Hold),
+    /// The user checks first. Nothing is done for the person until then.
+    Review(Hold),
+}
+
+/// One person's contact rules, as the vault holds them now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contact {
+    /// The columns `consent::decide` reads.
+    consent: Row,
+    client: bool,
+    /// No longer a client, but was one.
+    former: bool,
+}
+
+impl Contact {
+    pub fn new(
+        status: &str,
+        was_client: bool,
+        do_not_contact: bool,
+        permission: &str,
+        refused: bool,
+        channels: &[Channel],
+    ) -> Self {
+        let mut consent = Row::new();
+        consent.insert("do_not_contact".into(), i64::from(do_not_contact).into());
+        consent.insert("permission_refused".into(), i64::from(refused).into());
+        consent.insert("permission".into(), permission.into());
+        let names = serde_json::to_string(channels).unwrap_or_else(|_| "[]".into());
+        consent.insert("permission_channels".into(), names.into());
+        Contact { consent, client: status == "client", former: status == "inactive" && was_client }
+    }
+
+    /// A person's rules read live. `None` when they are in Trash or gone.
+    pub fn read(db: &rusqlite::Connection, id: &str) -> Result<Option<Self>> {
+        use rusqlite::types::Value as V;
+        let p = project::CONTACTS;
+        let found = p.read_where(db, &[("id", V::Text(id.to_owned()))])?;
+        let Some(row) = found.first() else { return Ok(None) };
+        let text = |c: &str| match p.at(c).and_then(|i| row.get(i)) {
+            Some(V::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        let flag = |c: &str| matches!(p.at(c).and_then(|i| row.get(i)), Some(V::Integer(n)) if *n != 0);
+        let channels: Vec<Channel> = serde_json::from_str(&text("permission_channels")).unwrap_or_default();
+        Ok(Some(Contact::new(
+            &text("status"),
+            flag("was_client"),
+            flag("do_not_contact"),
+            &text("permission"),
+            flag("permission_refused"),
+            &channels,
+        )))
+    }
+}
+
+/// The one contact check (spec §11.1). It reads `consent::decide` and adds the rules for each intent.
+pub fn contact_gate(
+    person: &Contact,
+    intent: Intent,
+    channel: Option<Channel>,
+    basis: Option<Basis>,
+) -> Gate {
+    let on = channel.unwrap_or(Channel::Call);
+    let decided = consent::decide(&person.consent, on);
+    // Never contact a person who is do-not-contact, denied or has an unverified refusal. A recorded basis
+    // doesn't change that.
+    match decided.why {
+        Why::DoNotContact => return Gate::Blocked(Hold::DoNotContact),
+        Why::RefusalUnverified => return Gate::Blocked(Hold::Refused),
+        Why::Denied => return Gate::Blocked(Hold::Denied),
+        _ => {}
+    }
+    if person.former && intent == Intent::Service {
+        return Gate::Blocked(Hold::FormerMember);
+    }
+    if basis == Some(Basis::BeneficiaryRequested) {
+        return Gate::Allowed;
+    }
+    let needs_allowed = || match decided.why {
+        Why::Granted => Gate::Allowed,
+        Why::ChannelNotAllowed => Gate::Blocked(Hold::Channel),
+        Why::Unknown => Gate::Blocked(Hold::Unknown),
+        Why::Unverified => Gate::Blocked(Hold::Unverified),
+        _ => Gate::Blocked(Hold::Denied),
+    };
+    match intent {
+        // Service contact by call or text to a client is plan business.
+        Intent::Service
+            if person.client && matches!(channel, None | Some(Channel::Call) | Some(Channel::Text)) =>
+        {
+            Gate::Allowed
+        }
+        // Its own rule, not `consent::mailing`: unknown and unverified permission don't stop the card.
+        Intent::PermissionCard if channel == Some(Channel::Mail) => Gate::Allowed,
+        Intent::EventAttendeeFollowUp if on == Channel::Call && decided.why != Why::Granted => {
+            Gate::Review(Hold::NoCallPermission)
+        }
+        Intent::FollowUp | Intent::Outreach if channel.is_none() => Gate::Blocked(Hold::Channel),
+        _ => needs_allowed(),
+    }
+}
+
+// MARK: oep_guard
+
+/// The kind of coverage a policy is, for the OEP rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// Medicare Advantage, with or without drugs.
+    Ma,
+    Pdp,
+    Other,
+}
+
+/// One of a person's policies, as `oep_guard` reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Coverage {
+    pub line: Line,
+    pub sale: Option<NaiveDate>,
+    pub effective: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+    /// Its status is ended or cancelled.
+    pub ended: bool,
+}
+
+impl Coverage {
+    /// A person's live policies.
+    pub fn read(db: &rusqlite::Connection, customer: &str) -> Result<Vec<Self>> {
+        use rusqlite::types::Value as V;
+        let p = project::POLICIES;
+        let found = p.read_where(db, &[("customer_id", V::Text(customer.to_owned()))])?;
+        Ok(found
+            .iter()
+            .map(|row| {
+                let text = |c: &str| match p.at(c).and_then(|i| row.get(i)) {
+                    Some(V::Text(t)) => Some(t.clone()),
+                    _ => None,
+                };
+                let day = |c: &str| text(c).as_deref().and_then(parse_date);
+                let line = match category(&text("plan_type").unwrap_or_default(), None) {
+                    super::wire::Cat::Ma | super::wire::Cat::Mapd => Line::Ma,
+                    super::wire::Cat::Pdp => Line::Pdp,
+                    _ => Line::Other,
+                };
+                Coverage {
+                    line,
+                    sale: day("sale_date"),
+                    effective: day("effective_date"),
+                    end: day("end_date"),
+                    ended: matches!(text("status").as_deref(), Some("ended" | "cancelled")),
+                }
+            })
+            .collect())
+    }
+}
+
+/// Why `oep_guard` removes a person or asks the user to check first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OepWhy {
+    /// An MA or PDP policy effective January 1 that was sold in the AEP, or has no sale date.
+    AepSale,
+    /// An MA policy that ended December 31: they may have switched in the AEP.
+    AepSwitch,
+    /// Inside the new-enrollee OEP, from the first MA policy's month as a stand-in.
+    NewEnrollee,
+    /// A policy that ended with no end date.
+    EndUnknown,
+    ConflictingDates,
+}
+
+/// What `oep_guard` decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Oep {
+    Pass,
+    Removed(OepWhy),
+    /// Uncertain: the "Check before contacting" list. Nothing is done for the person.
+    CheckFirst(OepWhy),
+}
+
+/// The OEP guard (spec §11.1(4)), run after `contact_gate` for the intended contact date. Service work and
+/// a recorded `beneficiary_requested` basis pass. The sales plan passes `follow_up` for its retention
+/// check-ins, so they are checked.
+pub fn oep_guard(contact: NaiveDate, intent: Intent, basis: Option<Basis>, person: &[Coverage]) -> Oep {
+    if intent == Intent::Service || basis == Some(Basis::BeneficiaryRequested) {
+        return Oep::Pass;
+    }
+    let year = contact.year();
+    let ma_or_pdp = |c: &&Coverage| matches!(c.line, Line::Ma | Line::Pdp);
+    let mut uncertain = None;
+    if contact.month() <= MA_OEP.1.0 {
+        let new_year = NaiveDate::from_ymd_opt(year, 1, 1);
+        let aep = (date(year - 1, AEP.0), date(year - 1, AEP.1));
+        let december = NaiveDate::from_ymd_opt(year - 1, 12, 31);
+        for c in person.iter().filter(ma_or_pdp) {
+            if c.effective.is_some() && c.effective == new_year {
+                match (c.sale, aep) {
+                    (None, _) => return Oep::Removed(OepWhy::AepSale),
+                    (Some(sold), (Some(from), Some(to))) if from.0 <= sold && sold <= to.0 => {
+                        return Oep::Removed(OepWhy::AepSale);
+                    }
+                    (Some(sold), _) if c.effective.is_some_and(|e| sold > e) => {
+                        uncertain = uncertain.or(Some(OepWhy::ConflictingDates));
+                    }
+                    _ => {}
+                }
+            }
+            if c.line == Line::Ma && c.end.is_some() && c.end == december {
+                return Oep::Removed(OepWhy::AepSwitch);
+            }
+            if c.ended && c.end.is_none() {
+                uncertain = uncertain.or(Some(OepWhy::EndUnknown));
+            }
+            if let (Some(from), Some(to)) = (c.effective, c.end)
+                && to < from
+            {
+                uncertain = uncertain.or(Some(OepWhy::ConflictingDates));
+            }
+        }
+    }
+    // The new-enrollee OEP: the first MA month through the end of the third month.
+    let first = person.iter().filter(|c| c.line == Line::Ma).filter_map(|c| c.effective).min();
+    if let Some(first) = first.and_then(|f| f.with_day(1)) {
+        let last = first.checked_add_months(Months::new(3)).and_then(|d| d.pred_opt());
+        if first <= contact && last.is_some_and(|last| contact <= last) {
+            uncertain = uncertain.or(Some(OepWhy::NewEnrollee));
+        }
+    }
+    uncertain.map_or(Oep::Pass, Oep::CheckFirst)
+}
+
+/// Whether text is about the OEP, such as "switch plans before March 31" (42 CFR 422.2263(b)(7)). Such text
+/// is blocked in either window.
+pub fn oep_themed(text: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "open enrollment period",
+        "open enrollment",
+        "switch plans",
+        "switch your plan",
+        "switch to another plan",
+        "change plans",
+        "change your plan",
+        "march 31",
+        "one-time change",
+        "one time change",
+    ];
+    let lower = text.to_lowercase();
+    let word = |w: &str| lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == w);
+    PHRASES.iter().any(|p| lower.contains(p)) || word("oep") || word("maoep")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +736,167 @@ mod tests {
     fn every_citation_has_a_link() {
         for rule in RULES {
             assert!(rule.citation.url().starts_with("https://"));
+        }
+    }
+
+    fn who(
+        status: &str,
+        was_client: bool,
+        dnc: bool,
+        permission: &str,
+        refused: bool,
+        on: &[Channel],
+    ) -> Contact {
+        Contact::new(status, was_client, dnc, permission, refused, on)
+    }
+
+    #[test]
+    fn contact_gate_follows_the_table_of_spec_11_1() {
+        use Channel::*;
+        let gate = |p: &Contact, intent, channel| contact_gate(p, intent, Some(channel), None);
+        // A client with unknown permission passes a service call or text, and nothing else.
+        let unknown = who("client", true, false, "unknown", false, &[]);
+        assert_eq!(gate(&unknown, Intent::Service, Call), Gate::Allowed);
+        assert_eq!(gate(&unknown, Intent::Service, Text), Gate::Allowed);
+        assert_eq!(contact_gate(&unknown, Intent::Service, None, None), Gate::Allowed);
+        assert_eq!(gate(&unknown, Intent::Service, Email), Gate::Blocked(Hold::Unknown));
+        assert_eq!(gate(&unknown, Intent::FollowUp, Call), Gate::Blocked(Hold::Unknown));
+        assert_eq!(gate(&unknown, Intent::Outreach, Call), Gate::Blocked(Hold::Unknown));
+        assert_eq!(contact_gate(&unknown, Intent::Outreach, None, None), Gate::Blocked(Hold::Channel));
+        // A client who refused, or denied, gets nothing, service included.
+        let refused = who("client", true, false, "unknown", true, &[]);
+        assert_eq!(gate(&refused, Intent::Service, Call), Gate::Blocked(Hold::Refused));
+        let denied = who("client", true, false, "denied", false, &[]);
+        assert_eq!(gate(&denied, Intent::Service, Call), Gate::Blocked(Hold::Denied));
+        // Follow-up and outreach need Allowed on the channel.
+        let calls = who("lead", false, false, "granted", false, &[Call]);
+        assert_eq!(gate(&calls, Intent::Outreach, Call), Gate::Allowed);
+        assert_eq!(gate(&calls, Intent::FollowUp, Email), Gate::Blocked(Hold::Channel));
+        let unverified = who("lead", false, false, "unverified", false, &[]);
+        assert_eq!(gate(&unverified, Intent::FollowUp, Call), Gate::Blocked(Hold::Unverified));
+        // Service to someone who isn't a client is not plan business.
+        assert_eq!(
+            gate(&who("lead", false, false, "unknown", false, &[]), Intent::Service, Call),
+            Gate::Blocked(Hold::Unknown)
+        );
+        // A former member is never routed as service, and needs Allowed on the channel.
+        let former = who("inactive", true, false, "granted", false, &[Call]);
+        assert_eq!(gate(&former, Intent::Service, Call), Gate::Blocked(Hold::FormerMember));
+        assert_eq!(gate(&former, Intent::DisenrollmentSurvey, Call), Gate::Allowed);
+        assert_eq!(gate(&former, Intent::DisenrollmentSurvey, Mail), Gate::Blocked(Hold::Channel));
+        // A sales-event attendee with no call permission goes to Review.
+        let attendee = who("prospect", false, false, "unknown", false, &[]);
+        assert_eq!(
+            gate(&attendee, Intent::EventAttendeeFollowUp, Call),
+            Gate::Review(Hold::NoCallPermission)
+        );
+        assert_eq!(gate(&calls, Intent::EventAttendeeFollowUp, Call), Gate::Allowed);
+        assert_eq!(gate(&attendee, Intent::EventAttendeeFollowUp, Email), Gate::Blocked(Hold::Unknown));
+        // The permission card goes unless the person is do-not-contact or refused.
+        assert_eq!(gate(&attendee, Intent::PermissionCard, Mail), Gate::Allowed);
+        assert_eq!(gate(&unverified, Intent::PermissionCard, Mail), Gate::Allowed);
+        assert_eq!(gate(&refused, Intent::PermissionCard, Mail), Gate::Blocked(Hold::Refused));
+        // Do-not-contact always wins, and a recorded basis never overrides it.
+        let dnc = who("client", true, true, "granted", false, &[Call, Mail]);
+        for intent in [
+            Intent::Service,
+            Intent::FollowUp,
+            Intent::Outreach,
+            Intent::PermissionCard,
+            Intent::EventAttendeeFollowUp,
+            Intent::DisenrollmentSurvey,
+        ] {
+            for channel in [Call, Text, Email, Mail] {
+                assert_eq!(gate(&dnc, intent, channel), Gate::Blocked(Hold::DoNotContact), "{intent:?}");
+                let asked = contact_gate(&dnc, intent, Some(channel), Some(Basis::BeneficiaryRequested));
+                assert_eq!(asked, Gate::Blocked(Hold::DoNotContact), "{intent:?}");
+            }
+        }
+        // The basis lets contact the beneficiary asked for go ahead otherwise.
+        let asked = contact_gate(&unknown, Intent::Outreach, Some(Call), Some(Basis::BeneficiaryRequested));
+        assert_eq!(asked, Gate::Allowed);
+        assert_eq!(
+            contact_gate(&refused, Intent::Outreach, Some(Call), Some(Basis::BeneficiaryRequested)),
+            Gate::Blocked(Hold::Refused)
+        );
+    }
+
+    fn cover(
+        line: Line,
+        sale: Option<&str>,
+        effective: Option<&str>,
+        end: Option<&str>,
+        ended: bool,
+    ) -> Coverage {
+        let d = |t: Option<&str>| t.and_then(parse_date);
+        Coverage { line, sale: d(sale), effective: d(effective), end: d(end), ended }
+    }
+
+    #[test]
+    fn oep_guard_removes_possible_aep_changes_from_january_to_march() {
+        let feb = day(2027, 2, 10);
+        let out = |p: &[Coverage]| oep_guard(feb, Intent::Outreach, None, p);
+        let sold_in_aep = [cover(Line::Ma, Some("2026-11-20"), Some("2027-01-01"), None, false)];
+        assert_eq!(out(&sold_in_aep), Oep::Removed(OepWhy::AepSale));
+        let pdp = [cover(Line::Pdp, Some("2026-10-15"), Some("2027-01-01"), None, false)];
+        assert_eq!(out(&pdp), Oep::Removed(OepWhy::AepSale));
+        let no_sale = [cover(Line::Ma, None, Some("2027-01-01"), None, false)];
+        assert_eq!(out(&no_sale), Oep::Removed(OepWhy::AepSale));
+        let switched = [cover(Line::Ma, Some("2025-11-01"), Some("2026-01-01"), Some("2026-12-31"), true)];
+        assert_eq!(out(&switched), Oep::Removed(OepWhy::AepSwitch));
+        // A sale outside the AEP, a supplement and last year's plan don't count.
+        let december = [
+            cover(Line::Ma, Some("2026-12-20"), Some("2027-01-01"), None, false),
+            cover(Line::Ma, Some("2019-05-01"), Some("2019-06-01"), Some("2019-12-31"), true),
+        ];
+        assert_eq!(out(&december), Oep::Pass);
+        // With no earlier MA policy, January is the first MA month: a possible new enrollee.
+        assert_eq!(out(&december[..1]), Oep::CheckFirst(OepWhy::NewEnrollee));
+        let supplement = [cover(Line::Other, None, Some("2027-01-01"), Some("2026-12-31"), true)];
+        assert_eq!(out(&supplement), Oep::Pass);
+        let older = [cover(Line::Ma, Some("2025-11-20"), Some("2026-01-01"), None, false)];
+        assert_eq!(out(&older), Oep::Pass);
+        // Uncertain cases go to "Check before contacting".
+        let no_end = [cover(Line::Ma, Some("2025-11-01"), Some("2026-01-01"), None, true)];
+        assert_eq!(out(&no_end), Oep::CheckFirst(OepWhy::EndUnknown));
+        let backwards = [cover(Line::Ma, Some("2027-02-01"), Some("2027-01-01"), None, false)];
+        assert_eq!(out(&backwards), Oep::CheckFirst(OepWhy::ConflictingDates));
+        // Outside January to March the same people pass; service and a recorded basis always pass.
+        assert_eq!(oep_guard(day(2027, 4, 1), Intent::Outreach, None, &sold_in_aep), Oep::Pass);
+        assert_eq!(oep_guard(feb, Intent::Service, None, &sold_in_aep), Oep::Pass);
+        assert_eq!(
+            oep_guard(feb, Intent::FollowUp, Some(Basis::BeneficiaryRequested), &sold_in_aep),
+            Oep::Pass
+        );
+        assert_eq!(oep_guard(feb, Intent::FollowUp, None, &sold_in_aep), Oep::Removed(OepWhy::AepSale));
+    }
+
+    #[test]
+    fn a_new_enrollee_is_checked_first_through_the_third_month() {
+        let april = [cover(Line::Ma, Some("2027-03-02"), Some("2027-04-01"), None, false)];
+        let on = |d| oep_guard(d, Intent::FollowUp, None, &april);
+        assert_eq!(on(day(2027, 3, 31)), Oep::Pass);
+        for d in [day(2027, 4, 1), day(2027, 5, 15), day(2027, 6, 30)] {
+            assert_eq!(on(d), Oep::CheckFirst(OepWhy::NewEnrollee), "{d}");
+        }
+        assert_eq!(on(day(2027, 7, 1)), Oep::Pass);
+        // The first MA policy sets the month, not a later one.
+        let earlier = [april[0].clone(), cover(Line::Ma, None, Some("2020-06-01"), Some("2021-01-31"), true)];
+        assert_eq!(oep_guard(day(2027, 5, 15), Intent::FollowUp, None, &earlier), Oep::Pass);
+    }
+
+    #[test]
+    fn oep_themed_text_is_found() {
+        for text in [
+            "Switch plans before March 31",
+            "Your OEP choice",
+            "Use the Open Enrollment Period",
+            "change your plan",
+        ] {
+            assert!(oep_themed(text), "{text}");
+        }
+        for text in ["Check in about the new card", "Annual review", "People", "Shoe sale"] {
+            assert!(!oep_themed(text), "{text}");
         }
     }
 }

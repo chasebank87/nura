@@ -39,7 +39,10 @@ use super::{
     },
     redact::{self, Draft},
     sent::{self, Attempt, Call, Db, Held},
-    tools::{self, AREA_TOOLS, Code, Config, Ctx, PUBLIC, Tool},
+    tools::{
+        self, AREA_TOOLS, Code, Config, Ctx, PUBLIC, Tool,
+        actions::{self, Dialog, Waiting},
+    },
     transport::{self, Catalog, Delta, Failure, NoZdr, Reply, Route, Transport},
     vault_index,
     wire::Prefix,
@@ -54,7 +57,7 @@ use crate::{
 };
 
 /// The phase the tool set is at. Tools from later phases stay out of requests until they ship.
-pub const PHASE: u8 = 1;
+pub const PHASE: u8 = 2;
 
 /// The voice rules of spec §10.7, the token rules and the rule on untrusted fields. Compiled in, with no
 /// book data, so the cached prefix holds none.
@@ -739,6 +742,35 @@ fn run_tool<D: Db>(
     })
 }
 
+/// Works out an action's preview in a batch of its own, with the arguments replay will send.
+fn run_action<D: Db>(
+    env: &Env<D>,
+    conversation: &str,
+    call: &CallId,
+    tool: &Tool,
+    args: &Sent,
+    current: &dyn Fn() -> bool,
+) -> Result<(Sent, Value)> {
+    env.db.write(|db| {
+        if !current() {
+            return Err(AppError::Locked);
+        }
+        let batch = Batch::begin(db, "Nura")?;
+        let ctx = Ctx::new(&batch, conversation, call.as_str(), env.today)?.on(env.now, env.device);
+        let made = (tool.run)(&ctx, args.value().clone())
+            .and_then(|preview| Ok((actions::replayed(&ctx, tool.name, args.value())?, preview)));
+        drop(ctx);
+        match made {
+            Ok((replayed, preview)) => {
+                batch.commit(None)?;
+                Ok((preview, replayed))
+            }
+            Err(AppError::Locked) => Err(AppError::Locked),
+            Err(_) => Ok((tools::refuse(Code::ToolFailed)?, Value::Null)),
+        }
+    })
+}
+
 fn is_error(result: &Sent) -> bool {
     result.value()["status"] == "error"
 }
@@ -782,10 +814,23 @@ fn store_step<D: Db>(
     let mut waiting = false;
     match (tool, &checked) {
         (Some(t), Some(args)) if !t.read_only => {
-            // An action waits for the user. Its result comes from `ai_confirm`.
-            assistant_parts
-                .push(json!({ "part": "call", "id": id.as_str(), "tool": name, "args": args.value() }));
-            waiting = true;
+            // An action works out its effect now and waits for the user. Its result comes from `ai_confirm`.
+            // One it refuses gets its code at once, as a read-only tool would.
+            let (preview, replayed) = run_action(env, conversation, &id, t, args, current)?;
+            if is_error(&preview) {
+                assistant_parts.push(json!({ "part": "call", "id": id.as_str(), "tool": name }));
+                results.push(
+                    json!({ "part": "result", "id": id.as_str(), "tool": name, "result": preview.value() }),
+                );
+            } else {
+                // The call keeps the arguments replay sends; the preview keeps them as checked, on the device.
+                assistant_parts
+                    .push(json!({ "part": "call", "id": id.as_str(), "tool": name, "args": replayed }));
+                assistant_parts.push(json!({
+                    "part": "preview", "id": id.as_str(), "tool": name, "preview": preview.value(), "args": args.value(),
+                }));
+                waiting = true;
+            }
         }
         (Some(t), Some(args)) => {
             let result = run_tool(env, conversation, &id, t, args, current)?;
@@ -1065,24 +1110,10 @@ pub fn chip(
 
 // MARK: confirmation
 
-/// What the model gets back from an action (spec §4.10): nothing but whether the user confirmed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Decision {
-    Confirmed,
-    Declined,
-}
-
-/// Stores the user's answer to the action that waits, as its result, and returns the turn to carry on.
-/// `None` when no action waits. An action waits only while its message is the conversation's last: once
-/// the user wrote again, replay has left the call out, and a result after the new message would sit
-/// apart from its call, which a provider rejects.
-pub fn decide(
-    db: &mut Connection,
-    registry: &'static [Tool],
-    conversation: &str,
-    confirmed: bool,
-) -> Result<Option<String>> {
+/// The action that waits for the user, if any. An action waits only while its message is the
+/// conversation's last: once the user wrote again, replay has left the call out, and a result after the
+/// new message would sit apart from its call, which a provider rejects.
+pub fn waiting(db: &Connection, registry: &'static [Tool], conversation: &str) -> Result<Option<Waiting>> {
     let messages = ordered(db, conversation)?;
     let answered: Vec<String> = messages
         .iter()
@@ -1090,37 +1121,95 @@ pub fn decide(
         .filter(|p| p["part"] == "result")
         .filter_map(|p| p["id"].as_str().map(str::to_owned))
         .collect();
-    let mut waiting = None;
+    let mut found = None;
     for m in messages.last().into_iter().filter(|m| m.role == "assistant") {
-        for part in m.parts["parts"].as_array().into_iter().flatten() {
+        let parts = m.parts["parts"].as_array().cloned().unwrap_or_default();
+        for part in &parts {
             let action = part["tool"]
                 .as_str()
                 .and_then(|t| registry.iter().find(|x| x.name == t))
                 .filter(|t| !t.read_only);
             let id = part["id"].as_str().and_then(CallId::parse);
-            if let (Some("call"), Some(tool), Some(id)) = (part["part"].as_str(), action, id)
-                && part.get("args").is_some()
+            if let (Some("call"), Some(tool), Some(id), Some(args)) =
+                (part["part"].as_str(), action, id, part.get("args"))
                 && !answered.iter().any(|a| a == id.as_str())
             {
-                waiting = Some((id, tool.name, m.parts["turn"].as_str().unwrap_or_default().to_owned()));
+                let kept = parts.iter().find(|p| p["part"] == "preview" && p["id"] == id.as_str());
+                found = Some(Waiting {
+                    id: id.as_str().to_owned(),
+                    tool: tool.name,
+                    turn: m.parts["turn"].as_str().unwrap_or_default().to_owned(),
+                    args: kept.and_then(|p| p.get("args")).unwrap_or(args).clone(),
+                    preview: kept.map_or(Value::Null, |p| p["preview"].clone()),
+                });
             }
         }
     }
-    let Some((id, tool, turn)) = waiting else { return Ok(None) };
-    let decision = if confirmed { Decision::Confirmed } else { Decision::Declined };
+    Ok(found)
+}
+
+/// The user's answer to the action that waits. On Confirm the action runs, after reading every record and
+/// rule again, and its result is stored for the turn to carry on with. `None` when nothing waits. Once
+/// `alive` turns false, as a lock makes it, nothing more is written.
+pub fn answer(
+    db: &mut Connection,
+    registry: &'static [Tool],
+    conversation: &str,
+    confirmed: bool,
+    today: NaiveDate,
+    alive: &dyn Fn() -> bool,
+) -> Result<Option<String>> {
+    let Some(w) = waiting(db, registry, conversation)? else { return Ok(None) };
+    if !alive() {
+        return Err(AppError::Locked);
+    }
+    let applied = if confirmed { actions::apply(db, conversation, &w, alive)? } else { Default::default() };
     let batch = Batch::begin(db, "Nura")?;
+    let result = if confirmed {
+        let ctx = Ctx::new(&batch, conversation, &w.id, today)?;
+        let sent = actions::confirmed(&ctx, applied.groups.as_ref())?;
+        drop(ctx);
+        sent
+    } else {
+        actions::declined()
+    };
     let seq = next_seq(&batch.tx, conversation)?;
-    let result = json!({ "status": decision });
     add(
         &batch,
         conversation,
         Role::Tool,
         seq,
-        &turn,
-        vec![json!({ "part": "result", "id": id.as_str(), "tool": tool, "result": result })],
+        &w.turn,
+        vec![json!({ "part": "result", "id": w.id, "tool": w.tool, "result": result.value() })],
     )?;
+    if !alive() {
+        return Err(AppError::Locked);
+    }
     batch.commit(None)?;
-    Ok(Some(turn))
+    Ok(Some(w.turn))
+}
+
+/// [`answer`] with no lock in sight, as the tests and the coverage check run it.
+pub fn decide(
+    db: &mut Connection,
+    registry: &'static [Tool],
+    conversation: &str,
+    confirmed: bool,
+) -> Result<Option<String>> {
+    answer(db, registry, conversation, confirmed, crate::records::today(), &|| true)
+}
+
+/// What the confirmation dialog shows for the action that waits. Names are read on the page.
+pub fn pending(
+    db: &Connection,
+    registry: &'static [Tool],
+    conversation: &str,
+    today: NaiveDate,
+) -> Result<Option<Dialog>> {
+    match waiting(db, registry, conversation)? {
+        Some(w) => actions::pending(db, conversation, &w, today).map(Some),
+        None => Ok(None),
+    }
 }
 
 // MARK: what the page shows
@@ -1280,26 +1369,45 @@ pub async fn ai_send(app: tauri::AppHandle, shared: App<'_>, message: Message) -
     Ok(submitted)
 }
 
-/// The user's answer to the action that waits. The turn carries on with `{"status": "confirmed"}` or
-/// `{"status": "declined"}`. False when nothing waits.
+/// The dialog for the action that waits, bound to the lock epoch it opens under. `None` when nothing waits.
+#[tauri::command]
+pub async fn ai_pending(shared: App<'_>, conversation: String) -> Result<Option<Dialog>> {
+    crate::app::blocking(&shared, move |s, epoch| {
+        let found = pending(s.vault().require_open()?, tools::TOOLS, &conversation, crate::records::today())?;
+        Ok(found.map(|p| Dialog { epoch, ..p }))
+    })
+    .await
+}
+
+/// The user's answer to the action that waits. On Confirm the action runs first, unless the vault locked
+/// since the dialog opened under `epoch`. The turn then carries on with `{"status": "confirmed"}` or
+/// `{"status": "declined"}`. Returns the turn, or `None` when nothing waits.
 #[tauri::command]
 pub async fn ai_confirm(
     app: tauri::AppHandle,
     shared: App<'_>,
     conversation: String,
     confirmed: bool,
-) -> Result<bool> {
+    epoch: u64,
+) -> Result<Option<String>> {
     let talk = conversation.clone();
-    let turn = write(&shared, move |db| {
+    let turn = crate::app::blocking(&shared, move |s, _| {
+        let alive = || s.epoch.load(Ordering::SeqCst) == epoch;
+        let mut vault = s.vault();
+        let db = vault.require_open_mut()?;
         if !super::enabled(db)? {
             return invalid("assistant", Reason::NotAllowed);
         }
-        decide(db, tools::TOOLS, &talk, confirmed)
+        let turn = answer(db, tools::TOOLS, &talk, confirmed, crate::records::today(), &alive)?;
+        crate::reminders::sync(db, false);
+        crate::sync::worker::poke();
+        Ok(turn)
     })
     .await?;
-    let Some(turn) = turn else { return Ok(false) };
-    spawn(Arc::clone(&shared), app, conversation, turn, BTreeMap::new());
-    Ok(true)
+    if let Some(turn) = &turn {
+        spawn(Arc::clone(&shared), app, conversation, turn.clone(), BTreeMap::new());
+    }
+    Ok(turn)
 }
 
 /// Makes a chip's handle. The page puts it in the composer as `⟦handle⟧`.

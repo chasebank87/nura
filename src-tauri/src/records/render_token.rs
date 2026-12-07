@@ -1153,6 +1153,11 @@ pub fn chart_view(db: &Connection, conversation: &str, handle: &str) -> Result<O
         Err(_) => return Ok(None),
     };
     let Target::Chart { figures, as_of } = entry.target else { return Ok(None) };
+    Ok(Some(chart_of(&figures, as_of)))
+}
+
+/// A chart's exact figures, labelled for the page: a chart in a conversation, or a saved insight's copy.
+pub fn chart_of(figures: &Value, as_of: String) -> ChartView {
     let mut series = vec![];
     for release in figures["releases"].as_array().into_iter().flatten() {
         let data = &release["figures"];
@@ -1176,7 +1181,19 @@ pub fn chart_view(db: &Connection, conversation: &str, handle: &str) -> Result<O
         });
     }
     let caption = figures["caption"].as_str().unwrap_or(crate::ai::agg::CAPTION).to_owned();
-    Ok(Some(ChartView { caption, as_of, series }))
+    ChartView { caption, as_of, series }
+}
+
+/// The copies of the charts a saved insight keeps, labelled for the Insights page. They outlive the
+/// conversation they came from.
+pub fn insight_charts(db: &Connection, insight: &str) -> Result<Vec<ChartView>> {
+    let copies = assistant::insight_charts(db, insight)?;
+    Ok(copies
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| chart_of(&c["figures"], c["as_of"].as_str().unwrap_or_default().to_owned()))
+        .collect())
 }
 
 /// The names of records the redactor offered as a chip or prompt, so the user can pick one. `customer`,
@@ -1197,6 +1214,11 @@ pub async fn ai_show_set(shared: App<'_>, conversation: String, handle: String) 
 }
 
 /// A chart's exact figures in the chat panel, with its table view.
+#[tauri::command]
+pub async fn ai_insight_charts(shared: App<'_>, insight: String) -> Result<Vec<ChartView>> {
+    read(&shared, move |db| insight_charts(db, &insight)).await
+}
+
 #[tauri::command]
 pub async fn ai_show_chart(
     shared: App<'_>,
@@ -1672,5 +1694,21 @@ mod display {
         batch.commit(None).unwrap();
         assert_eq!(text(render(&db, &talk, &format!("{s}.count")).unwrap()), "1");
         assert_eq!(text(render(&db, &talk, &format!("{s}.only.title")).unwrap()), "Synthetic today");
+    }
+
+    #[test]
+    fn a_saved_insights_chart_copies_render_without_their_conversation() {
+        let mut db = memory();
+        let figures = json!({ "releases": [{ "measure": "customers", "figures": {
+            "cells": [{ "at": [{ "status": "lead" }], "value": 14 }], "total": 14
+        } }] });
+        let charts = json!([{ "figures": figures, "as_of": "2026-11" }]);
+        let saved =
+            assistant::save_insight(&mut db, "Leads are up", "More leads.", &json!([]), &charts).unwrap();
+        let shown = insight_charts(&db, &saved.id.unwrap()).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].as_of, "2026-11");
+        assert_eq!(shown[0].series[0].bars[0].label, "lead");
+        assert_eq!(shown[0].series[0].total.as_ref().unwrap().value, 14.0);
     }
 }
