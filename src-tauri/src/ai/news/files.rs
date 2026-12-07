@@ -85,26 +85,38 @@ pub fn newest_year(found: Vec<Checked>) -> Option<(i64, Checked)> {
 
 // ---- Zips ----
 
-/// Most files a market zip may hold, and the most one file may unzip to.
+/// Most files a market zip may hold, and the most its CSVs may unzip to, all together.
 const ENTRIES: usize = 200;
 const UNZIPPED: u64 = 400 * 1024 * 1024;
 
-/// Each CSV in a zip whose name passes `test`, as text. `None` when it isn't a zip that opens.
+/// Each CSV in a zip whose name passes `test`, as text. `None` when it isn't a zip that opens, or its CSVs
+/// unzip to more than 400 MB together.
 pub fn csvs(zip: &[u8], test: impl Fn(&str) -> bool) -> Option<Vec<(String, String)>> {
+    csvs_within(zip, test, UNZIPPED)
+}
+
+/// `csvs` with the cap on what the CSVs unzip to. A file is never cut short: one that would pass the cap
+/// refuses the whole zip, whatever size its header claims.
+fn csvs_within(zip: &[u8], test: impl Fn(&str) -> bool, limit: u64) -> Option<Vec<(String, String)>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip)).ok()?;
     if archive.len() > ENTRIES {
         return None;
     }
+    let mut left = limit;
     let mut out = vec![];
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).ok()?;
         let name = entry.name().ok()?.to_string();
         let lower = name.to_ascii_lowercase();
-        if !entry.is_file() || !lower.ends_with(".csv") || !test(&lower) || entry.size() > UNZIPPED {
+        if !entry.is_file() || !lower.ends_with(".csv") || !test(&lower) {
             continue;
         }
+        if entry.size() > left {
+            return None;
+        }
         let mut bytes = vec![];
-        (&mut entry).take(UNZIPPED).read_to_end(&mut bytes).ok()?;
+        (&mut entry).take(left + 1).read_to_end(&mut bytes).ok()?;
+        left = left.checked_sub(bytes.len() as u64)?;
         // CMS saves some files in Windows-1252. The few characters outside ASCII are names, which read
         // well enough either way.
         let text =
@@ -358,6 +370,17 @@ mod tests {
         assert_eq!(year_in("2027-star-ratings-data-tables-oct-8-2026.zip"), Some(2027));
         assert_eq!(year_in("plancrosswalk20271.zip"), None);
         assert_eq!(year_in("plan-crosswalk-2027.zip"), Some(2027));
+    }
+
+    #[test]
+    fn a_zip_whose_csvs_unzip_past_the_cap_is_refused_not_cut_short() {
+        let zip =
+            crate::ai::news::tests::zip(&[("a.csv", "12345"), ("b.csv", "67890"), ("c.txt", "xxxxxxxx")]);
+        let found = csvs_within(&zip, |_| true, 10).unwrap();
+        assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["a.csv", "b.csv"]);
+        assert_eq!(csvs_within(&zip, |_| true, 9), None, "the second file passes the cap together");
+        assert_eq!(csvs_within(&zip, |_| true, 4), None, "the first file alone passes it");
+        assert_eq!(csvs_within(&zip, |n| n == "a.csv", 5).unwrap().len(), 1, "a file left out costs nothing");
     }
 
     #[test]

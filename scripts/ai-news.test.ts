@@ -14,6 +14,14 @@ test("a stale feed says since when it couldn't check, and a working one says not
   expect(staleText(feed({ stale: true }))).toBe("CMS newsroom: couldn't check yet");
 });
 
+test("the stale date is the user's own day, not the UTC one", () => {
+  // 11:30 p.m. on November 30 where the test runs, whatever its time zone.
+  const late = new Date(2026, 10, 30, 23, 30).getTime() / 1000;
+  expect(staleText(feed({ stale: true, since: late }))).toBe(`CMS newsroom: couldn't check since ${day("2026-11-30")}`);
+  const early = new Date(2026, 11, 1, 0, 30).getTime() / 1000;
+  expect(staleText(feed({ stale: true, since: early }))).toBe(`CMS newsroom: couldn't check since ${day("2026-12-01")}`);
+});
+
 test("the consent dialog lists both hosts and turns nothing on by itself", () => {
   const page = readFileSync(join(import.meta.dir, "..", "src/lib/ai/MarketNews.svelte"), "utf8");
   expect(page).toContain('title="Turn on Market news?"');

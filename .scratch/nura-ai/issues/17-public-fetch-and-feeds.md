@@ -96,3 +96,17 @@ Deviations and readings:
 - Detector 11 also counts untagged Federal Register rules and proposed rules, since a national rule applies in every state.
 - Turning Market news off keeps the cache, and the tools and digest stop reading it. `ai.news` and `ai.news_states` are device-only.
 - `data_freshness` doesn't report the caches' ages yet.
+
+### 2026-12-07: review
+
+The build session ended before it committed, so the review first committed its work as is ("Ticket 17: public feeds and CMS market files through PublicFetch") and then reviewed that commit with OCR (34 of 34 reviewable files reviewed).
+
+Fixed:
+- `news/files.rs`: a market zip's CSVs could unzip to 400 MB each, across 200 entries, and a file over the cap was cut short and read as whole. Now all of a zip's CSVs together may unzip to 400 MB, and a file that passes the cap refuses the whole zip. Test: `a_zip_whose_csvs_unzip_past_the_cap_is_refused_not_cut_short`.
+- `insights_get` locked the vault on the async runtime thread to read the app folder. A new `app::write_in` gives the folder inside the blocking task.
+- The stale line in Settings used the UTC day, so an evening failure in the US showed the next day. It now uses the user's own day. Test in `scripts/ai-news.test.ts`.
+
+Left open (low):
+- `market_stats` for a county lists contracts from the enrollment file of the penetration file's month. When that month's enrollment file isn't cached, the list is empty and nothing says why.
+- `market_news` is `Mcp::Yes`, but spec §7.3 says MCP gets it without `my_areas`. Phase 5's MCP server has to refuse `my_areas`.
+- The gazetteer tags "Washington, D.C." as the state of Washington.

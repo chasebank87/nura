@@ -23,9 +23,15 @@ export const ASKS = [
   "CMS's plan crosswalk and Star Ratings data tables",
 ];
 
+/** The day a moment falls on where the user is, as `2026-11-30`. */
+function localDay(at: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+}
+
 /** "CMS newsroom: couldn't check since {date}", for a stale feed. Nothing for one that works. */
 export function staleText(feed: FeedView): string | null {
   if (!feed.stale) return null;
-  const since = feed.since === null ? null : new Date(feed.since * 1000).toISOString().slice(0, 10);
+  const since = feed.since === null ? null : localDay(new Date(feed.since * 1000));
   return since ? `${feed.label}: couldn't check since ${day(since)}` : `${feed.label}: couldn't check yet`;
 }

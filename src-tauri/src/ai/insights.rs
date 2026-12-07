@@ -26,7 +26,7 @@ use super::{
     wire::{Dim, Fips, Period, Status},
 };
 use crate::{
-    app::{App, write},
+    app::{App, write, write_in},
     error::{AppError, Reason, Result, invalid},
     records::{
         Batch, Row,
@@ -1296,8 +1296,7 @@ pub fn get(db: &mut Connection, folder: Option<&Path>, today: NaiveDate) -> Resu
 
 #[tauri::command]
 pub async fn insights_get(shared: App<'_>) -> Result<Insights> {
-    let folder = shared.vault().root().to_path_buf();
-    write(&shared, move |db| get(db, Some(&folder), crate::records::today())).await
+    write_in(&shared, |db, folder| get(db, Some(folder), crate::records::today())).await
 }
 
 /// Turns insights on or off for every device.
