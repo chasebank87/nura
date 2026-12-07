@@ -188,15 +188,15 @@ fn tool_results_and_input_have_their_limits() {
     steps.tool_result(30 * 1024).unwrap();
     steps.tool_result(10 * 1024).unwrap();
     assert_eq!(steps.tool_result(1), Err(Limit::ToolResults));
-    assert_eq!(check_input(12_000), Ok(()));
-    assert_eq!(check_input(12_001), Err(Limit::InputTokens));
+    assert_eq!(check_input(24_000), Ok(()));
+    assert_eq!(check_input(24_001), Err(Limit::InputTokens));
 }
 
 #[test]
 fn a_body_over_the_input_limit_is_stopped_before_it_is_logged() {
     let conn = sent::tests::db();
     let fake = Fake::new([]);
-    let big = crate::ai::outbound::chat_saying(&"x".repeat(40_000));
+    let big = crate::ai::outbound::chat_saying(&"x".repeat(80_000));
     let outcome = sent::send(&conn, &fake, &prices(), &call(), Ok(&big), false, &|| true, &mut |_| {});
     assert!(matches!(outcome, Attempt::Held(Held::Stopped { limit: Limit::InputTokens })), "{outcome:?}");
     assert!(fake.sent().is_empty() && rows(&conn).is_empty());
@@ -207,8 +207,8 @@ fn structured_calls_are_batched_under_the_limits() {
     let items: Vec<u64> = vec![100; 25];
     let sizes: Vec<usize> = batches(&items, NEWS_BATCH, 500, |t| *t).iter().map(|b| b.len()).collect();
     assert_eq!(sizes, [10, 10, 5]);
-    let items: Vec<u64> = vec![5_000, 5_000, 5_000, 20_000, 1];
+    let items: Vec<u64> = vec![10_000, 10_000, 10_000, 30_000, 1];
     let sizes: Vec<usize> = batches(&items, NEWS_BATCH, 1_000, |t| *t).iter().map(|b| b.len()).collect();
-    assert_eq!(sizes, [2, 1, 1, 1], "each call within 12,000 tokens; one too large alone goes alone");
+    assert_eq!(sizes, [2, 1, 1, 1], "each call within 24,000 tokens; one too large alone goes alone");
     assert!(batches::<u64>(&[], NEWS_BATCH, 0, |t| *t).is_empty());
 }

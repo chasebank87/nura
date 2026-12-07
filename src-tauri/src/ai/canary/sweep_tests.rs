@@ -1006,7 +1006,7 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
         }
     }
     // One generated call a turn: with every tool offered, two of the largest results together pass the
-    // 12,000-token limit on one call (spec §6.5), which a real turn meets as "too large", not as a leak.
+    // per-call input limit (spec §6.5), which a real turn meets as "too large", not as a leak.
     for (n, chunk) in jobs.chunks(1).enumerate() {
         // Rounds alternate between conversations about a person and ones without.
         let round = n / reads.len();

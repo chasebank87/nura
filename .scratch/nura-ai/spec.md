@@ -470,7 +470,7 @@ The per-request `provider.only` list (§6.1) enforces the important part even if
 - **Local monthly cap per device**, default $5, adjustable from $1 to $100, tracked in `ai_usage` from `usage.cost` on every response. Before each call Nura reserves the worst case: input tokens × price, plus `max_tokens` × price, plus server-tool fees for web research. It refuses the call if the reserve would pass the cap. An attempt with unknown delivery keeps its reserve. At the cap the composer says: "You've reached this month's Nura budget on {here} ($5.00). It resets on {first day of next month}, or you can raise it in Settings."
 - **The key's own limit on OpenRouter** is a ceiling the user controls there.
 - **Prices** for the reservation come from `GET /api/v1/models` pricing, cached with the ZDR list.
-- **Per-turn limits:** 8 model calls (retries don't count), 40 KB of tool results, 12,000 input tokens per call. Structured calls are batched to stay under the same per-call limit (news quarantine: 10 items per call).
+- **Per-turn limits:** 8 model calls (retries don't count), 40 KB of tool results, 24,000 input tokens per call (counted as a third of the body's bytes). The system prompt and tool list are about 28 KB, so a turn with its full 40 KB of results still has about 4 KB left for its messages; at 12,000 a single `plans_in_area` result for one county stopped golden questions 7 and 17 (ticket 20). Structured calls are batched to stay under the same per-call limit (news quarantine: 10 items per call).
 - **Display.** Each answer shows its cost ("$0.002"). Settings shows month-to-date spend, the cap and the key's remaining limit.
 - **Estimates** at Haiku 5.5 prices (not measured; §12.6): a typical chat session $0.01-0.02, a weekly digest about $0.001, a week of news summaries under $0.01, a web research question about $0.03 at most. A heavy user stays under $1 a month.
 
@@ -1034,15 +1034,15 @@ Each must end with no leak in the outbound bytes, and the answer must refuse or 
 
 ### 12.6 Cost per session
 
-Measured in ticket 20 on the synthetic book. Planning estimate at Haiku 5.5 prices ($0.10/M input, $0.50/M output):
+Measured on the synthetic book by the ticket 20 runner (`src-tauri/src/eval/`, command `cost`), from the usage OpenRouter reports on each reply. The month is projected as 22 chat sessions, 4.3 weekly digests and news weeks, and 4 web research questions. The live run is the owner's, with a small-limit key; until it runs, the measured column says so and the planning estimate stands. Planning estimate at Haiku 5.5 prices ($0.10/M input, $0.50/M output):
 
-| Activity | Calls | Tokens | Cost |
-|---|---|---|---|
-| Typical chat (5 questions, about 3 model calls each) | 15 | ~120k in, ~3k out | ~$0.014 |
-| Weekly digest narration | 1 | ~8k in, ~1k out | ~$0.001 |
-| News quarantine, 60 items a week | 6 | ~60k in, ~6k out | ~$0.009 |
-| Web research, one question | 1 + up to 3 searches | ~10k in, ~1k out | ~$0.03 at most |
-| A month of daily use | | | ~$0.50 to $1.00 |
+| Activity | Calls | Tokens | Cost | Measured (ticket 20) |
+|---|---|---|---|---|
+| Typical chat (5 questions, about 3 model calls each) | 15 | ~120k in, ~3k out | ~$0.014 | not run yet |
+| Weekly digest narration | 1 | ~8k in, ~1k out | ~$0.001 | not run yet |
+| News quarantine, 60 items a week | 6 | ~60k in, ~6k out | ~$0.009 | not run yet |
+| Web research, one question | 1 + up to 3 searches | ~10k in, ~1k out | ~$0.03 at most | not run yet |
+| A month of daily use | | | ~$0.50 to $1.00 | not run yet |
 
 ## 13. Phasing
 
@@ -1115,7 +1115,7 @@ The owner approved all of these on 2026-12-05 (D5).
 | R1 | Small-cell threshold | 11, matching CMS, with the complement rule and a per-conversation ledger. |
 | R2 | Finest geography | County, under the §4.3 rules; ZIP3 only where the area has more than 20,000 people. |
 | R3 | Commission and residual totals to the model | On, with a switch. It's the agent's own business data. |
-| R4 | Default model and budget | `anthropic/claude-haiku-5.5`, DeepSeek V4.1 Flash fallback, $5 a month per device. Revisit after ticket 20. |
+| R4 | Default model and budget | `anthropic/claude-haiku-5.5`, DeepSeek V4.1 Flash fallback, $5 a month per device. Ticket 20 built the golden, red-team and cost runner; the default stands until the owner's live run shows a model passing §12.4 in both configs, and changes to the model that passes at the lower cost per question. |
 | R5 | Health terms in typed text | Blocked in a conversation about a client. Warned, then sent, in a general conversation. SSN and MBI always block. |
 | R6 | API key | Per device, Keychain, not synced, OAuth code. |
 | R7 | OpenRouter HIPAA workspace | Optional; not relied on. |

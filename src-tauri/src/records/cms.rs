@@ -6,7 +6,7 @@ pub mod compare;
 pub mod download;
 pub mod figures;
 pub mod files;
-#[cfg(test)]
+#[cfg(any(test, feature = "evals"))]
 pub mod fixture;
 pub mod landscape;
 pub mod text;

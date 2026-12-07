@@ -3,6 +3,10 @@
 mod ai;
 mod app;
 mod error;
+// The golden and red-team evals (ticket 20): tests, and the live driver in an `evals` build.
+#[cfg(any(test, feature = "evals"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod eval;
 mod lifecycle;
 #[cfg(test)]
 mod privacy;
@@ -443,6 +447,8 @@ pub fn run() {
                 });
                 #[cfg(all(feature = "live", target_os = "macos"))]
                 sync::live::start(Arc::clone(&shared), data_dir(&handle)?);
+                #[cfg(all(feature = "evals", target_os = "macos", debug_assertions))]
+                eval::live::start(Arc::clone(&shared), data_dir(&handle)?);
             }
             vault::touch::watch_session(on_session_end);
             #[cfg(target_os = "ios")]

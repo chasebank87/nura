@@ -17,6 +17,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # The manual two-Mac pairing check (src/sync/live.rs). Never in a release build.
 live = []
+# The live golden and red-team evals against OpenRouter (src/eval/live.rs), on a synthetic book only. Never in
+# CI or a release build.
+evals = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
