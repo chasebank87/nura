@@ -167,7 +167,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="Add files" detail="Originals stay where they are.">
+  <Hero title="Add files" detail="Originals stay where they are." trail={[{ label: "Documents", href: "/documents" }, { label: "Add files" }]}>
     {#snippet actions()}
       <Button variant="secondary" href="/documents">Cancel</Button>
       <Button type="submit" disabled={saving || working || !ready.length}>{saving ? "Adding" : working ? "Encrypting" : ready.length ? `Add ${plural(ready.length, "document")}` : "Add documents"}</Button>

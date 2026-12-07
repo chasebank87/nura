@@ -14,7 +14,7 @@
   import { call } from "./call";
   import Empty from "./Empty.svelte";
   import { keep, recall } from "./kept";
-  import { keyAction, pick, selects, set, type Mods } from "./picks";
+  import { keyAction, pick, rowSelects, set, type Mods } from "./picks";
   import Pick from "./Pick.svelte";
   import SavedViews from "./SavedViews.svelte";
   import SelectBar from "./SelectBar.svelte";
@@ -135,7 +135,7 @@
   const every = (on: boolean) => { selected = on ? set(selected, shownIds, true) : []; anchor = null; };
   /** ⌘ or Ctrl on a row selects it instead of opening it, and Shift selects up to it. */
   function rowClick(event: MouseEvent, id: string) {
-    if (!picks || !selects(event)) return;
+    if (!picks || !rowSelects(event)) return;
     event.preventDefault();
     click(id, { shiftKey: event.shiftKey });
   }
@@ -160,7 +160,7 @@
   <!-- ⌘, Ctrl and Shift clicks select. The box is the way in for the keyboard and VoiceOver. -->
   {#if picks}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class={line ? "line" : "pick"} onclickcapture={(e) => rowClick(e, row.id)} onmousedown={noText}>{#if line}{@render box(row)}{/if}<div>{@render card?.(row)}</div>{#if !line}{@render box(row)}{/if}</div>{:else}{@render card?.(row)}{/if}
+    <div class={[line ? "line" : "pick", { on: picked.has(row.id) }]} onclickcapture={(e) => rowClick(e, row.id)} onmousedown={noText}>{#if line}{@render box(row)}{/if}<div>{@render card?.(row)}</div>{#if !line}{@render box(row)}{/if}</div>{:else}{@render card?.(row)}{/if}
 {/snippet}
 
 {#if rows.length === 0}
@@ -273,7 +273,7 @@
     </div>
   {/if}
   {@render totals?.(found)}
-  {#if picks && chosen.length > 0}
+  {#if picks}
     <SelectBar count={chosen.length} onclear={() => { selected = []; anchor = null; }}>
       {#if exportable(exports)}<ExportList list={exports} count={chosen.length} ids={() => chosen.map((r) => r.id)} />{/if}
       {@render selection?.(chosen)}
@@ -288,6 +288,10 @@
   .pick { position: relative; display: grid; }
   .pick > div { display: grid; min-width: 0; }
   .pick > .tick { position: absolute; top: 14px; right: 16px; }
+  /* A selected card gets a ring in the section color. */
+  .on > div > :global(*) { box-shadow: 0 0 0 2px var(--section); }
+  /* Room for the box, so it never covers a card's status or the end of a long name. */
+  .pick > div > :global(*) { padding-right: 3rem; }
   .line { display: flex; align-items: center; gap: 10px; }
   .line > div { flex: 1; min-width: 0; }
   .line + .line { margin-top: 7px; }

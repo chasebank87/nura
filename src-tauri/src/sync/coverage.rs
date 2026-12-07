@@ -496,6 +496,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
         cms::compare::compare_choose(st(), de(json!({ "year": year, "customer": ann, "county": "39165", "plan": gold, "compared": [gold, silver] }))),
     );
     run.any("cms_add", cms::cms_add(st(), year, silver.clone()));
+    run.any("cms_add_many", cms::cms_add_many(st(), year, vec![gold.clone(), silver.clone()]));
     run.ok("cms_download_status", cms::download::cms_download_status(st()));
     run.ok("cms_download_turn", cms::download::cms_download_turn(st(), false));
     run.any("cms_download_dismiss", cms::download::cms_download_dismiss(st(), year));
@@ -602,6 +603,10 @@ fn every_command_stamps_every_synced_column_it_changes() {
         ),
     ));
     run.write("attendee_check_in", events::attendees::attendee_check_in(st(), attendee.clone(), Some(true)));
+    run.write(
+        "attendee_check_in_many",
+        events::attendees::attendee_check_in_many(st(), vec![attendee.clone()], Some(false)),
+    );
     run.ok("attendee_matches", events::attendees::attendee_matches(st(), attendee.clone()));
     run.write(
         "attendee_make_customer",

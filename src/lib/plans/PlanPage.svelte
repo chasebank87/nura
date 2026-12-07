@@ -38,7 +38,7 @@
   {#snippet children(p)}
     {@const r = p.record}
     {@const marks = reviewMarks(r.review)}
-    <Hero title={r.name} detail="{r.carrier}, {yearName(r.plan_year)}">
+    <Hero title={r.name} trail={[{ label: "Plans", href: "/plans" }, { label: r.name }]} detail="{r.carrier}, {yearName(r.plan_year)}">
       {#snippet actions()}
         <PinButton kind="plan" {id} name={r.name} />
         <Button variant="secondary" href="/plans/{id}/edit">Edit</Button>

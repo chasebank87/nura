@@ -32,8 +32,19 @@ export function set(selected: readonly string[], ids: readonly string[], on: boo
 /** True when a click on a row should select it rather than open it. */
 export const selects = (mods: Mods) => !!(mods.shiftKey || mods.metaKey || mods.ctrlKey);
 
+/**
+ * True when a click anywhere on a row should select the row. A click on the row's own box, or on another
+ * control in it, is left to that control, or a Shift-click on the box would count twice.
+ */
+export function rowSelects(event: MouseEvent): boolean {
+  const target = event.target as Element | null;
+  return selects(event) && !target?.closest?.("input, button, select, textarea, label");
+}
+
 /** What a key does to a selection, when focus isn't in a text field: Escape clears it and ⌘A or Ctrl-A selects all. */
 export function keyAction(event: KeyboardEvent): "clear" | "all" | null {
+  // An open menu that took Escape for itself has already used it.
+  if (event.defaultPrevented) return null;
   const target = event.target as HTMLElement | null;
   const typing = !!target?.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable=true]");
   if (typing) return null;

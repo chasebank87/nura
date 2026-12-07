@@ -57,7 +57,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={record ? `Edit ${record.name}` : "Plan an event"} detail={record ? "" : "Only a name and date are required."}>
+  <Hero title={record ? `Edit ${record.name}` : "Plan an event"} detail={record ? "" : "Only a name and date are required."} trail={[{ label: "Events", href: "/events" }, ...(record ? [{ label: record.name, href: `/events/${record.id}` }, { label: "Edit" }] : [{ label: "Plan an event" }])]}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save event"}</Button>

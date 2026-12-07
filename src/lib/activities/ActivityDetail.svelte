@@ -27,7 +27,8 @@
 
 <Section from={activity}>
   {#snippet children(a)}
-    <Hero title={a.customer ? `${a.type_name}, ${a.customer}` : a.type_name} detail={[day(a.date, "long"), clock(a.time)].filter(Boolean).join(" at ")}>
+    {@const name = a.customer ? `${a.type_name}, ${a.customer}` : a.type_name}
+    <Hero title={name} trail={[{ label: "Activities", href: "/activities" }, { label: name }]} detail={[day(a.date, "long"), clock(a.time)].filter(Boolean).join(" at ")}>
       {#snippet actions()}
         <Button variant="ghost" onclick={() => (deleting = true)}>Delete</Button>
         <Button href="/activities/{id}/edit">Edit</Button>
@@ -54,7 +55,7 @@
             {/if}
           {/snippet}
         </Section>
-        <LinkedDocuments kind="activity" {id} title={a.customer ? `${a.type_name}, ${a.customer}` : a.type_name} />
+        <LinkedDocuments kind="activity" {id} title={name} />
       </div>
     </div>
     <History table="activity" {id} />

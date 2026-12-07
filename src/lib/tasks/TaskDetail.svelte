@@ -35,7 +35,7 @@
 
 <Section from={task}>
   {#snippet children(t)}
-    <Hero title={t.title} detail={when(t)}>
+    <Hero title={t.title} detail={when(t)} trail={[{ label: "Tasks", href: "/tasks" }, { label: t.title }]}>
       {#snippet actions()}
         <PinButton kind="task" {id} name={t.title} />
         <Button variant="ghost" onclick={() => (deleting = true)}>Delete</Button>

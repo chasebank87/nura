@@ -34,7 +34,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="{proofId ? 'Edit' : 'Add'} Scope of Appointment (SOA)" detail={customer.name}>
+  <Hero title="{proofId ? 'Edit' : 'Add'} Scope of Appointment (SOA)" detail={customer.name} trail={[{ label: "Customers", href: "/customers" }, { label: customer.name, href: `/customers/${customer.id}` }, { label: "Scope of Appointment (SOA)" }]}>
     {#snippet actions()}
       <Button variant="secondary" href="/customers/{customer.id}">Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save SOA"}</Button>

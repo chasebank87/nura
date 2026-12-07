@@ -52,7 +52,7 @@
   {#snippet children({ plan, affected })}
     {@const count = tasks ? affected.filter(wanted).length : 0}
     <form class="contents" onsubmit={(e) => run(e, plan, affected)}>
-      <Hero title={plan.retired_on ? `Follow up on ${plan.name}` : `Retire ${plan.name}?`} detail={plan.retired_on ? "Add tasks for customers who still have this plan." : "It will stop appearing for new policies. Current policies stay."}>
+      <Hero title={plan.retired_on ? `Follow up on ${plan.name}` : `Retire ${plan.name}?`} trail={[{ label: "Plans", href: "/plans" }, { label: plan.name, href: `/plans/${id}` }, { label: plan.retired_on ? "Follow-up tasks" : "Retire" }]} detail={plan.retired_on ? "Add tasks for customers who still have this plan." : "It will stop appearing for new policies. Current policies stay."}>
         {#snippet actions()}
           <Button variant="secondary" href="/reports/retirement/{id}">Report PDF</Button>
           <Button variant="secondary" href="/plans/{id}">Cancel</Button>

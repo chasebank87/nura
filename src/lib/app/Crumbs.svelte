@@ -38,5 +38,6 @@
   @media (max-width: 700px) {
     .crumbs :global(.step) { max-width: 14ch; }
   }
-  @media (pointer: coarse) { .crumbs :global(a.step) { padding-block: 10px; margin-block: -10px; } }
+    /* 13px text on a 1.5 line plus 12px above and below makes a 44px target. */
+  @media (pointer: coarse) { .crumbs :global(a.step) { padding-block: 12px; margin-block: -12px; } }
 </style>

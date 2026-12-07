@@ -159,6 +159,18 @@ pub fn check_in(db: &mut Connection, id: &str, attended: Option<bool>) -> Result
     batch.commit(Some(id.to_owned()))
 }
 
+/// The same for several people as one action, so one undo puts them all back.
+pub fn check_in_many(db: &mut Connection, ids: &[String], attended: Option<bool>) -> Result<Receipt> {
+    if ids.is_empty() || ids.len() > 10_000 {
+        return invalid("record", Reason::NotAllowed);
+    }
+    let batch = Batch::begin(db, if attended == Some(true) { "Check in" } else { "Change attendance" })?;
+    for id in ids {
+        batch.update("event_attendee", id, &row! { "attended" => attended.map(i64::from) }, None)?;
+    }
+    batch.commit(None)
+}
+
 pub fn delete(db: &mut Connection, id: &str) -> Result<Receipt> {
     let name = live(db, "event_attendee", id)?["name"].as_str().unwrap_or_default().to_owned();
     let batch = Batch::begin(db, &format!("Remove {name} from event"))?;
@@ -255,6 +267,15 @@ pub async fn attendee_check_in(shared: App<'_>, id: String, attended: Option<boo
 }
 
 #[tauri::command]
+pub async fn attendee_check_in_many(
+    shared: App<'_>,
+    ids: Vec<String>,
+    attended: Option<bool>,
+) -> Result<Receipt> {
+    write(&shared, move |db| check_in_many(db, &ids, attended)).await
+}
+
+#[tauri::command]
 pub async fn attendee_delete(shared: App<'_>, id: String) -> Result<Receipt> {
     write(&shared, move |db| delete(db, &id)).await
 }
@@ -303,6 +324,27 @@ mod tests {
         assert_eq!(live(&db, "customer", &c).unwrap(), before);
         undo(&mut db, &receipt.batch).unwrap();
         assert!(live(&db, "event_attendee", &a).unwrap()["attended"].is_null());
+    }
+
+    #[test]
+    fn several_check_ins_are_one_undo() {
+        let mut db = memory();
+        let e = event(&mut db, Row::new());
+        let ids: Vec<String> =
+            ["Ann", "Bo", "Cy"].iter().map(|n| add(&mut db, &e, row! { "name" => *n }).unwrap()).collect();
+        let came = |db: &Connection| {
+            ids.iter()
+                .map(|id| live(db, "event_attendee", id).unwrap()["attended"].clone())
+                .collect::<Vec<_>>()
+        };
+        let receipt = check_in_many(&mut db, &ids[..2], Some(false)).unwrap();
+        assert_eq!(came(&db), [Value::from(0), Value::from(0), Value::Null]);
+        undo(&mut db, &receipt.batch).unwrap();
+        assert_eq!(came(&db), [Value::Null, Value::Null, Value::Null]);
+        assert!(check_in_many(&mut db, &[], Some(true)).is_err());
+        // One missing person stops the whole action.
+        assert!(check_in_many(&mut db, &[ids[0].clone(), "gone".into()], Some(true)).is_err());
+        assert!(came(&db)[0].is_null());
     }
 
     #[test]

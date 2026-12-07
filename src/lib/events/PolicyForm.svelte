@@ -47,7 +47,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={first ? "Edit policy link" : "Link a policy"} detail={event.record.name}>
+  <Hero title={first ? "Edit policy link" : "Link a policy"} detail={event.record.name} trail={[{ label: "Events", href: "/events" }, { label: event.record.name, href: `/events/${id}` }, { label: "Policies", href: back }, { label: first ? "Edit policy link" : "Link a policy" }]}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save link"}</Button>

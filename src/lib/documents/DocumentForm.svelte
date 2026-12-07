@@ -25,7 +25,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="Edit {record.name}">
+  <Hero title="Edit {record.name}" trail={[{ label: "Documents", href: "/documents" }, { label: record.name, href: `/documents/${id}` }, { label: "Edit" }]}>
     {#snippet actions()}
       <Button variant="secondary" href="/documents/{id}">Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save document"}</Button>

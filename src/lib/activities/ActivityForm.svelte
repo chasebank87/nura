@@ -72,7 +72,8 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={record ? "Edit activity" : "Log activity"}>
+  <Hero title={record ? "Edit activity" : "Log activity"}
+    trail={record ? [{ label: "Activities", href: "/activities" }, { label: record.customer ? `${record.type_name}, ${record.customer}` : record.type_name, href: `/activities/${record.id}` }, { label: "Edit" }] : [{ label: "Activities", href: "/activities" }, { label: "Log activity" }]}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : form.values.follow && !record ? "Save both" : "Save activity"}</Button>

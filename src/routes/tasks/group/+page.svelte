@@ -9,6 +9,7 @@
   import FormStatus from "$lib/app/FormStatus.svelte";
   import { addDays, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
+  import { pick, type Mods } from "$lib/app/picks";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -67,6 +68,9 @@
   };
 
   const toggle = (id: string) => (chosen = picked.has(id) ? chosen.filter((c) => c !== id) : [...chosen, id]);
+  // Shift-click ticks every customer from the last one clicked, as on the lists.
+  let anchor: string | null = null;
+  const click = (id: string, mods: Mods) => ({ selected: chosen, anchor } = pick(chosen, id, matches.slice(0, 100).map((c) => c.id), anchor, mods));
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -84,7 +88,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="Tasks for a group" detail="Each person gets their own task.">
+  <Hero title="Tasks for a group" detail="Each person gets their own task." trail={[{ label: "Tasks", href: "/tasks" }, { label: "Tasks for a group" }]}>
     {#snippet actions()}
       <Button variant="secondary" href="/tasks">Cancel</Button>
       <Button type="submit" disabled={form.busy || !current || included.length === 0}>{form.busy ? "Adding" : `Add ${plural(included.length, "task")}`}</Button>
@@ -115,7 +119,7 @@
             <ul class="mt-3 grid max-h-64 gap-1 overflow-auto">
               {#each matches.slice(0, 100) as c (c.id)}
                 {@const may = consent(c)}
-                <li><label class="flex flex-wrap items-center gap-2 rounded-full px-2 py-1"><input type="checkbox" checked={picked.has(c.id)} onchange={() => toggle(c.id)} /><b class="min-w-0 flex-1">{c.name}</b><Chip tone={may.tone}>{may.text}</Chip></label></li>
+                <li><label class="flex flex-wrap items-center gap-2 rounded-full px-2 py-1"><input type="checkbox" checked={picked.has(c.id)} onclick={(e) => click(c.id, e)} /><b class="min-w-0 flex-1">{c.name}</b><Chip tone={may.tone}>{may.text}</Chip></label></li>
               {:else}<li class="text-muted-foreground">{links.data?.customers.length ? "Nobody matches." : "There are no customers yet."}</li>{/each}
               {#if matches.length > 100}<li class="text-muted-foreground text-sm">{(matches.length - 100).toLocaleString()} more. Search to find them.</li>{/if}
             </ul>

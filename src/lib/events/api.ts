@@ -49,6 +49,7 @@ export const events = {
   saveAttendee: (event: string, id: string | null, patch: Row, expected: number | null, over = false) =>
     call<Receipt>("attendee_save", { event, id, patch, expected, over }),
   checkIn: (id: string, attended: boolean | null) => call<Receipt>("attendee_check_in", { id, attended }),
+  checkInMany: (ids: string[], attended: boolean | null) => call<Receipt>("attendee_check_in_many", { ids, attended }),
   removeAttendee: (id: string) => call<Receipt>("attendee_delete", { id }),
   matches: (id: string) => call<Match[]>("attendee_matches", { id }),
   makeCustomer: (id: string, expected: number, different: boolean) => call<Receipt>("attendee_make_customer", { id, expected, different }),

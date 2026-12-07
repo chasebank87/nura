@@ -81,7 +81,7 @@
 </script>
 
 <form class="contents" onsubmit={(e) => { e.preventDefault(); void save(false); }}>
-  <Hero title={first ? first.name : "Add person"} detail={event.record.name}>
+  <Hero title={first ? first.name : "Add person"} detail={event.record.name} trail={[{ label: "Events", href: "/events" }, { label: event.record.name, href: back }, { label: "People", href: `${back}?tab=people` }, { label: first ? first.name : "Add person" }]}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save person"}</Button>

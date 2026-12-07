@@ -100,6 +100,8 @@ export const cms = {
   find: (year: number, customer: string | null, text: string) => call<CmsPlan[]>("cms_find", { year, customer, text }),
   compare: (year: number, id: CmsId) => call<Comparison>("cms_compare", { year, id }),
   add: (year: number, id: CmsId) => call<Receipt>("cms_add", { year, id }),
+  /** Adds several plans in one step. Plans already in the catalog are skipped. */
+  addMany: (year: number, ids: CmsId[]) => call<Receipt>("cms_add_many", { year, ids }),
   apply: (plan: string, year: number, id: CmsId, fields: string[], expected: number) => call<Receipt>("cms_apply", { plan, year, id, fields, expected }),
 };
 

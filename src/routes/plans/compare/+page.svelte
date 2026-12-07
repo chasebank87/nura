@@ -201,7 +201,7 @@
   const shown = (cell: Cell) => (cell.kind === "unknown" ? "Unknown" : cell.text);
 </script>
 
-<Hero title="Compare plans" detail="Pick a county, then tick up to {MOST} plans to compare. Uses the CMS data on {here}.">
+<Hero title="Compare plans" trail={[{ label: "Plans", href: "/plans" }, { label: "Compare plans" }]} detail="Pick a county, then tick up to {MOST} plans to compare. Uses the CMS data on {here}.">
   {#snippet actions()}
     {#if customer}<Button variant="secondary" href="/customers/{customer}">Back to customer</Button>{/if}
     <Button variant="secondary" href="/plans">Back to plans</Button>

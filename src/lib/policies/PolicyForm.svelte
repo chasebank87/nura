@@ -157,13 +157,19 @@
   }
   const back = record ? `/policies/${record.id}` : from ? `/events/${from.id}?tab=policies` : "/policies";
   const person = $derived(people.find((p) => p.id === customer));
+  // A new policy sits under the event or customer it was opened from, so the trail follows the URL, not the picker.
+  const parent = $derived(people.find((p) => p.id === opened));
+  const trail = $derived(policy ? [{ label: "Customers", href: "/customers" }, { label: policy.customer.name, href: `/customers/${policy.customer.id}` }, { label: policy.record.plan_name || "Policy", href: back }, { label: "Edit" }]
+    : from ? [{ label: "Events", href: "/events" }, { label: from.name, href: `/events/${from.id}` }, { label: "Policies", href: back }, { label: "New policy" }]
+    : parent ? [{ label: "Customers", href: "/customers" }, { label: parent.name, href: `/customers/${parent.id}` }, { label: "New policy" }]
+    : [{ label: "Policies", href: "/policies" }, { label: "New policy" }]);
   const before = $derived(people.find((p) => p.id === record?.customer_id));
   const moving = $derived(!!record && customer !== "" && customer !== record.customer_id);
   const places = new Loaded(counties);
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title={record ? "Edit policy" : person ? `New policy for ${person.name}` : "New policy"} detail={record?.plan_name ?? (from ? `From ${from.name}` : "")}>
+  <Hero title={record ? "Edit policy" : person ? `New policy for ${person.name}` : "New policy"} detail={record?.plan_name ?? (from ? `From ${from.name}` : "")} {trail}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save policy"}</Button>
