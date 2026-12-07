@@ -25,7 +25,8 @@ pub struct Code {
     pub name: String,
     pub org: Option<String>,
     pub path: String,
-    /// The signature checked out against the code on disk and in memory.
+    /// The signature checked out against the code on disk and in memory, and a team, when there is one, is
+    /// vouched for by a certificate Apple issued (`McpSigner.swift`), so an ad hoc signature can't claim one.
     pub valid: bool,
 }
 

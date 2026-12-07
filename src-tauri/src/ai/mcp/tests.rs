@@ -321,6 +321,85 @@ fn the_61st_call_in_a_minute_is_refused() {
 }
 
 #[test]
+fn calls_to_tools_mcp_does_not_offer_count_toward_the_minute_and_refusals_log_once() {
+    let db = Mutex::new(vault());
+    let answers = Answers::new(true);
+    let limits = Limits::default();
+    let mut session = verified();
+    for n in 0..60 {
+        let reply = ask(&db, answers.as_ref(), &limits, &mut session, "describe", json!({}));
+        assert_eq!(json_of(&reply)["error"], json!("unknown_tool"), "call {n}");
+    }
+    for _ in 0..5 {
+        let reply = ask(&db, answers.as_ref(), &limits, &mut session, "describe", json!({}));
+        assert_eq!(json_of(&reply), json!({ "status": "error", "error": "too_many_calls" }));
+    }
+    let reply = ask(&db, answers.as_ref(), &limits, &mut session, "enrollment_calendar", json!({}));
+    assert_eq!(json_of(&reply)["error"], json!("too_many_calls"), "the minute is shared by every tool");
+    // 60 refusals and one row for the minute's limit: calling on writes nothing more.
+    let logged = rows(&db);
+    assert_eq!(logged.len(), 61);
+    assert_eq!(logged.iter().filter(|r| r.path == "describe").count(), 61);
+    // A minute later the client may call again.
+    let later =
+        |now| Call { registry: tools::TOOLS, ask: answers.as_ref(), limits: &limits, now, today: today() };
+    assert!(!call(&db, &later(noon() + 61), &mut session, "enrollment_calendar", json!({})).is_error);
+    assert_eq!(answers.asked(), 1, "the pairing is asked about only for an offered tool");
+}
+
+#[test]
+fn every_unverified_app_shares_one_ledger_and_its_limits() {
+    let db = Mutex::new(vault());
+    let answers = Answers::new(true);
+    let limits = Limits::default();
+    let unsigned = Hello { signer: None, path: "/usr/local/bin/node".into() };
+    let shared = ai_mcp::conversation_id(UNVERIFIED, "2026-12-05");
+    let mut first = Session::new(Client::of(&unsigned, true, "s1"));
+    assert!(!ask(&db, answers.as_ref(), &limits, &mut first, "book_overview", json!({})).is_error);
+    assert_eq!(rows(&db)[0].conversation.as_deref(), Some(shared.as_str()));
+    {
+        let db = db.lock().unwrap();
+        for _ in 0..199 {
+            let row = ai_sent::New {
+                at: noon(),
+                month: "2026-12",
+                destination: "Unverified app (/usr/local/bin/node)",
+                path: "book_overview",
+                body: Some("{}"),
+                routing: None,
+                requested_model: None,
+                status: "sent",
+                code: None,
+                suppressed: 0,
+                redactions: "{}",
+                reserve: 0.0,
+                retry: false,
+                conversation: Some(&shared),
+                turn: None,
+            };
+            ai_sent::record(&db, &row).unwrap();
+        }
+    }
+    // A new session, as after reconnecting, is asked again but doesn't get a new daily cap.
+    let mut again = Session::new(Client::of(&unsigned, true, "s2"));
+    let reply = ask(&db, answers.as_ref(), &limits, &mut again, "book_overview", json!({}));
+    assert_eq!(json_of(&reply)["error"], json!("daily_limit"));
+    assert_eq!(answers.asked(), 2);
+    // A verified app keeps its own.
+    assert!(!ask(&db, answers.as_ref(), &limits, &mut verified(), "book_overview", json!({})).is_error);
+    // The minute is shared too.
+    let fresh = Limits::default();
+    for n in 0..60 {
+        let mut session = Session::new(Client::of(&unsigned, true, &format!("m{n}")));
+        let reply = ask(&db, answers.as_ref(), &fresh, &mut session, "enrollment_calendar", json!({}));
+        assert!(!reply.is_error, "call {n}: {}", reply.text);
+    }
+    let mut last = Session::new(Client::of(&unsigned, true, "m60"));
+    let reply = ask(&db, answers.as_ref(), &fresh, &mut last, "enrollment_calendar", json!({}));
+    assert_eq!(json_of(&reply)["error"], json!("too_many_calls"));
+}
+
+#[test]
 fn a_pairing_follows_the_signer_and_never_an_unverified_app() {
     let db = Mutex::new(vault());
     let answers = Answers::new(true);

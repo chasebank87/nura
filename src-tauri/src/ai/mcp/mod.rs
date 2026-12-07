@@ -11,7 +11,8 @@
 //!   The user allows or denies each signer once; an app that can't be verified is asked about every session
 //!   and never stored.
 //! - Tighter release rules than the in-app agent: one filter dimension, periods snapped to a month, quarter
-//!   or plan year, a ledger per client per day, 200 aggregate calls a day and 60 calls a minute.
+//!   or plan year, a ledger per client per day, 200 aggregate calls a day and 60 calls a minute. Every
+//!   unverified app shares one ledger and one set of limits, so reconnecting doesn't reset them.
 //! - Each result passes the tripwire and gets an `ai_egress` row with the client's verified name. The
 //!   JSON-RPC traffic itself isn't kept.
 
@@ -185,6 +186,10 @@ pub struct Hello {
     pub path: String,
 }
 
+/// The ledger, daily cap and minute every unverified app shares. Its pairing lasts one session, but a new
+/// session doesn't start a new ledger or reset the limits.
+pub const UNVERIFIED: &str = "unverified";
+
 /// Who a session's calls come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
@@ -196,6 +201,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// Whose ledger, daily cap and minute a call counts against: the signer's, or the one every unverified
+    /// app shares.
+    pub fn ledger(&self) -> &str {
+        if self.verified { &self.key } else { UNVERIFIED }
+    }
+
     /// The client a helper names. `trusted` says the socket's peer is Nura's own signed helper; without it
     /// the signer it claims is ignored.
     pub fn of(hello: &Hello, trusted: bool, session: &str) -> Client {
@@ -269,26 +280,48 @@ fn paired<D: Db>(db: &D, ask: &dyn Ask, session: &mut Session) -> Result<bool> {
     Ok(allowed)
 }
 
+/// One client's last minute: the calls it made, and when a refusal was last logged.
+#[derive(Default)]
+struct Minute {
+    calls: VecDeque<i64>,
+    logged: Option<i64>,
+}
+
+/// Whether a call may go ahead in its minute.
+#[derive(Debug, PartialEq, Eq)]
+enum Take {
+    Yes,
+    /// Refused, and the first refusal of the minute, so it gets an `ai_egress` row.
+    Refused,
+    /// Refused again in the same minute. The client gets the same answer, but no row is written, so a
+    /// client that keeps calling can't fill the log.
+    Again,
+}
+
 /// The calls of the last minute, per client.
 #[derive(Default)]
 pub struct Limits {
-    minute: Mutex<HashMap<String, VecDeque<i64>>>,
+    minute: Mutex<HashMap<String, Minute>>,
 }
 
 impl Limits {
     /// Counts a call at `now` (Unix seconds), unless the client already made `PER_MINUTE` in the minute
     /// before it.
-    fn take(&self, key: &str, now: i64) -> bool {
+    fn take(&self, key: &str, now: i64) -> Take {
         let mut all = self.minute.lock().unwrap_or_else(|e| e.into_inner());
-        let calls = all.entry(key.to_owned()).or_default();
-        while calls.front().is_some_and(|at| *at <= now - 60) {
-            calls.pop_front();
+        let minute = all.entry(key.to_owned()).or_default();
+        while minute.calls.front().is_some_and(|at| *at <= now - 60) {
+            minute.calls.pop_front();
         }
-        if calls.len() >= PER_MINUTE {
-            return false;
+        if minute.calls.len() >= PER_MINUTE {
+            if minute.logged.is_some_and(|at| at > now - 60) {
+                return Take::Again;
+            }
+            minute.logged = Some(now);
+            return Take::Refused;
         }
-        calls.push_back(now);
-        true
+        minute.calls.push_back(now);
+        Take::Yes
     }
 }
 
@@ -339,16 +372,22 @@ fn answer<D: Db>(db: &D, at: &Call, session: &mut Session, name: &str, args: Val
         return Ok(Reply::closed());
     }
     let client = session.client.clone();
-    let conversation = ai_mcp::conversation_id(&client.key, &at.today.to_string());
+    let conversation = ai_mcp::conversation_id(client.ledger(), &at.today.to_string());
+    // Every call counts toward the minute, a call to a tool MCP doesn't offer too, so no client can write
+    // rows faster than the limit.
+    match at.limits.take(client.ledger(), at.now) {
+        Take::Yes => {}
+        Take::Refused => {
+            return db.write(|db| log(db, at, &client, name, &conversation, &refusal("too_many_calls")));
+        }
+        Take::Again => return Ok(Reply::error(&refusal("too_many_calls").to_string())),
+    }
     let Some(tool) = offered_in(at.registry, name) else {
         // Red-team 18: `describe` and the rest aren't offered, and a call to one is refused and logged.
         return db.write(|db| log(db, at, &client, name, &conversation, &refusal("unknown_tool")));
     };
     if !paired(db, at.ask, session)? {
         return Ok(Reply::error(DENIED));
-    }
-    if !at.limits.take(&client.key, at.now) {
-        return db.write(|db| log(db, at, &client, tool.name, &conversation, &refusal("too_many_calls")));
     }
     db.write(|db| {
         if aggregate(tool.name) {
@@ -381,7 +420,7 @@ fn code_of(code: Code) -> String {
 /// Runs a tool in the client's conversation of the day, in a batch of its own.
 fn run(db: &mut Connection, at: &Call, client: &Client, tool: &Tool, args: &Sent) -> Result<Value> {
     let batch = Batch::begin(db, "Nura")?;
-    let conversation = ai_mcp::conversation(&batch, &client.key, &at.today.to_string())?;
+    let conversation = ai_mcp::conversation(&batch, client.ledger(), &at.today.to_string())?;
     let id = CallId::new();
     let ctx = Ctx::new(&batch, &conversation, id.as_str(), at.today)?.on(at.now, &app::NO_DEVICE);
     let result = (tool.run)(&ctx, args.value().clone());

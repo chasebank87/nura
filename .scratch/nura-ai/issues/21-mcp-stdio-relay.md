@@ -92,3 +92,13 @@ External MCP clients on the Mac can use Nura's public and aggregate tools throug
 
 - The manual check. Build and sign the app, turn on "Let other AI apps use Nura's tools", paste the snippet into Claude Desktop's `claude_desktop_config.json`, restart Claude Desktop, check that it lists the tools, and run `plans_in_area`. Record here what the pairing dialog showed as the name. No real MCP client was run here, and no request left the Mac.
 - The notarization and `task_name_for_pid` questions from the spike.
+
+### 2026-12-07 (agent, review)
+
+The build step left the work uncommitted, so the review committed it as it stood ("Ticket 21: MCP stdio relay for other AI apps on the Mac") and reviewed that commit with OCR.
+
+Fixed:
+
+- A team ID alone didn't prove a signer. `kSecCodeInfoTeamIdentifier` comes from the code directory, and an ad hoc signature can write any team there, so a parent could claim Claude Desktop's signer and match its pairing. `McpSigner.swift` now counts a team only when `SecCodeCheckValidity` passes `anchor apple generic and (certificate leaf[subject.OU] = "TEAM" or certificate leaf[field.1.2.840.113635.100.6.1.9] exists)`. The second half admits Mac App Store apps, which Apple signs itself. The same check covers Nura's test of its own helper on the socket. I checked the requirement by hand with `codesign --verify -R`: the installed Claude.app passes with its own team and fails with another, and Xcode from the App Store passes. There's no automated test, because a test can't build an ad hoc binary that claims a team.
+- Calls to tools MCP doesn't offer skipped the per-minute limit, and every refusal wrote an `ai_egress` row, so a client could fill the log as fast as it could call. Now every call counts toward the minute, and only the first refusal of a minute gets a row. The client still gets the same `too_many_calls` answer each time.
+- Each unverified session had its own ledger, daily cap and minute, so reconnecting reset them. Every unverified app now shares one ledger (`ai_mcp::conversation_id("unverified", day)`) and one set of limits. Each session still asks for approval, and an unverified session is still never stored.

@@ -37,13 +37,34 @@ private func appName(_ path: String) -> String {
     return parts.last.map(String.init) ?? ""
 }
 
+/// A team ID: ten capital letters and digits.
+private func isTeam(_ team: String) -> Bool {
+    team.count == 10 && team.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber) }
+}
+
+/// Whether the code is valid and signed with a certificate Apple issued to `team`. The team ID in the
+/// signing information comes from the code directory, which an ad hoc signature can fill in with any text,
+/// so a team counts only when the certificate chain ends at Apple and the leaf names that team. A Mac App
+/// Store app is signed by Apple itself, whose signature covers the team in its code directory.
+private func signedBy(_ code: SecCode, team: String) -> Bool {
+    guard isTeam(team) else { return false }
+    let text = """
+        anchor apple generic and (certificate leaf[subject.OU] = "\(team)" or \
+        certificate leaf[field.1.2.840.113635.100.6.1.9] exists)
+        """ as CFString
+    var requirement: SecRequirement?
+    guard SecRequirementCreateWithString(text, [], &requirement) == errSecSuccess, let requirement else {
+        return false
+    }
+    return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+}
+
 private func describe(_ code: SecCode) -> Described? {
     var found: SecStaticCode?
     guard SecCodeCopyStaticCode(code, [], &found) == errSecSuccess, let staticCode = found else { return nil }
     var url: CFURL?
     _ = SecCodeCopyPath(staticCode, [], &url)
     let path = (url as URL?)?.path ?? ""
-    let valid = SecCodeCheckValidity(code, [], nil) == errSecSuccess
     var info: CFDictionary?
     let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
     let signing = SecCodeCopySigningInformation(staticCode, flags, &info) == errSecSuccess
@@ -54,8 +75,10 @@ private func describe(_ code: SecCode) -> Described? {
        let summary = SecCertificateCopySubjectSummary(leaf) as String? {
         org = organization(summary)
     }
+    let team = fields[kSecCodeInfoTeamIdentifier as String] as? String
+    let valid = team.map { signedBy(code, team: $0) } ?? (SecCodeCheckValidity(code, [], nil) == errSecSuccess)
     return Described(
-        team: fields[kSecCodeInfoTeamIdentifier as String] as? String,
+        team: team,
         id: fields[kSecCodeInfoIdentifier as String] as? String,
         name: appName(path),
         org: org,
