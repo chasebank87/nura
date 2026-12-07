@@ -11,9 +11,9 @@ Below 100 px she stays 2D, as in the sidebar, the status pill and inline notes. 
 ## Files
 
 - `src/lib/nura/three/sdf.ts` holds the signed distance fields and the surface-nets mesher.
-- `src/lib/nura/three/model.ts` sculpts her from soft ellipsoids blended together: a round melon (forehead), a short snout under the smile, full cheeks and belly, paddle flippers, and a tail that curls out from behind into a two-lobed fluke. It colors the skin from the 2D gradient and darkens the creases with ambient occlusion from the field. Every mood and prop is a named node.
+- `src/lib/nura/three/model.ts` sculpts her from soft ellipsoids and round cones blended together: a round melon (forehead), a short snout under the smile, full cheeks and belly, and paddle flippers. Her body runs on behind her as a whale's does, narrowing to the tail stock and curling up at her lower right into a two-lobed fluke. It colors the skin from the 2D gradient and darkens the creases with ambient occlusion from the field. Every mood and prop is a named node.
 - `scripts/nura3d/render.ts` renders the layers the app uses and exports the GLB. Run `bun run nura3d [work dir]`. It needs `cwebp` and a local Chromium or Chrome (set `CHROME_PATH`, or use Playwright's download). A run takes about 30 seconds.
-- `static/nura/3d/` holds the rendered layers as 640 × 640 WebP with transparency, one per mood and one per prop, 132 KB in all.
+- `static/nura/3d/` holds the rendered layers as 640 × 640 WebP with transparency, one per mood and one per prop, about 130 KB in all.
 - `src/lib/nura/Nura3d.svelte` stacks those layers. It takes the same `mood`, `prop` and `size` as `Nura.svelte`.
 - `design/nura3d/nura.glb` is the whole model for other uses, such as marketing art or a live viewer. The app does not bundle it.
 - `compare.webp` shows the 2D and 3D Nura side by side on the dark and light themes. `mockup.webp` shows app screens before and after the swap. `turntable.webp` is a turntable rendered from the GLB.

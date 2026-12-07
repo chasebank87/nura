@@ -3,7 +3,7 @@
 // So the front view lines up with the 2D Nura, and depth is added behind it.
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { bounded, ellipsoid, meshSdf, normalAt, smin, taper, traceFront, type Sdf, type Vec } from "./sdf";
+import { bounded, ellipsoid, meshSdf, normalAt, smin, sweep, traceFront, type Sdf, type Vec } from "./sdf";
 import { samplePath, type Point } from "./svgpath";
 import type { Mood, Prop } from "../Nura.svelte";
 
@@ -70,24 +70,40 @@ const finRight = paddle([95, 88], [115, 103], 12, 0.45);
 // Raised in front of the fluke, so the two read as separate shapes.
 const finWave = paddle([94, 79], [114, 57], 22, 0.6);
 
-// The tail curls out from behind her lower right and ends in a two-lobed fluke, as in 2D.
-const stalk = new THREE.CatmullRomCurve3(
-  [W(74, 100, -20), W(100, 108, -28), W(114, 94, -26), W(112, 78, -22)].map((p) => new THREE.Vector3(...p)),
-);
-const lobe = (base: [number, number], tip: [number, number]) => {
-  const angle = Math.atan2(-(tip[1] - base[1]), tip[0] - base[0]);
-  return ellipsoid(W((base[0] + tip[0]) / 2, (base[1] + tip[1]) / 2, -22), [Math.hypot(tip[0] - base[0], tip[1] - base[1]) / 2 + 2, 5.6, 2.6], [0, 0.2, angle]);
+// A whale's body runs on past the head: thick where it leaves her back, narrowing through the tail stock,
+// then curling up at her lower right into a two-lobed fluke that faces the viewer, as in 2D.
+// Points are (SVG x, SVG y, z) along the middle of the tail, each with its radius.
+const SPINE: [number, number, number, number][] = [
+  [62, 82, -10, 31], // its bottom, y 113, matches the 2D outline
+  [74, 94, -28, 27],
+  [90, 99, -40, 19],
+  [105, 97, -44, 12.5],
+  [114, 89, -41, 8.5],
+  [116, 81, -36, 6],
+  [114, 75, -33, 4.6],
+];
+const TAIL_ROOT = W(SPINE[0][0], SPINE[0][1], SPINE[0][2]);
+const SPINE_SMOOTH = new THREE.CatmullRomCurve3(SPINE.map(([x, y, z]) => new THREE.Vector3(...W(x, y, z))), false, "centripetal");
+// The radius runs along its own smooth curve with the same parameter, so the taper has no steps.
+const RADIUS = new THREE.CatmullRomCurve3(SPINE.map(([, , , r]) => new THREE.Vector3(r, 0, 0)), false, "centripetal");
+const spinePoints = SPINE_SMOOTH.getPoints(40).map((p): Vec => [p.x, p.y, p.z]);
+const spineRadii = RADIUS.getPoints(40).map((p) => p.x);
+const [tailEndX, tailEndY, tailEndZ] = SPINE[SPINE.length - 1];
+const lobe = (tip: [number, number]) => {
+  const angle = Math.atan2(-(tip[1] - tailEndY), tip[0] - tailEndX);
+  const mid = W((tailEndX + tip[0]) / 2, (tailEndY + tip[1]) / 2, tailEndZ);
+  return ellipsoid(mid, [Math.hypot(tip[0] - tailEndX, tip[1] - tailEndY) / 2 + 2, 6, 2.8], [0, 0.15, angle]);
 };
-const flukes = [lobe([110, 76], [95, 55]), lobe([113, 76], [130, 56])];
+const flukes = [lobe([96, 55]), lobe([128, 56])];
 const tailShape = bounded(
   (() => {
-    const stem = taper(stalk, 9, 4.5, 18);
+    const stem = sweep(spinePoints, spineRadii);
     return (x: number, y: number, z: number) => smin(smin(stem(x, y, z), flukes[0](x, y, z), 4), flukes[1](x, y, z), 4);
   })(),
-  [W(66, 0)[0], -118, -42],
-  [W(136, 0)[0], -48, -10],
-  // Wider than the 7-unit blend into the body below, so the field has no step at the box's edge.
-  12,
+  [W(26, 0)[0], -134, -60],
+  [W(140, 0)[0], -44, 26],
+  // Wider than the blend into the body below, so the field has no step at the box's edge.
+  14,
 );
 
 function figureSdf(up: boolean): Sdf {
@@ -96,7 +112,7 @@ function figureSdf(up: boolean): Sdf {
     let d = trunk(x, y, z);
     d = smin(d, finLeft(x, y, z), 6);
     d = smin(d, right(x, y, z), 6);
-    return smin(d, tailShape(x, y, z), 7);
+    return smin(d, tailShape(x, y, z), 12);
   };
 }
 const FIGURE = { down: figureSdf(false), up: figureSdf(true) };
@@ -129,7 +145,7 @@ function ellipse(x: number, y: number, cx: number, cy: number, rx: number, ry: n
 /** Meshes one pose and paints it: the 2D gradient, belly, blush, flipper and tail colors, and soft shadow in the creases. */
 function figureGeometry(up: boolean) {
   const sdf = up ? FIGURE.up : FIGURE.down;
-  const geo = meshSdf(sdf, [-66, -120, -46], [78, -2, 46], 0.9);
+  const geo = meshSdf(sdf, [-66, -128, -62], [80, -2, 46], 0.9);
   const fins = up ? [finLeft, finWave] : [finLeft, finRight];
   const pos = geo.attributes.position;
   const nor = geo.attributes.normal;
@@ -155,7 +171,8 @@ function figureGeometry(up: boolean) {
     const body = trunk(X, Y, Z);
     const nearFin = Math.min(...fins.map((f) => f(X, Y, Z)));
     c.lerp(fin, smooth(0, 3, body - nearFin));
-    c.lerp(tailColor, smooth(0, 3, body - tailShape(X, Y, Z)));
+    // The tail is the same skin as her body, turning a little more lavender toward the fluke.
+    c.lerp(tailColor, smooth(0, 3, body - tailShape(X, Y, Z)) * smooth(30, 60, Math.hypot(X - TAIL_ROOT[0], Z - TAIL_ROOT[2])) * 0.8);
     // The fluke is lighter than the stalk, as in 2D.
     c.lerp(flukeColor, 1 - smooth(0.5, 3, Math.min(flukes[0](X, Y, Z), flukes[1](X, Y, Z))));
     // Ambient occlusion from the field: creases at the neck, under the snout and round the flippers go a little darker.

@@ -28,17 +28,41 @@ export function ellipsoid(c: Vec, r: Vec, turn: Vec = [0, 0, 0]): Sdf {
   };
 }
 
-/** A tube of spheres along `curve`, from radius r0 to r1, blended into one smooth shape. */
-export function taper(curve: THREE.Curve<THREE.Vector3>, r0: number, r1: number, count = 16): Sdf {
-  const balls = Array.from({ length: count }, (_, i) => {
-    const t = i / (count - 1);
-    const p = curve.getPointAt(t);
-    return [p.x, p.y, p.z, r0 + (r1 - r0) * t] as const;
-  });
-  const k = Math.min(r0, r1) * 0.6;
+/**
+ * A cone with round ends: a sphere of radius r1 at `a` swept to a sphere of radius r2 at `b`.
+ * Exact distance, after Inigo Quilez's sdRoundCone.
+ */
+export function roundCone(a: Vec, b: Vec, r1: number, r2: number): Sdf {
+  const [bax, bay, baz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const l2 = bax * bax + bay * bay + baz * baz;
+  const rr = r1 - r2;
+  const a2 = l2 - rr * rr;
+  const il2 = 1 / l2;
+  return (x, y, z) => {
+    const pax = x - a[0];
+    const pay = y - a[1];
+    const paz = z - a[2];
+    const t = pax * bax + pay * bay + paz * baz;
+    const u = t - l2;
+    const qx = pax * l2 - bax * t;
+    const qy = pay * l2 - bay * t;
+    const qz = paz * l2 - baz * t;
+    const x2 = qx * qx + qy * qy + qz * qz;
+    const y2 = t * t * l2;
+    const z2 = u * u * l2;
+    const k = Math.sign(rr) * rr * rr * x2;
+    if (Math.sign(u) * a2 * z2 > k) return Math.sqrt(x2 + z2) * il2 - r2;
+    if (Math.sign(t) * a2 * y2 < k) return Math.sqrt(x2 + y2) * il2 - r1;
+    return (Math.sqrt(x2 * a2 * il2) + t * rr) * il2 - r1;
+  };
+}
+
+/** A body that tapers along the points, with one radius per point. Round cones share end spheres, and a small blend fills the bends between them. */
+export function sweep(points: Vec[], radii: number[], blend = 1.5): Sdf {
+  const parts = points.slice(1).map((p, i) => roundCone(points[i], p, radii[i], radii[i + 1]));
   return (x, y, z) => {
     let d = Infinity;
-    for (const [bx, by, bz, br] of balls) d = smin(d, Math.hypot(x - bx, y - by, z - bz) - br, k);
+    for (const part of parts) d = smin(d, part(x, y, z), blend);
     return d;
   };
 }
