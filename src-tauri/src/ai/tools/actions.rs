@@ -259,7 +259,6 @@ pub fn split(ctx: &Ctx, g: &Groups, ledger: bool) -> Result<Split> {
     for reason in g.reasons {
         left_out_by_reason.insert(*reason, mint(reason.name(), g.out(*reason))?);
     }
-    drop(mint);
     if let Some((mut ledger, _)) = kept {
         ledger.save(ctx.batch, Which::Conversation(&ctx.conversation))?;
     }
