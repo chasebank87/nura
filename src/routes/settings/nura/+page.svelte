@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings › Nura assistant (spec §10.6). Off until the user agrees in the consent dialog. Later tickets fill in the
-  // parts shown here as not available yet: market news (17), web research (19), other AI apps (21).
+  // parts shown here as not available yet: web research (19), other AI apps (21).
   import { toast } from "svelte-sonner";
   import Ask from "$lib/app/Ask.svelte";
   import { asError, call, explain } from "$lib/app/call";
@@ -11,6 +11,7 @@
   import DraftDetails from "$lib/ai/DraftDetails.svelte";
   import { ABOUT, CHECKLIST, OFF } from "$lib/ai/copy";
   import KeyConnect from "$lib/ai/KeyConnect.svelte";
+  import MarketNews from "$lib/ai/MarketNews.svelte";
   import { panel } from "$lib/ai/chat.svelte";
   import SentList from "$lib/ai/SentList.svelte";
   import { capText, costText, dayText, type BudgetStatus } from "$lib/ai/sent";
@@ -204,14 +205,12 @@
       <Switch id="{uid}-commission" checked={p.commission} onCheckedChange={(on) => change("ai_commission_set", { on })} />
     </div>
     <div class="flex items-start gap-3 opacity-60">
-      <div class="flex-1"><Label for="{uid}-news">Market news</Label><p class="text-muted-foreground text-sm">Not available yet.</p></div>
-      <Switch id="{uid}-news" checked={false} disabled />
-    </div>
-    <div class="flex items-start gap-3 opacity-60">
       <div class="flex-1"><Label for="{uid}-web">Web research</Label><p class="text-muted-foreground text-sm">Not available yet.</p></div>
       <Switch id="{uid}-web" checked={false} disabled />
     </div>
   </section>
+
+  <MarketNews />
 
   <section class="card grid gap-3" aria-labelledby="{uid}-insights">
     <h2 id="{uid}-insights">Insights</h2>

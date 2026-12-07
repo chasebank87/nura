@@ -600,6 +600,60 @@ pub const TABLES: &[Table] = &[
     unreachable("ai_mcp_client"),
 ];
 
+/// The tables of the public market cache (spec §5.4), a separate file outside the vault. Everything in it is
+/// public: feed items, CMS's published files and the fetch state of public addresses. Every column is
+/// `Reference`.
+pub const CACHE_TABLES: &[(&str, &[&str])] = &[
+    ("feed", &["feed", "release", "checked", "succeeded", "failures", "failing_since"]),
+    ("fetched", &["address", "etag", "modified"]),
+    (
+        "news_item",
+        &[
+            "url",
+            "source",
+            "kind",
+            "title",
+            "published",
+            "summary",
+            "effective",
+            "comments_close",
+            "states",
+            "counties",
+            "carriers",
+            "contracts",
+        ],
+    ),
+    (
+        "cms_market_enrollment",
+        &["month", "state", "county_fips", "contract", "organization", "parent", "plan_type", "enrolled"],
+    ),
+    (
+        "cms_market_penetration",
+        &["month", "state", "county_fips", "county_name", "eligibles", "enrolled", "penetration"],
+    ),
+    ("star_measure", &["year", "contract", "measure", "name", "stars", "note"]),
+    ("star_low_performing", &["year", "contract"]),
+    ("star_year", &["year", "low_listed"]),
+    (
+        "plan_crosswalk",
+        &[
+            "year",
+            "previous_contract",
+            "previous_plan",
+            "previous_segment",
+            "current_contract",
+            "current_plan",
+            "current_segment",
+            "status",
+        ],
+    ),
+];
+
+/// The class of a public cache column: `Reference` for each listed one. The cache has nothing else.
+pub fn cache_uses(table: &str, column: &str) -> Option<&'static [Use]> {
+    CACHE_TABLES.iter().find(|(t, _)| *t == table).filter(|(_, c)| c.contains(&column)).map(|_| REFERENCE)
+}
+
 pub fn table(name: &str) -> Option<&'static Table> {
     TABLES.iter().find(|t| t.name == name)
 }
@@ -657,6 +711,44 @@ mod tests {
     #[test]
     fn every_table_and_column_has_a_class() {
         assert_eq!(unclassed(&memory()), Vec::<String>::new());
+    }
+
+    /// Each cache table or column that isn't classed `Reference`, and each listed one the cache lacks.
+    fn unclassed_cache(db: &Connection) -> Vec<String> {
+        let mut out = vec![];
+        let found = tables(db);
+        for name in &found {
+            for column in columns(db, name) {
+                if cache_uses(name, &column) != Some(REFERENCE) {
+                    out.push(format!("{name}.{column} is not Reference"));
+                }
+            }
+        }
+        for (name, listed) in CACHE_TABLES {
+            if !found.contains(*name) {
+                out.push(format!("{name} is not in the cache"));
+            }
+            let actual = columns(db, name);
+            out.extend(
+                listed
+                    .iter()
+                    .filter(|c| !actual.contains(**c))
+                    .map(|c| format!("{name}.{c} is not in the cache")),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn every_public_cache_table_is_reference_and_none_is_in_the_vault() {
+        let cache = crate::records::market::Cache::memory().unwrap();
+        assert_eq!(unclassed_cache(cache.connection()), Vec::<String>::new());
+        add_column(cache.connection(), "news_item", "body");
+        assert_eq!(unclassed_cache(cache.connection()), ["news_item.body is not Reference"]);
+        let vault = tables(&memory());
+        for (name, _) in CACHE_TABLES {
+            assert!(!vault.contains(*name), "{name} is a vault table too");
+        }
     }
 
     #[test]

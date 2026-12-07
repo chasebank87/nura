@@ -550,6 +550,12 @@ pub fn public<T: Figure>(value: T) -> Cell<T> {
     Cell::released(Some(value))
 }
 
+/// A public CMS count that CMS itself left blank, because 10 or fewer people are behind it (spec §8.1). It
+/// goes as under 11, the way CMS publishes it, and never as a guess.
+pub fn cms_blank<T: Figure>() -> Cell<T> {
+    Cell::released(None)
+}
+
 /// A ledger key (`tools.md` §5.3 item 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {

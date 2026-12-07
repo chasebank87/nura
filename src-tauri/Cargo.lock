@@ -2442,6 +2442,7 @@ dependencies = [
  "p256",
  "proptest",
  "qrcode",
+ "quick-xml",
  "rand_core 0.6.4",
  "regex",
  "rusqlite",

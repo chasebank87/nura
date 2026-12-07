@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xml:base="https://www.cms.gov/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>CMS Newsroom</title>
+    <link>https://www.cms.gov/</link>
+    <description>Synthetic fixture in the shape of the CMS Newsroom feed. Invented items.</description>
+    <language>en</language>
+    <item>
+      <title>&lt;a href=&quot;/newsroom/press-releases/cms-finalizes-2028-medicare-advantage-rate-notice&quot; hreflang=&quot;en&quot;&gt;CMS Finalizes 2028 Medicare Advantage Rate Notice for Ohio and Kentucky plans&lt;/a&gt;</title>
+      <link>https://www.cms.gov/%3Ca%20href%3D%22/newsroom/press-releases/cms-finalizes-2028-medicare-advantage-rate-notice%22%20hreflang%3D%22en%22%3ECMS%20Finalizes%3C/a%3E</link>
+      <description>&lt;p&gt;The notice affects plans under contract H1234, including Humana plans in Warren County, Ohio.&lt;/p&gt;</description>
+      <pubDate>Mon, 11/23/2026 - 16:33</pubDate>
+      <dc:creator>CMS</dc:creator>
+      <guid isPermaLink="false">1001</guid>
+    </item>
+    <item>
+      <title>&lt;a href=&quot;https://www.cms.gov/newsroom/fact-sheets/star-ratings-fact-sheet-2027&quot; hreflang=&quot;en&quot;&gt;2027 Star Ratings Fact Sheet&lt;/a&gt;</title>
+      <link>https://www.cms.gov/%3Ca%20href%3D%22/newsroom/fact-sheets/star-ratings-fact-sheet-2027%22%3E2027%3C/a%3E</link>
+      <description><![CDATA[<p>National averages for <b>2027</b>.</p>]]></description>
+      <pubDate>Thu, 10/08/2026 - 10:00</pubDate>
+    </item>
+    <item>
+      <title>&lt;a href=&quot;https://elsewhere.example/phish&quot;&gt;Not a CMS page&lt;/a&gt;</title>
+      <link>https://elsewhere.example/phish</link>
+      <description>Off the site, so it is left out.</description>
+      <pubDate>Fri, 11/20/2026 - 08:00</pubDate>
+    </item>
+    <item>
+      <title>&lt;a href=&quot;/newsroom/press-releases/undated&quot;&gt;An item with no date&lt;/a&gt;</title>
+      <description>Left out.</description>
+    </item>
+  </channel>
+</rss>

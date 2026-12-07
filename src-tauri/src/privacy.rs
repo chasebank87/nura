@@ -41,11 +41,12 @@ fn nothing_is_logged() {
 }
 
 /// The files that may make network requests, each with the hosts it may name: the opt-in download of public
-/// CMS plan files, and the assistant's requests to OpenRouter. Adding a host is a reviewed edit to this table
-/// and to spec §8.2. `PublicFetch.swift` joins it with the news feeds.
+/// CMS plan files, the assistant's requests to OpenRouter, and the opt-in market news and CMS market files.
+/// Adding a host is a reviewed edit to this table and to spec §8.2.
 const NETWORK: &[(&str, &[&str])] = &[
     ("swift/shared/CmsDownload.swift", &["www.cms.gov"]),
     ("swift/shared/AiRequest.swift", &["openrouter.ai"]),
+    ("swift/shared/PublicFetch.swift", &["www.cms.gov", "www.federalregister.gov"]),
 ];
 /// The one file that may talk to iCloud: the opt-in sync, which only moves sealed bytes.
 const CLOUD_FILE: &str = "swift/shared/Sync.swift";
@@ -188,7 +189,10 @@ fn only_the_email_module_reaches_mail_compose() {
     assert_eq!(hosts(swift), BTreeSet::new());
     assert!(!is_network_file(MAIL_SWIFT) && !is_network_file(MAIL_RUST));
     let files: Vec<&str> = NETWORK.iter().map(|(file, _)| *file).collect();
-    assert_eq!(files, ["swift/shared/CmsDownload.swift", "swift/shared/AiRequest.swift"]);
+    assert_eq!(
+        files,
+        ["swift/shared/CmsDownload.swift", "swift/shared/AiRequest.swift", "swift/shared/PublicFetch.swift"]
+    );
 }
 
 #[test]
@@ -258,6 +262,7 @@ fn a_network_word_anywhere_else_fails_the_check() {
         file("swift/shared/CmsDownload.swift", "URLSession.shared"),
         file("swift/shared/AiRequest.swift", "URLSession(configuration: config)"),
         file("swift/shared/PublicFetch.swift", "URLSession.shared"),
+        file("swift/shared/NewsFeed.swift", "URLSession.shared"),
         file("src/records/plans.rs", "fn quiet() {}"),
         file(CLOUD_FILE, "let container = CKContainer(identifier: id)"),
         file("swift/shared/Backup.swift", "let container = CKContainer.default()"),
@@ -271,7 +276,7 @@ fn a_network_word_anywhere_else_fails_the_check() {
             ("../src/lib/plans/api.ts".to_owned(), "fetch("),
             ("swift/Scan.swift".to_owned(), "import Network"),
             ("../src/swift/CmsDownload.swift".to_owned(), "WebSocket"),
-            ("swift/shared/PublicFetch.swift".to_owned(), "URLSession"),
+            ("swift/shared/NewsFeed.swift".to_owned(), "URLSession"),
             (CLOUD_FILE.to_owned(), "URLSession"),
             ("swift/shared/Backup.swift".to_owned(), "CKContainer"),
             ("swift/shared/CmsDownload.swift".to_owned(), "import CloudKit"),
@@ -287,16 +292,93 @@ fn a_host_outside_the_table_fails_the_check() {
     let cms = file("swift/shared/CmsDownload.swift", "URLSession; host = \"www.cms.gov\"");
     let ai = |text: &str| file("swift/shared/AiRequest.swift", &format!("URLSession; {text}"));
     let set = |hosts: &[&str]| hosts.iter().map(|h| (*h).to_owned()).collect::<BTreeSet<_>>();
-    assert_eq!(wrong_hosts(&[cms.clone(), ai("host = \"openrouter.ai\"")]), []);
+    let public = file(PUBLIC_FETCH_SWIFT, "URLSession; \"www.cms.gov\", \"www.federalregister.gov\"");
+    assert_eq!(wrong_hosts(&[cms.clone(), public.clone(), ai("host = \"openrouter.ai\"")]), []);
     assert_eq!(
-        wrong_hosts(&[cms.clone(), ai("host = \"openrouter.ai\" // or example.com")]),
+        wrong_hosts(&[cms.clone(), public.clone(), ai("host = \"openrouter.ai\" // or example.com")]),
         [("swift/shared/AiRequest.swift", set(&["example.com", "openrouter.ai"]))]
     );
     assert_eq!(
-        wrong_hosts(&[cms.clone(), ai("host = \"www.cms.gov\"")]),
+        wrong_hosts(&[cms.clone(), public.clone(), ai("host = \"www.cms.gov\"")]),
         [("swift/shared/AiRequest.swift", set(&["www.cms.gov"]))]
     );
-    assert_eq!(wrong_hosts(&[cms]), [("swift/shared/AiRequest.swift", set(&[]))], "a missing file fails");
+    assert_eq!(
+        wrong_hosts(&[cms, public]),
+        [("swift/shared/AiRequest.swift", set(&[]))],
+        "a missing file fails"
+    );
+}
+
+#[test]
+fn public_fetch_names_only_its_two_hosts() {
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let set = |hosts: &[&str]| hosts.iter().map(|h| (*h).to_owned()).collect::<BTreeSet<_>>();
+    let cms = file("swift/shared/CmsDownload.swift", "URLSession; host = \"www.cms.gov\"");
+    let ai = file("swift/shared/AiRequest.swift", "URLSession; host = \"openrouter.ai\"");
+    let public = |text: &str| file(PUBLIC_FETCH_SWIFT, &format!("URLSession; {text}"));
+    let both = "hosts = [\"www.cms.gov\", \"www.federalregister.gov\"]";
+    assert_eq!(wrong_hosts(&[cms.clone(), ai.clone(), public(both)]), []);
+    assert_eq!(
+        wrong_hosts(&[cms.clone(), ai.clone(), public(&format!("{both} // and news.example.com"))]),
+        [(PUBLIC_FETCH_SWIFT, set(&["news.example.com", "www.cms.gov", "www.federalregister.gov"]))]
+    );
+    assert_eq!(
+        wrong_hosts(&[cms.clone(), ai.clone(), public("hosts = [\"www.cms.gov\"]")]),
+        [(PUBLIC_FETCH_SWIFT, set(&["www.cms.gov"]))],
+        "a host left out fails too"
+    );
+    assert_eq!(wrong_hosts(&[cms, ai]), [(PUBLIC_FETCH_SWIFT, set(&[]))], "a missing file fails");
+    // The real file: GET only, an ephemeral session, the Nura user agent and the two caps.
+    let swift = fs::read_to_string(PUBLIC_FETCH_SWIFT).unwrap();
+    assert_eq!(hosts(&swift), set(&["www.cms.gov", "www.federalregister.gov"]));
+    for needed in [
+        "request.httpMethod = \"GET\"",
+        "URLSessionConfiguration.ephemeral",
+        "\"User-Agent\": \"Nura\"",
+        "20 * 1024 * 1024",
+        "2 * 1024 * 1024",
+        "If-None-Match",
+        "If-Modified-Since",
+    ] {
+        assert!(swift.contains(needed), "PublicFetch.swift lacks {needed}");
+    }
+    assert!(!swift.contains("httpBody") && !swift.contains("\"POST\""));
+}
+
+/// The Rust file that decides what market news asks for, and its Swift file. Only they name the bridge.
+const PUBLIC_FETCH_RUST: &str = "src/ai/news/fetch.rs";
+const PUBLIC_FETCH_SWIFT: &str = "swift/shared/PublicFetch.swift";
+
+fn reaches_public_fetch(files: &[(String, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, _)| path != PUBLIC_FETCH_RUST && path != PUBLIC_FETCH_SWIFT)
+        .filter(|(_, text)| {
+            ["ns_public_get", "ns_public_free", "fetch::Swift"].iter().any(|w| text.contains(w))
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn only_the_news_fetch_module_reaches_public_fetch() {
+    let all = all();
+    assert!(all.iter().any(|(path, text)| path == PUBLIC_FETCH_RUST && text.contains("fn ns_public_get(")));
+    assert!(
+        all.iter()
+            .any(|(path, text)| path == PUBLIC_FETCH_SWIFT && text.contains("@_cdecl(\"ns_public_get\")"))
+    );
+    // The scheduler hands the Swift bridge to the check; nothing else may.
+    let others: Vec<String> =
+        reaches_public_fetch(&all).into_iter().filter(|p| p != "src/ai/news/mod.rs").collect();
+    assert_eq!(others, Vec::<String>::new());
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file(PUBLIC_FETCH_RUST, "fn ns_public_get(host: *const c_char);"),
+        file("src/ai/tools/news.rs", "unsafe { ns_public_get(h, p) }"),
+        file("src/ai/agent.rs", "fn quiet() {}"),
+    ];
+    assert_eq!(reaches_public_fetch(&files), ["src/ai/tools/news.rs"]);
 }
 
 /// The Rust file that connects the OpenRouter key, and the Swift files behind it.
@@ -769,7 +851,8 @@ fn names(text: &str, word: &str) -> bool {
 }
 
 /// The calls to `sanitize` outside tests, each on text from a `Reference` read: a CMS name, a county name
-/// or the fixed label of the CMS source. The news cache adds its own when it comes. A new call is a review.
+/// or the fixed label of the CMS source, and the public news cache's titles, summaries and tags. A new call
+/// is a review.
 const SANITIZERS: &[(&str, &str)] = &[
     ("src/ai/tools/book.rs", "Some(name) => CarrierId::Cms(sanitize(Public::Name, name)),"),
     (
@@ -777,6 +860,7 @@ const SANITIZERS: &[(&str, &str)] = &[
         "let label = sanitize(Public::Name, &format!(\"CMS plan data {}\", next.get()));",
     ),
     ("src/ai/tools/cms.rs", "sanitize(Public::Name, text)"),
+    ("src/ai/tools/news.rs", "sanitize(kind, text)"),
 ];
 
 /// Each line outside tests that calls `sanitize`, apart from its definition.
@@ -866,6 +950,7 @@ const RECORD_ITEMS: &[&str] = &[
     "cms",
     "consent",
     "counties",
+    "market",
     "matching",
     "merge",
     "money",

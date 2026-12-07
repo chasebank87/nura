@@ -6,7 +6,10 @@
 //! Each finding's counts also go through the release policy with the digest's own weekly ledger. That is
 //! what a narration call may carry later. Nothing here sends anything.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveTime};
 use rusqlite::{Connection, types::Value as Sql};
@@ -28,7 +31,9 @@ use crate::{
     records::{
         Batch, Row,
         assistant::{self, Ledger as Which},
-        counties, parse_date, settings, tasks,
+        counties,
+        market::Cache,
+        parse_date, settings, tasks,
     },
 };
 
@@ -1080,21 +1085,117 @@ fn new_top_rated_plans(db: &Connection, f: &Facts) -> Result<Option<Draft>> {
     }))
 }
 
-/// Detector 10: MA penetration and enrollment shifts. The enrollment data comes with the public feeds (ticket
-/// 17), and until then there is nothing to compare, so this reports nothing.
-fn market_shifts() -> Option<Draft> {
-    None
+/// The book's counties and states, from where its people live. Used here only, on the device.
+fn book_places(f: &Facts) -> (BTreeSet<String>, BTreeSet<String>) {
+    let counties: BTreeSet<String> =
+        f.book.people.iter().filter_map(|p| p.county.map(|c| c.to_string())).collect();
+    let states = counties.iter().filter_map(|c| counties::find(c).map(|(_, s)| s.to_owned())).collect();
+    (counties, states)
 }
 
-/// Detector 11: New Federal Register rules and CMS releases for the book's states. The feeds arrive in ticket
-/// 17, and until then this reports nothing.
-fn federal_rules() -> Option<Draft> {
-    None
+/// A change in MA penetration of this many percentage points or more is a shift.
+const SHIFT_POINTS: f64 = 2.0;
+
+/// Detector 10: MA penetration shifts in the book's counties, between the newest month in the public cache
+/// and the oldest one kept (up to a year before). Without Market news, or with one month only, nothing.
+fn market_shifts(market: Option<&Cache>, f: &Facts) -> Result<Option<Draft>> {
+    let Some(cache) = market else { return Ok(None) };
+    let months = cache.penetration_months()?;
+    let (Some(newest), Some(oldest)) = (months.first(), months.last()) else { return Ok(None) };
+    if newest == oldest {
+        return Ok(None);
+    }
+    let (book, _) = book_places(f);
+    let book: Vec<String> = book.into_iter().collect();
+    let then: BTreeMap<String, f64> = cache
+        .penetration(oldest, &book)?
+        .into_iter()
+        .filter_map(|r| Some((r.county_fips, r.penetration?)))
+        .collect();
+    let mut moved = BTreeMap::new();
+    for row in cache.penetration(newest, &book)? {
+        let (Some(now), Some(before)) = (row.penetration, then.get(&row.county_fips)) else { continue };
+        if (now - before).abs() >= SHIFT_POINTS {
+            let label = Fips::parse(&row.county_fips).map_or_else(|| row.county_fips.clone(), county_name);
+            moved.insert(label, (now - before).round() as i64);
+        }
+    }
+    if moved.is_empty() {
+        return Ok(None);
+    }
+    let n = moved.len();
+    let released = vec![
+        json!({ "measure": "market_shifts", "status": "ok", "data": { "counties": agg::public(n as u64) } }),
+    ];
+    Ok(Some(Draft {
+        text: format!(
+            "MA penetration moved 2 points or more in {} since {oldest}.",
+            plural(n, "of your counties", "of your counties")
+        ),
+        figures: vec![("counties", n as i64)],
+        chart: Some(Chart {
+            title: format!("Change in MA penetration from {oldest} to {newest}, in percentage points"),
+            bars: bars(moved),
+        }),
+        set: None,
+        actions: vec![Action::OpenSource],
+        compare: None,
+        released,
+    }))
+}
+
+/// Detector 11: Federal Register rules and CMS releases of the past week tagged with the book's states. A
+/// Federal Register rule or proposed rule that names no state applies in every state, so it counts too.
+fn federal_rules(market: Option<&Cache>, f: &Facts) -> Result<Option<Draft>> {
+    let Some(cache) = market else { return Ok(None) };
+    let (_, states) = book_places(f);
+    if states.is_empty() {
+        return Ok(None);
+    }
+    let since = f.day - Days::new(7);
+    let items: Vec<_> = cache
+        .news(None, since)?
+        .into_iter()
+        .filter(|i| i.published <= f.day)
+        .filter(|i| {
+            let national = i.source == "federal_register" && ["RULE", "PRORULE"].contains(&i.kind.as_str());
+            i.tags.states.iter().any(|s| states.contains(s)) || (national && i.tags.states.is_empty())
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let n = items.len();
+    let mut by: BTreeMap<String, i64> = BTreeMap::new();
+    for item in &items {
+        let source = if item.source == "federal_register" { "Federal Register" } else { "CMS newsroom" };
+        *by.entry(source.to_owned()).or_default() += 1;
+    }
+    let released = vec![
+        json!({ "measure": "federal_rules", "status": "ok", "data": { "items": agg::public(n as u64) } }),
+    ];
+    Ok(Some(Draft {
+        text: format!(
+            "{} from CMS and the Federal Register {} your states this week.",
+            plural(n, "new item", "new items"),
+            if n == 1 { "touches" } else { "touch" }
+        ),
+        figures: vec![("items", n as i64)],
+        chart: Some(Chart {
+            title: "New CMS releases and rules this week, by source".to_owned(),
+            bars: bars(by),
+        }),
+        set: None,
+        actions: vec![Action::OpenSource],
+        compare: None,
+        released,
+    }))
 }
 
 /// Every detector's finding for the week of `copy`, ranked by the fixed score.
 fn detect(
     db: &Connection,
+    market: Option<&Cache>,
     copy: &agg::Snapshot,
     day: NaiveDate,
     ledger: Ledger,
@@ -1118,8 +1219,8 @@ fn detect(
         (Detector::EventReturn, event_return(&facts, &mut r)),
         (Detector::Calendar, calendar(&facts, &mut r)),
         (Detector::NewTopRatedPlans, new_top_rated_plans(db, &facts)?),
-        (Detector::MarketShifts, market_shifts()),
-        (Detector::FederalRules, federal_rules()),
+        (Detector::MarketShifts, market_shifts(market, &facts)?),
+        (Detector::FederalRules, federal_rules(market, &facts)?),
     ];
     let mut findings: Vec<Finding> =
         drafts.into_iter().filter_map(|(d, draft)| draft.map(|draft| finish(d, draft, day))).collect();
@@ -1128,8 +1229,9 @@ fn detect(
 }
 
 /// Builds this week's digest from the Monday copy and writes it, when insights are on and no digest exists
-/// for the week yet. It needs no network and works with the assistant off. Returns whether it wrote one.
-pub fn ensure(db: &mut Connection, today: NaiveDate) -> Result<bool> {
+/// for the week yet. It needs no network and works with the assistant off. `folder` is the app folder,
+/// whose public market cache detectors 10 and 11 read while Market news is on. Returns whether it wrote one.
+pub fn ensure(db: &mut Connection, folder: Option<&Path>, today: NaiveDate) -> Result<bool> {
     let day = agg::week_cut(today);
     let week = week_of(day);
     if !on(db)? || assistant::has_digest(db, &week)? {
@@ -1138,7 +1240,8 @@ pub fn ensure(db: &mut Connection, today: NaiveDate) -> Result<bool> {
     agg::keep_copies(db, today)?;
     let Some(copy) = agg::own_copy(db, day)? else { return Ok(false) };
     let ledger = Ledger::load(db, Which::Digest(&week))?;
-    let (findings, mut ledger) = detect(db, &copy, day, ledger)?;
+    let market = super::news::cache_at(db, folder)?;
+    let (findings, mut ledger) = detect(db, market.as_ref(), &copy, day, ledger)?;
     let findings = serde_json::to_value(&findings).map_err(|_| AppError::Storage)?;
     let batch = Batch::begin(db, "Nura's week")?;
     ledger.save(&batch, Which::Digest(&week))?;
@@ -1174,8 +1277,8 @@ fn view(week: assistant::Week) -> Result<WeekView> {
 /// How many earlier digests the page lists.
 const EARLIER: i64 = 12;
 
-pub fn get(db: &mut Connection, today: NaiveDate) -> Result<Insights> {
-    ensure(db, today)?;
+pub fn get(db: &mut Connection, folder: Option<&Path>, today: NaiveDate) -> Result<Insights> {
+    ensure(db, folder, today)?;
     let on = on(db)?;
     let week = week_of(agg::week_cut(today));
     let mut current = None;
@@ -1193,7 +1296,8 @@ pub fn get(db: &mut Connection, today: NaiveDate) -> Result<Insights> {
 
 #[tauri::command]
 pub async fn insights_get(shared: App<'_>) -> Result<Insights> {
-    write(&shared, |db| get(db, crate::records::today())).await
+    let folder = shared.vault().root().to_path_buf();
+    write(&shared, move |db| get(db, Some(&folder), crate::records::today())).await
 }
 
 /// Turns insights on or off for every device.

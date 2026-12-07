@@ -2405,8 +2405,8 @@ struct RenewalArgs {
     plan_year: u16,
 }
 
-/// Why a plan counts as exposed. Until the crosswalk arrives, a plan missing from next year's data is
-/// only "not found", never "terminated".
+/// What `not_found` means: a plan missing from next year's data is only "not found", never "terminated".
+/// Only CMS's plan crosswalk says a plan ends, and those policies count in `terminated` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenewalNote {
@@ -2419,8 +2419,12 @@ pub struct Renewal {
     pub next_year: Year,
     /// Policies of the plan year in force on the copy's day.
     pub policies: Num<u64>,
-    /// Their CMS plan is in next year's data under the same id.
+    /// Their CMS plan is in next year's data under the same id, or under the id the crosswalk names.
     pub continues: Num<u64>,
+    /// CMS's plan crosswalk says their plan is terminated or not renewed.
+    pub terminated: Num<u64>,
+    /// Whether the crosswalk into next year is in the public cache. Without it nothing counts as terminated.
+    pub crosswalk: bool,
     /// Their CMS plan is not found in next year's data.
     pub not_found: Num<u64>,
     /// They have no CMS plan id to look for.
@@ -2452,6 +2456,10 @@ fn renewal_exposure(ctx: &Ctx, input: Value) -> Result<Sent> {
     };
     let day = run.cut();
     run.when = Some(as_of);
+    let walk = match super::news::cache(ctx)? {
+        Some(cache) if cache.has_crosswalk(next.get().into())? => Some(cache),
+        _ => None,
+    };
     let mut items = vec![];
     let (mut people, mut policies) = (BTreeSet::new(), vec![]);
     for held in book
@@ -2461,12 +2469,27 @@ fn renewal_exposure(ctx: &Ctx, input: Value) -> Result<Sent> {
     {
         let outcome = match held.cms {
             None => "no_cms_id",
-            Some(id) => match cms_plan(ctx.db(), &id.to_string(), next.get())? {
-                Some(_) => "continues",
-                None => "not_found",
-            },
+            Some(id) => {
+                let text = id.to_string();
+                let key: Vec<String> = text.split('-').map(str::to_owned).collect();
+                let line = match (&walk, <[String; 3]>::try_from(key)) {
+                    (Some(cache), Ok(key)) => cache.crosswalk(next.get().into(), &key)?,
+                    _ => None,
+                };
+                let found = |id: &str| -> Result<&str> {
+                    Ok(if cms_plan(ctx.db(), id, next.get())?.is_some() { "continues" } else { "not_found" })
+                };
+                match line {
+                    Some(line) if line.status == "terminated" => "terminated",
+                    Some(line) => match line.current {
+                        Some(current) => found(&current.join("-"))?,
+                        None => found(&text)?,
+                    },
+                    None => found(&text)?,
+                }
+            }
         };
-        if outcome == "not_found" {
+        if outcome == "not_found" || outcome == "terminated" {
             people.extend(held.customer.clone());
             policies.push(held.money.id.clone());
         }
@@ -2474,7 +2497,7 @@ fn renewal_exposure(ctx: &Ctx, input: Value) -> Result<Sent> {
     }
     let pop = Pop { items };
     let mut counts = vec![];
-    for outcome in ["continues", "not_found", "no_cms_id"] {
+    for outcome in ["continues", "not_found", "no_cms_id", "terminated"] {
         let spec = Spec::new("renewal", Unit::Policies).terms(vec![format!("renewal={outcome}")]);
         counts.push(released!(run.total(&spec, &pop, count)));
     }
@@ -2484,7 +2507,7 @@ fn renewal_exposure(ctx: &Ctx, input: Value) -> Result<Sent> {
         .terms(vec!["renewal=not_found".to_owned()]);
     let by_plan = released!(run.release(&spec, &pop, &[], count));
     let lineage = vec![format!("renewal_affected_year={}", a.plan_year)];
-    let withheld = counts[1].value.value().is_none();
+    let withheld = counts[1].value.value().is_none() || counts[3].value.value().is_none();
     let people = run.set(Prefix::Person, people.into_iter().collect(), lineage.clone(), withheld)?;
     let policy_set = run.set(Prefix::Policy, policies, lineage, withheld)?;
     let label = sanitize(Public::Name, &format!("CMS plan data {}", next.get()));
@@ -2495,13 +2518,15 @@ fn renewal_exposure(ctx: &Ctx, input: Value) -> Result<Sent> {
         label,
     )?;
     let chart = run.finish()?;
-    let [continues, not_found, no_cms_id]: [Num<u64>; 3] =
+    let [continues, not_found, no_cms_id, terminated]: [Num<u64>; 4] =
         counts.try_into().map_err(|_| crate::error::AppError::Storage)?;
     let data = Renewal {
         plan_year: year,
         next_year: next,
         policies: total,
         continues,
+        terminated,
+        crosswalk: walk.is_some(),
         not_found,
         no_cms_id,
         not_found_by_plan: by_plan.table(chart),
@@ -2518,6 +2543,8 @@ fn renewal_output() -> Value {
         ("next_year", s::year()),
         ("policies", s::num()),
         ("continues", s::num()),
+        ("terminated", s::num()),
+        ("crosswalk", s::boolean()),
         ("not_found", s::num()),
         ("no_cms_id", s::num()),
         ("not_found_by_plan", table_schema()),
@@ -3274,12 +3301,17 @@ pub struct Areas {
 
 wire_types!(StateArea, CountyArea, Areas);
 
-fn book_areas(ctx: &Ctx, input: Value) -> Result<Sent> {
-    if args::<NoArgs>(input).is_none() {
-        return refuse(Code::InvalidInput);
-    }
+/// What `book_areas` releases, or why it can't.
+pub(in crate::ai) enum AreasOf {
+    Released(Period, Areas),
+    Stale(Period),
+    Refused(Rejected),
+}
+
+/// The released states and counties. `market_news` matches `my_areas` against these on the device.
+pub(in crate::ai) fn areas_of(ctx: &Ctx) -> Result<AreasOf> {
     let Some((mut run, book)) = Run::start(ctx, "book_areas")? else {
-        return stale::<Areas>(ctx, last_month(ctx.today));
+        return Ok(AreasOf::Stale(last_month(ctx.today)));
     };
     let day = run.cut();
     let as_of = run.month();
@@ -3299,7 +3331,10 @@ fn book_areas(ctx: &Ctx, input: Value) -> Result<Sent> {
     };
     let passes = |cell: &Cut<u64>| cell.value.value.value().is_some_and(|n| *n >= agg::K);
     let spec = Spec::new("clients:in_force", Unit::People).by(vec![Axis::State]);
-    let by_state = released!(run.release(&spec, &pop, &[], count));
+    let by_state = match run.release(&spec, &pop, &[], count) {
+        Ok(made) => made?,
+        Err(rejected) => return Ok(AreasOf::Refused(rejected)),
+    };
     let states = by_state
         .cells
         .into_iter()
@@ -3312,7 +3347,10 @@ fn book_areas(ctx: &Ctx, input: Value) -> Result<Sent> {
     let mut counties = vec![];
     if !run.config.restricted {
         let spec = Spec::new("clients:in_force", Unit::People).by(vec![Axis::County]);
-        let by_county = released!(run.release(&spec, &pop, &[], count));
+        let by_county = match run.release(&spec, &pop, &[], count) {
+            Ok(made) => made?,
+            Err(rejected) => return Ok(AreasOf::Refused(rejected)),
+        };
         counties = by_county
             .cells
             .into_iter()
@@ -3324,7 +3362,18 @@ fn book_areas(ctx: &Ctx, input: Value) -> Result<Sent> {
             .collect();
     }
     let _ = run.finish()?;
-    Ok(ctx.envelope(Outcome::Ok, as_of, Some(Areas { states, counties })))
+    Ok(AreasOf::Released(as_of, Areas { states, counties }))
+}
+
+fn book_areas(ctx: &Ctx, input: Value) -> Result<Sent> {
+    if args::<NoArgs>(input).is_none() {
+        return refuse(Code::InvalidInput);
+    }
+    match areas_of(ctx)? {
+        AreasOf::Released(as_of, areas) => Ok(ctx.envelope(Outcome::Ok, as_of, Some(areas))),
+        AreasOf::Stale(as_of) => stale::<Areas>(ctx, as_of),
+        AreasOf::Refused(rejected) => refused(rejected),
+    }
 }
 
 fn areas_output() -> Value {

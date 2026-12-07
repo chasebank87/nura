@@ -558,7 +558,7 @@ fn save_insight_keeps_copies_of_its_charts_after_the_conversation_is_deleted() {
     let copies = json!([{ "figures": figures, "as_of": "2026-11" }]);
     assert_eq!(assistant::insight_charts(&db, &id).unwrap(), copies);
     // It shows on the Insights page, which also feeds the Today card.
-    assert_eq!(crate::ai::insights::get(&mut db, today()).unwrap().saved.len(), 1);
+    assert_eq!(crate::ai::insights::get(&mut db, None, today()).unwrap().saved.len(), 1);
     assistant::delete_conversation(&mut db, &talk).unwrap();
     assert_eq!(assistant::insight_charts(&db, &id).unwrap(), copies);
     // A ref of another kind than the closed list, or of another conversation, is refused.

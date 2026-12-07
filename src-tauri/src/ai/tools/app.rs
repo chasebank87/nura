@@ -147,6 +147,12 @@ pub trait Device: Sync {
     /// Reads now what a call will need, before the caller takes the vault. Later reads in the turn see the
     /// same answers.
     fn warm(&self, _needs: Needs) {}
+
+    /// The app folder, which holds the public market cache beside the vault (spec §5.4). `None` where no
+    /// cache can be.
+    fn app_folder(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// A device that knows nothing beyond the vault.
@@ -165,6 +171,8 @@ pub struct Fake {
     /// `None` reads as `unavailable`.
     pub reminders: Option<&'static str>,
     pub ios: bool,
+    /// The folder whose public market cache the news tools read.
+    pub folder: Option<PathBuf>,
     /// Each `warm` and each read of the disk or the system, in order.
     pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -203,6 +211,10 @@ impl Device for Fake {
 
     fn ios(&self) -> bool {
         self.ios
+    }
+
+    fn app_folder(&self) -> Option<PathBuf> {
+        self.folder.clone()
     }
 }
 
@@ -280,6 +292,10 @@ impl Device for Live {
 
     fn reminders(&self) -> &'static str {
         self.reminders.get_or_init(crate::reminders::permission)
+    }
+
+    fn app_folder(&self) -> Option<PathBuf> {
+        Some(self.root.clone())
     }
 
     fn warm(&self, needs: Needs) {

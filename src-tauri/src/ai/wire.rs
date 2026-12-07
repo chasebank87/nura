@@ -390,7 +390,7 @@ macro_rules! as_text {
         )*
     };
 }
-as_text!(Handle, RowRef, Usps, Fips, Zip3, ContractPlanId, YearMonth);
+as_text!(Handle, RowRef, Usps, Fips, Zip3, ContractPlanId, Contract, YearMonth, Day);
 
 fn text_of(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap_or_default()
@@ -453,6 +453,18 @@ impl ContractPlanId {
     }
 }
 
+/// A public CMS contract id, such as `H1234`, as news and the Star Ratings tables name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Contract([u8; 5]);
+
+impl Contract {
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes: [u8; 5] = text.as_bytes().try_into().ok()?;
+        let ok = matches!(bytes[0], b'H' | b'R' | b'S' | b'E') && bytes[1..].iter().all(u8::is_ascii_digit);
+        ok.then_some(Contract(bytes))
+    }
+}
+
 macro_rules! display_bytes {
     ($($name:ty),*) => {
         $(
@@ -464,7 +476,7 @@ macro_rules! display_bytes {
         )*
     };
 }
-display_bytes!(Usps, Fips, Zip3);
+display_bytes!(Usps, Fips, Zip3, Contract);
 
 impl fmt::Display for ContractPlanId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -529,6 +541,33 @@ impl Year {
 
     pub fn get(&self) -> u16 {
         self.0
+    }
+}
+
+/// The day a public document came out or takes effect, sent as `2026-11-23`. Only public dates, such as a
+/// news item's or a Federal Register document's, are days. A book date never is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Day {
+    year: u16,
+    month: u8,
+    day: u8,
+}
+
+impl Day {
+    pub fn of(date: chrono::NaiveDate) -> Option<Self> {
+        use chrono::Datelike;
+        let year = u16::try_from(date.year()).ok().filter(|y| YEARS.contains(y))?;
+        Some(Day { year, month: date.month() as u8, day: date.day() as u8 })
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Day::of(chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?)
+    }
+}
+
+impl fmt::Display for Day {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 }
 
@@ -928,7 +967,9 @@ wire_types!(
     Fips,
     Zip3,
     ContractPlanId,
+    Contract,
     YearMonth,
+    Day,
     Year,
     Period,
     Band,
@@ -1308,9 +1349,11 @@ mod tests {
         "Fips",
         "Zip3",
         "ContractPlanId",
+        "Contract",
         "Handle",
         "RowRef",
         "YearMonth",
+        "Day",
         "Year",
         "Quarter",
     ];

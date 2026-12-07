@@ -21,8 +21,8 @@ use crate::{
         outbound::Sent,
         project::{CMS_AREAS, CMS_DATASETS, CMS_DETAILS, CMS_FIGURES, CMS_PLANS, Where},
         wire::{
-            ContractPlanId, Fips, Outcome, Period, Prefix, Public, RefText, Snp, SourceKind, Tier, Usps,
-            Year, YearMonth, sanitize, wire_types,
+            Contract, ContractPlanId, Fips, Outcome, Period, Prefix, Public, RefText, Snp, SourceKind, Tier,
+            Usps, Year, YearMonth, sanitize, wire_types,
         },
     },
     error::Result,
@@ -610,6 +610,36 @@ pub struct Stars {
     pub total: Num<u64>,
     /// Best overall rating first, at most 50.
     pub plans: Vec<Rated>,
+    /// Measure-level stars from the Star Ratings data tables, for the first few contracts listed. Empty
+    /// while the public cache doesn't hold the year.
+    pub contracts: Vec<ContractStars>,
+}
+
+/// Why a measure has stars or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureState {
+    Rated,
+    TooNew,
+    NotEnoughData,
+    NotRated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MeasureStars {
+    /// CMS's measure id, such as `C01`.
+    pub id: RefText,
+    pub name: RefText,
+    pub state: MeasureState,
+    pub stars: Option<Num<u64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractStars {
+    pub contract: Contract,
+    /// Whether the contract is on CMS's low-performing list for the year.
+    pub cms_low_performing: LowPerforming,
+    pub measures: Vec<MeasureStars>,
 }
 
 /// What a market summary groups by.
@@ -816,9 +846,32 @@ pub struct Freshness {
     pub download: Download,
 }
 
-/// `market_stats` has no data before ticket 17, so its result is always empty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct NoData;
+/// One contract's enrollment in a county. CMS's blank (10 or fewer) goes as under 11.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContractEnrollment {
+    pub contract: Contract,
+    pub organization: RefText,
+    pub plan_type: RefText,
+    pub enrolled: Num<u64>,
+}
+
+/// MA enrollment and penetration for a county or a state, from CMS's monthly files.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Stats {
+    pub month: YearMonth,
+    /// Medicare beneficiaries eligible in the area.
+    pub eligibles: Num<u64>,
+    /// Enrolled in Medicare Advantage.
+    pub enrolled: Num<u64>,
+    /// Percent of eligibles enrolled in Medicare Advantage.
+    pub penetration: Num<f64>,
+    /// Counties in the file for the area, and those where CMS left a count blank. A state's totals leave
+    /// those blanks out.
+    pub counties: Num<u64>,
+    pub blank_counties: Num<u64>,
+    /// For a county, its contracts by enrollment, at most 30.
+    pub contracts: Vec<ContractEnrollment>,
+}
 
 wire_types!(
     ValueKind,
@@ -858,7 +911,11 @@ wire_types!(
     Pending,
     Download,
     Freshness,
-    NoData,
+    MeasureState,
+    MeasureStars,
+    ContractStars,
+    ContractEnrollment,
+    Stats,
 );
 
 // ---- Building wire values ----
@@ -1705,7 +1762,61 @@ fn star_ratings(ctx: &Ctx, input: Value) -> Result<Sent> {
             low_performing: low_performing(ctx.db(), p)?,
         });
     }
-    ok(ctx, a.year, Stars { year: year(a.year), total, plans: rated })
+    let contracts = measures(ctx, &values, a.year, &plans)?;
+    ok(ctx, a.year, Stars { year: year(a.year), total, plans: rated, contracts })
+}
+
+/// How many contracts get their measures in one result.
+const MEASURED: usize = 5;
+
+/// The measure-level stars of the first contracts listed, from the public cache.
+fn measures(ctx: &Ctx, values: &Values, year: u16, plans: &[Plan]) -> Result<Vec<ContractStars>> {
+    let Some(cache) = super::news::cache(ctx)? else { return Ok(vec![]) };
+    if !cache.has_stars(year.into())? {
+        return Ok(vec![]);
+    }
+    let mut seen: Vec<&str> = vec![];
+    for p in plans {
+        if !seen.contains(&p.key[0].as_str()) {
+            seen.push(&p.key[0]);
+        }
+    }
+    let mut out = vec![];
+    for id in seen.into_iter().take(MEASURED) {
+        let Some(contract) = Contract::parse(id) else { continue };
+        let mut measures = vec![];
+        for m in cache.measures(year.into(), id)? {
+            let state = match m.note.as_deref() {
+                _ if m.stars.is_some() => MeasureState::Rated,
+                Some("too_new") => MeasureState::TooNew,
+                Some("not_enough_data") => MeasureState::NotEnoughData,
+                _ => MeasureState::NotRated,
+            };
+            let stars = match m.stars.and_then(|n| u64::try_from(n).ok()) {
+                Some(n) => {
+                    Some(values.ctx.num(n, format!("{id}:{}", m.measure), year.to_string(), Unit::Stars)?)
+                }
+                None => None,
+            };
+            measures.push(MeasureStars { id: name(&m.measure), name: name(&m.name), state, stars });
+        }
+        let cms_low_performing = match cache.low_performing(year.into(), id)? {
+            Some(true) => LowPerforming::Yes,
+            Some(false) => LowPerforming::No,
+            None => LowPerforming::Unknown,
+        };
+        out.push(ContractStars { contract, cms_low_performing, measures });
+    }
+    if !out.is_empty() {
+        let label = name(&format!("CMS Star Ratings data tables {year}"));
+        ctx.source(
+            &format!("https://www.cms.gov{}", crate::ai::news::fetch::STARS),
+            SourceKind::CmsLandscape,
+            Tier::Gov,
+            label,
+        )?;
+    }
+    Ok(out)
 }
 
 fn star_input() -> Value {
@@ -1730,7 +1841,23 @@ fn star_output() -> Value {
         ("part_d", value_schema()),
         ("low_performing", s::one_of(&["yes", "no", "unknown"])),
     ]);
-    s::envelope(s::record(&[("year", s::year()), ("total", s::num()), ("plans", s::array(rated, MOST))]))
+    let measure = s::record(&[
+        ("id", s::ref_text()),
+        ("name", s::ref_text()),
+        ("state", s::one_of(&["rated", "too_new", "not_enough_data", "not_rated"])),
+        ("stars", s::nullable(s::num())),
+    ]);
+    let contract = s::record(&[
+        ("contract", s::pattern("^[EHRS][0-9]{4}$")),
+        ("cms_low_performing", s::one_of(&["yes", "no", "unknown"])),
+        ("measures", s::array(measure, 80)),
+    ]);
+    s::envelope(s::record(&[
+        ("year", s::year()),
+        ("total", s::num()),
+        ("plans", s::array(rated, MOST)),
+        ("contracts", s::array(contract, MEASURED)),
+    ]))
 }
 
 pub const STAR_RATINGS: Tool = Tool {
@@ -2051,16 +2178,102 @@ struct StatsArgs {
     month: Option<YearMonth>,
 }
 
-/// MA enrollment and penetration come with the public data feeds in ticket 17. Until then the tool takes
-/// its full input and says the data is unavailable.
+/// Most contracts listed for a county.
+const CONTRACTS: usize = 30;
+
+fn cms_count(value: Option<i64>) -> crate::ai::wire::Cell<u64> {
+    match value.and_then(|n| u64::try_from(n).ok()) {
+        Some(n) => crate::ai::agg::public(n),
+        None => crate::ai::agg::cms_blank(),
+    }
+}
+
+/// MA enrollment and penetration from CMS's monthly files in the public cache, with CMS's own blanks kept.
+/// `unavailable` while Market news is off, or the month isn't stored.
 fn market_stats(ctx: &Ctx, input: Value) -> Result<Sent> {
     let Some(a) = args::<StatsArgs>(input) else { return refuse(Code::InvalidInput) };
-    if region(a.county_fips.as_deref(), a.state.as_deref()).is_none() {
+    let Some((fips, _, all)) = region(a.county_fips.as_deref(), a.state.as_deref()) else {
         return refuse(Code::InvalidInput);
-    }
+    };
     let month = a.month.or_else(|| YearMonth::new(ctx.today.year() as u16, ctx.today.month() as u8));
     let Some(month) = month else { return refuse(Code::InvalidInput) };
-    unavailable::<NoData>(ctx, Period::Month(month))
+    let Some(cache) = super::news::cache(ctx)? else {
+        return unavailable::<Stats>(ctx, Period::Month(month));
+    };
+    let stored = cache.penetration_months()?;
+    let wanted = match a.month {
+        Some(m) => stored.iter().find(|s| **s == m.to_string()).cloned(),
+        None => stored.first().cloned(),
+    };
+    let Some(found) = wanted.as_deref().and_then(YearMonth::parse) else {
+        return unavailable::<Stats>(ctx, Period::Month(month));
+    };
+    let key = found.to_string();
+    let codes: Vec<String> = all.iter().map(ToString::to_string).collect();
+    let rows = cache.penetration(&key, &codes)?;
+    if rows.is_empty() {
+        return unavailable::<Stats>(ctx, Period::Month(found));
+    }
+    let place = fips.map_or_else(|| a.state.clone().unwrap_or_default(), |f| f.to_string());
+    let count =
+        |cell, what: &str, unit| ctx.figure::<u64>(cell, format!("{place}:{what}"), key.clone(), unit);
+    let blank = rows.iter().filter(|r| r.enrolled.is_none() || r.eligibles.is_none()).count() as u64;
+    let (eligibles, enrolled, penetration) = match (fips, rows.as_slice()) {
+        (Some(_), [row]) => (
+            cms_count(row.eligibles),
+            cms_count(row.enrolled),
+            row.penetration.map_or_else(crate::ai::agg::cms_blank, crate::ai::agg::public),
+        ),
+        _ => {
+            let sum = |pick: fn(&crate::records::market::Penetration) -> Option<i64>| -> u64 {
+                rows.iter()
+                    .filter(|r| r.enrolled.is_some() && r.eligibles.is_some())
+                    .filter_map(pick)
+                    .map(|n| n.max(0) as u64)
+                    .sum()
+            };
+            let (el, en) = (sum(|r| r.eligibles), sum(|r| r.enrolled));
+            let share = if el == 0 {
+                crate::ai::agg::cms_blank()
+            } else {
+                crate::ai::agg::public(((en as f64 / el as f64) * 10_000.0).round() / 100.0)
+            };
+            (crate::ai::agg::public(el), crate::ai::agg::public(en), share)
+        }
+    };
+    let mut contracts = vec![];
+    if let Some(f) = fips {
+        let mut found_rows = cache.enrollment(&key, &[f.to_string()])?;
+        found_rows.sort_by_key(|r| (std::cmp::Reverse(r.enrolled.unwrap_or(0)), r.contract.clone()));
+        for r in found_rows.into_iter().take(CONTRACTS) {
+            let Some(contract) = Contract::parse(&r.contract) else { continue };
+            let enrolled = count(cms_count(r.enrolled), &format!("{}:enrolled", r.contract), Unit::People)?;
+            contracts.push(ContractEnrollment {
+                contract,
+                organization: name(&r.organization),
+                plan_type: name(&r.plan_type),
+                enrolled,
+            });
+        }
+    }
+    let label = name(&format!("CMS MA State/County Penetration {key}"));
+    ctx.source(
+        &format!("https://www.cms.gov{}", crate::ai::news::fetch::PENETRATION),
+        SourceKind::CmsLandscape,
+        Tier::Gov,
+        label,
+    )?;
+    let data = Stats {
+        month: found,
+        eligibles: count(eligibles, "eligibles", Unit::People)?,
+        enrolled: count(enrolled, "enrolled", Unit::People)?,
+        penetration: ctx.figure(penetration, format!("{place}:penetration"), key.clone(), Unit::Percent)?,
+        counties: count(crate::ai::agg::public(rows.len() as u64), "counties", Unit::Counties)?,
+        blank_counties: count(crate::ai::agg::public(blank), "blank_counties", Unit::Counties)?,
+        contracts,
+    };
+    let stale = crate::ai::news::stale(&cache, crate::ai::news::Feed::Penetration)?;
+    Ok(ctx.envelope(if stale { Outcome::Stale } else { Outcome::Ok }, Period::Month(found), Some(data)))
 }
 
 fn stats_input() -> Value {
@@ -2068,7 +2281,21 @@ fn stats_input() -> Value {
 }
 
 fn stats_output() -> Value {
-    s::envelope(json!({ "type": "null" }))
+    let contract = s::record(&[
+        ("contract", s::pattern("^[EHRS][0-9]{4}$")),
+        ("organization", s::ref_text()),
+        ("plan_type", s::ref_text()),
+        ("enrolled", s::num()),
+    ]);
+    s::envelope(s::record(&[
+        ("month", s::month()),
+        ("eligibles", s::num()),
+        ("enrolled", s::num()),
+        ("penetration", s::num()),
+        ("counties", s::num()),
+        ("blank_counties", s::num()),
+        ("contracts", s::array(contract, CONTRACTS)),
+    ]))
 }
 
 pub const MARKET_STATS: Tool = Tool {

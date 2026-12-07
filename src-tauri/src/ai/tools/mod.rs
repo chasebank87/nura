@@ -15,6 +15,7 @@ pub mod describe;
 pub mod figure;
 pub mod find;
 pub mod kinds;
+pub mod news;
 pub mod rows;
 pub mod schema;
 pub mod show;
@@ -81,6 +82,8 @@ pub const TOOLS: &[Tool] = &[
     cms::PLAN_SERVICE_AREA,
     cms::GEO_LOOKUP,
     cms::DATA_FRESHNESS,
+    news::MARKET_NEWS,
+    news::FEDERAL_REGISTER,
     super::compliance::ENROLLMENT_CALENDAR,
     book::BOOK_OVERVIEW,
     book::BOOK_BREAKDOWN,
@@ -120,7 +123,7 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
 }
 
 /// The tools a `public_only` conversation gets: CMS plan data, news and the enrollment calendar, and no
-/// book tool (spec §4.5). News tools join with ticket 17.
+/// book tool (spec §4.5). `market_news` refuses `my_areas` there.
 pub const PUBLIC: &[&str] = &[
     "plans_in_area",
     "plan_details",
@@ -132,6 +135,8 @@ pub const PUBLIC: &[&str] = &[
     "plan_service_area",
     "geo_lookup",
     "data_freshness",
+    "market_news",
+    "federal_register",
     "enrollment_calendar",
     "rank_plans",
 ];
@@ -156,6 +161,8 @@ pub fn description(name: &str) -> &'static str {
         "plan_service_area" => "The states and counties a public CMS plan serves.",
         "geo_lookup" => "Finds a county's FIPS code from its name, or a ZIP handle's counties.",
         "data_freshness" => "When the local copies of CMS data and the book snapshot were taken.",
+        "market_news" => "CMS and Federal Register news for the agent's areas, a state or a county.",
+        "federal_register" => "CMS Federal Register documents on Medicare Advantage.",
         "enrollment_calendar" => "Medicare enrollment periods and marketing dates, with citations.",
         "book_overview" => "Released totals for the agent's book: people by status, policies, money.",
         "book_breakdown" => "Released counts or sums of the book by up to two dimensions.",

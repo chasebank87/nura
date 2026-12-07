@@ -794,6 +794,11 @@ fn every_command_stamps_every_synced_column_it_changes() {
         run.write("ai_tpmo_remove", drafts::ai_tpmo_remove(st(), "39061".into()));
     }
     run.ok("ai_prefs_get", ai::prefs::ai_prefs_get(st()));
+    // Market news settings stay on this device. With the switch off, the check asks nothing.
+    run.ok("market_news_status", ai::news::market_news_status(st()));
+    run.ok("market_news_states", ai::news::market_news_states(st(), vec!["OH".into()]));
+    run.ok("market_news_turn", ai::news::market_news_turn(st(), false));
+    run.ok("market_news_check", ai::news::market_news_check(st()));
     run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));
     run.ok("ai_checklist_set", ai::prefs::ai_checklist_set(st(), vec!["zdr_only".into()]));
     run.write("ai_narrator_set", ai::prefs::ai_narrator_set(st(), "00000000000000ab".into()));

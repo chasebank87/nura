@@ -776,6 +776,7 @@ impl crate::vault::Vault {
     /// Removes expired Trash, old snapshots and old replaced vaults. Problems here never stop an unlock.
     pub fn clean_up(&mut self) {
         let dir = self.dir();
+        let folder = self.root().to_path_buf();
         let Ok((db, store, _)) = self.workspace() else { return };
         vault_db::drop_old_snapshots(&dir, now());
         // Replaced records may still use a document that is in Trash here, so Trash waits for them.
@@ -793,7 +794,7 @@ impl crate::vault::Vault {
             let _ = super::assistant::drop_all_snapshots(db);
         }
         // This week's insights, with the assistant on or off. Another device may have built them already.
-        let _ = crate::ai::insights::ensure(db, super::today());
+        let _ = crate::ai::insights::ensure(db, Some(&folder), super::today());
         if !vault_db::snapshots(&dir).iter().any(|s| s.replaced) {
             // Purges that fail now stay recorded, so the next unlock finishes them.
             let _ = purge_expired(db, now() as i64);

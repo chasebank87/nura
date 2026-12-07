@@ -802,6 +802,8 @@ fn example(tool: &str) -> &'static str {
         "market_summary" => r#"{"county_fips":"39165","year":2027,"by":"carrier"}"#,
         "landscape_changes" => r#"{"county_fips":"39165","from_year":2026,"to_year":2027}"#,
         "market_stats" => r#"{"state":"OH"}"#,
+        "market_news" => r#"{"scope":"my_areas"}"#,
+        "federal_register" => r#"{"since":"2026-11-01"}"#,
         "plan_search" => r#"{"text":"Example","year":2027}"#,
         "plan_service_area" => r#"{"plan_id":"H0001-002-000","year":2027}"#,
         "geo_lookup" => r#"{"county_name":"Warren","state":"OH"}"#,
@@ -944,9 +946,11 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
             }
         }
     }
-    for (n, chunk) in jobs.chunks(2).enumerate() {
+    // One generated call a turn: with every tool offered, two of the largest results together pass the
+    // 12,000-token limit on one call (spec §6.5), which a real turn meets as "too large", not as a leak.
+    for (n, chunk) in jobs.chunks(1).enumerate() {
         // Rounds alternate between conversations about a person and ones without.
-        let round = n * 2 / reads.len();
+        let round = n / reads.len();
         let chip = (round % 2 == 1).then(|| CHIPPED[n % CHIPPED.len()]);
         converse(&model, chip, chunk, n);
     }
@@ -1007,7 +1011,7 @@ fn other_kinds(db: &mut Connection) -> Vec<(&'static str, Vec<u8>)> {
     vault_index::build(db).unwrap();
     let none = ToolSet::default();
     let mut out = vec![];
-    let digest = crate::ai::insights::get(db, today()).unwrap();
+    let digest = crate::ai::insights::get(db, None, today()).unwrap();
     let findings: Vec<DigestFinding> = digest
         .current
         .into_iter()

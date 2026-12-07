@@ -87,6 +87,23 @@ pub(in crate::ai::tools) fn run_on(
     serde_json::to_value(&sent).unwrap()
 }
 
+/// `run_on` on a device that knows its app folder, for the tools that read the public market cache.
+pub(in crate::ai::tools) fn run_with(
+    db: &mut Connection,
+    conversation: &str,
+    name: &str,
+    args: Value,
+    device: &dyn app::Device,
+) -> Value {
+    let batch = Batch::begin(db, "Nura").unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let ctx = Ctx::counted(&batch, conversation, "call-1", today).unwrap().on(app::noon(today), device);
+    let sent = call(&ctx, name, args).unwrap();
+    drop(ctx);
+    batch.commit(None).unwrap();
+    serde_json::to_value(&sent).unwrap()
+}
+
 pub(in crate::ai::tools) fn conversation(db: &mut Connection) -> String {
     let batch = Batch::begin(db, "Start").unwrap();
     let id = assistant::start(&batch, false).unwrap();

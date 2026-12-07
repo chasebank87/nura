@@ -81,7 +81,7 @@ impl Vault {
 
 /// Builds the digest for the week of `today` and returns its findings.
 fn digest(db: &mut Connection, today: &str) -> Vec<Finding> {
-    ensure(db, day(today)).unwrap();
+    ensure(db, None, day(today)).unwrap();
     let week = week_of(agg::week_cut(day(today)));
     let stored = assistant::digest(db, &week).unwrap().expect("a digest");
     serde_json::from_value(stored.findings).unwrap()
@@ -460,8 +460,55 @@ fn detectors_10_and_11_report_nothing_before_the_market_feeds() {
     let all = digest(&mut v.db, JUNE);
     assert!(all.len() >= 8, "{all:?}");
     assert!(all.iter().all(|f| !matches!(f.detector, Detector::MarketShifts | Detector::FederalRules)));
-    assert_eq!(market_shifts().map(|d| d.text), None);
-    assert_eq!(federal_rules().map(|d| d.text), None);
+}
+
+#[test]
+fn detectors_10_and_11_fire_on_the_market_fixtures() {
+    use crate::ai::news::tests::{filled, switch_on};
+    let book = || {
+        let mut v = Vault::new();
+        for _ in 0..3 {
+            let person = v.person(Some(WARREN), Some("1958-02-01"), "client");
+            v.policy(&person, "Example Health", None);
+        }
+        v
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cache = filled(dir.path());
+    // A year-old month where Warren County's penetration was 4 points lower.
+    let then = records::market::Penetration {
+        state: "OH".into(),
+        county_fips: WARREN.into(),
+        county_name: "Warren".into(),
+        eligibles: Some(47_000),
+        enrolled: Some(21_620),
+        penetration: Some(46.0),
+    };
+    cache.put_penetration("2025-12", &[then]).unwrap();
+    // The week of Monday 2026-11-30: the newsroom item tagged Ohio and the untagged final rule are new.
+    let today = day("2026-12-02");
+    let week = week_of(agg::week_cut(today));
+    let findings = |v: &mut Vault| -> Vec<Finding> {
+        assert!(ensure(&mut v.db, Some(dir.path()), today).unwrap());
+        serde_json::from_value(assistant::digest(&v.db, &week).unwrap().unwrap().findings).unwrap()
+    };
+    // With Market news off on this device, the cache isn't read.
+    let mut off = book();
+    assert!(
+        findings(&mut off)
+            .iter()
+            .all(|f| !matches!(f.detector, Detector::MarketShifts | Detector::FederalRules))
+    );
+    let mut on = book();
+    switch_on(&on.db);
+    let all = findings(&mut on);
+    let shifts = all.iter().find(|f| f.detector == Detector::MarketShifts).expect("detector 10");
+    assert_eq!(shifts.text, "MA penetration moved 2 points or more in 1 of your counties since 2025-12.");
+    let chart = shifts.chart.as_ref().unwrap();
+    assert_eq!((chart.bars[0].label.as_str(), chart.bars[0].value), ("Warren County, OH", 4));
+    let rules = all.iter().find(|f| f.detector == Detector::FederalRules).expect("detector 11");
+    assert_eq!(rules.text, "2 new items from CMS and the Federal Register touch your states this week.");
+    assert!(!serde_json::to_string(&all).unwrap().contains("Synthetic Person"));
 }
 
 #[test]
@@ -518,11 +565,11 @@ fn with_ai_off_and_no_network_an_unlock_writes_one_digest_row() {
 fn with_insights_off_nothing_is_built_and_the_page_hides_the_week() {
     let mut v = everything();
     set_on(&v.db, false).unwrap();
-    assert!(!ensure(&mut v.db, day(JUNE)).unwrap());
-    let page = get(&mut v.db, day(JUNE)).unwrap();
+    assert!(!ensure(&mut v.db, None, day(JUNE)).unwrap());
+    let page = get(&mut v.db, None, day(JUNE)).unwrap();
     assert!(!page.on && page.current.is_none());
     set_on(&v.db, true).unwrap();
-    let page = get(&mut v.db, day(JUNE)).unwrap();
+    let page = get(&mut v.db, None, day(JUNE)).unwrap();
     assert!(page.on);
     assert!(!page.current.unwrap().findings.is_empty());
     let setting = crate::sync::classes::table("setting").unwrap();
@@ -532,7 +579,7 @@ fn with_insights_off_nothing_is_built_and_the_page_hides_the_week() {
 #[test]
 fn an_empty_book_gets_a_digest_with_no_findings() {
     let mut v = Vault::new();
-    let page = get(&mut v.db, day(JUNE)).unwrap();
+    let page = get(&mut v.db, None, day(JUNE)).unwrap();
     assert!(page.on);
     assert_eq!(page.current.unwrap().findings, Vec::<Finding>::new());
 }
@@ -587,8 +634,8 @@ fn two_devices_with_the_same_data_build_the_same_row_and_the_later_build_wins_af
     add_person(&mut a.db, "c2", "1961-10-02");
     settle(&mut [&mut a, &mut b]);
     let week = week_of(agg::week_cut(day(JUNE)));
-    assert!(ensure(&mut a.db, day(JUNE)).unwrap());
-    assert!(ensure(&mut b.db, day(JUNE)).unwrap());
+    assert!(ensure(&mut a.db, None, day(JUNE)).unwrap());
+    assert!(ensure(&mut b.db, None, day(JUNE)).unwrap());
     assert_eq!(stored(&a.db, &week), stored(&b.db, &week), "byte-identical before sync");
     settle(&mut [&mut a, &mut b]);
     assert_eq!(stored(&a.db, &week), stored(&b.db, &week));
@@ -597,8 +644,8 @@ fn two_devices_with_the_same_data_build_the_same_row_and_the_later_build_wins_af
     let next = "2026-06-17";
     let week = week_of(agg::week_cut(day(next)));
     add_person(&mut a.db, "c3", "1961-11-05");
-    assert!(ensure(&mut a.db, day(next)).unwrap());
-    assert!(ensure(&mut b.db, day(next)).unwrap());
+    assert!(ensure(&mut a.db, None, day(next)).unwrap());
+    assert!(ensure(&mut b.db, None, day(next)).unwrap());
     let (on_a, on_b) = (stored(&a.db, &week), stored(&b.db, &week));
     assert_ne!(on_a, on_b);
     settle(&mut [&mut a, &mut b]);

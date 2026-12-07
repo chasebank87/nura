@@ -45,6 +45,11 @@ pub fn state_abbr_known(abbr: &str) -> bool {
     DATA.iter().any(|s| s.1 == abbr)
 }
 
+/// Every state as (two-digit FIPS, two letters, name), such as ("39", "OH", "Ohio").
+pub fn states() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    DATA.iter().map(|s| (s.0.as_str(), s.1.as_str(), s.2.as_str()))
+}
+
 /// A state's counties, by its two letters, as (FIPS, name) pairs.
 pub fn of_state(abbr: &str) -> Option<&'static [(String, String)]> {
     DATA.iter().find(|s| s.1 == abbr).map(|s| s.3.as_slice())

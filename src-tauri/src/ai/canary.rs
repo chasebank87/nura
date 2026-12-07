@@ -22,6 +22,8 @@ pub const SWEPT: &[&str] = &[
     "plan_service_area",
     "geo_lookup",
     "data_freshness",
+    "market_news",
+    "federal_register",
     "enrollment_calendar",
     "book_overview",
     "book_breakdown",
