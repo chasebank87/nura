@@ -37,6 +37,27 @@ impl Room {
         };
         super::super::research(&env, conversation, search)
     }
+
+    /// Stores a search's citations as its call's answer, as `research` does once the reply is in.
+    fn store(&self, conversation: &str, search: &Search, found: &[crate::ai::research::Cited]) -> bool {
+        let t = scripted(&[]);
+        let alive = || true;
+        let wait = |_: Duration| true;
+        let device = self.device.lock().unwrap().clone();
+        let env = Env {
+            db: &self.db,
+            transport: t as Arc<dyn Transport>,
+            catalog: &self.catalog,
+            registry: self.registry,
+            today: today(),
+            now: 1_796_500_000,
+            alive: &alive,
+            emit: &|_| {},
+            wait: &wait,
+            device: &device,
+        };
+        super::super::store_found(&env, conversation, &search.waiting, found, &|| true).unwrap()
+    }
 }
 
 /// A streamed tool call.
@@ -243,4 +264,37 @@ fn a_failed_search_ends_the_turn_with_its_notice_and_keeps_the_dialog_closed() {
     assert_eq!(end, End::Answered);
     let last = t.chats().last().unwrap()["messages"].to_string();
     assert!(!last.contains("web_research"), "{last}");
+}
+
+#[test]
+fn a_search_answered_meanwhile_gets_no_second_answer() {
+    let (room, _dir) = ready();
+    let (_t, talk) = proposed(&room);
+    let found = search(&room.db.lock().unwrap(), TOOLS, &talk, serde_json::from_str(OHIO).unwrap()).unwrap();
+    let cited = crate::ai::research::Cited {
+        url: "https://www.cms.gov/newsroom/synthetic".into(),
+        host: "www.cms.gov".into(),
+        tier: crate::ai::wire::Tier::Gov,
+        title: "Synthetic".into(),
+        snippet: "Synthetic.".into(),
+    };
+    // Cancel lands while the search is out: its results are dropped, and the call keeps its one answer.
+    assert_eq!(decide(&mut room.db.lock().unwrap(), TOOLS, &talk, false).unwrap(), None);
+    assert!(!room.store(&talk, &found, std::slice::from_ref(&cited)));
+    let db = room.db.lock().unwrap();
+    let answers: Vec<Value> = ordered(&db, &talk)
+        .unwrap()
+        .iter()
+        .flat_map(|m| m.parts["parts"].as_array().cloned().unwrap_or_default())
+        .filter(|p| p["part"] == "result" && p["tool"] == "web_research")
+        .map(|p| p["result"].clone())
+        .collect();
+    assert_eq!(answers, [json!({ "status": "declined" })]);
+    drop(db);
+    // Still waiting, the same results are stored once.
+    let (room, _dir) = ready();
+    let (_t, talk) = proposed(&room);
+    let found = search(&room.db.lock().unwrap(), TOOLS, &talk, serde_json::from_str(OHIO).unwrap()).unwrap();
+    assert!(room.store(&talk, &found, std::slice::from_ref(&cited)));
+    assert!(!room.store(&talk, &found, &[cited]), "a second store finds nothing waiting");
 }

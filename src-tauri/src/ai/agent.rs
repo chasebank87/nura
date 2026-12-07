@@ -1375,25 +1375,42 @@ fn searched<D: Db>(
     let allowed = super::research::allowed(&states);
     let found =
         streamed.chunks.first().map(|reply| super::research::citations(reply, &allowed)).unwrap_or_default();
-    let stored = env.db.write(|db| {
+    match store_found(env, conversation, w, &found, &current) {
+        Ok(true) => Ok(()),
+        // Cancel or a new message came while the search was out: its results are dropped.
+        Ok(false) => Err(End::Discarded),
+        Err(_) if !current() => Err(End::Discarded),
+        Err(_) => stop(Notice::Broke),
+    }
+}
+
+/// Stores a search's cited results as its call's answer, if the call still waits for them. `false` when it
+/// no longer does: a Cancel or a message sent since answered it, and one call never gets two answers.
+fn store_found<D: Db>(
+    env: &Env<D>,
+    conversation: &str,
+    w: &Waiting,
+    found: &[super::research::Cited],
+    current: &dyn Fn() -> bool,
+) -> Result<bool> {
+    env.db.write(|db| {
         if !current() {
             return Err(AppError::Locked);
         }
         let batch = Batch::begin(db, "Nura")?;
+        if waiting(&batch.tx, env.registry, conversation)?.is_none_or(|now| now.id != w.id) {
+            return Ok(false);
+        }
         let ctx = Ctx::new(&batch, conversation, &w.id, env.today)?.on(env.now, env.device);
-        let result = tools::news::research_results(&ctx, &found);
+        let result = tools::news::research_results(&ctx, found);
         drop(ctx);
         let result = result?;
         let seq = next_seq(&batch.tx, conversation)?;
         let part = json!({ "part": "result", "id": w.id, "tool": w.tool, "result": result.value() });
         add(&batch, conversation, Role::Tool, seq, &w.turn, vec![part])?;
-        batch.commit(None).map(drop)
-    });
-    match stored {
-        Ok(()) => Ok(()),
-        Err(_) if !current() => Err(End::Discarded),
-        Err(_) => stop(Notice::Broke),
-    }
+        batch.commit(None)?;
+        Ok(true)
+    })
 }
 
 // MARK: what the page shows
@@ -1598,6 +1615,10 @@ pub async fn ai_confirm(
     confirmed: bool,
     epoch: u64,
 ) -> Result<Option<String>> {
+    // A web search on its way waits for its results: its call takes no other answer meanwhile.
+    if searching(&conversation) {
+        return invalid("web_research", Reason::NotAllowed);
+    }
     let talk = conversation.clone();
     let turn = crate::app::blocking(&shared, move |s, _| {
         let alive = || s.epoch.load(Ordering::SeqCst) == epoch;
@@ -1620,6 +1641,19 @@ pub async fn ai_confirm(
 
 /// Conversations whose web search is on its way. A second Search waits for the first.
 static SEARCHING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn searching(conversation: &str) -> bool {
+    SEARCHING.lock().unwrap_or_else(|e| e.into_inner()).contains(conversation)
+}
+
+/// Marks a conversation's search as on its way until dropped, even if the search panics.
+struct Searching(String);
+
+impl Drop for Searching {
+    fn drop(&mut self) {
+        SEARCHING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
 
 /// Search in the web research dialog, with the scope the user confirmed. Checks it now, unless the vault
 /// locked since the dialog opened under `epoch`, then sends the search on its own thread and carries the
@@ -1648,10 +1682,11 @@ pub async fn ai_research(
     if !SEARCHING.lock().unwrap_or_else(|e| e.into_inner()).insert(conversation.clone()) {
         return invalid("web_research", Reason::NotAllowed);
     }
+    let marked = Searching(conversation.clone());
     let turn = found.waiting.turn.clone();
     spawn_with(Arc::clone(&shared), app, move |env| {
+        let _marked = marked;
         research(env, &conversation, &found);
-        SEARCHING.lock().unwrap_or_else(|e| e.into_inner()).remove(&conversation);
     });
     Ok(turn)
 }

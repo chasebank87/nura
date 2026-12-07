@@ -77,3 +77,14 @@ Deviations and readings:
 - Left for the owner: a live run against OpenRouter to confirm that `openrouter:web_search` with `engine: "exa"` and `allowed_domains` is accepted on the ZDR endpoints with `require_parameters: true`, and that citations come back as `url_citation` annotations on `choices[0].message` (ticket 20's eval run). The state department domains still need the check ticket 17 noted.
 
 Results: the full lib suite ran 1338 passed, 1 failed, 9 ignored. The failure was `wire::tests::no_wire_type_has_a_bare_string_field`: my `research::Citation` shared its name with the wire type `compliance::Citation`, so I renamed it to `Cited`, and that test and the research tests pass now. Clippy (`--all-targets -D warnings`) and `cargo fmt --check` are clean. `bun run check` reports 0 errors and `bun test scripts` passes 183 tests. OCR review: 18 of 18 reviewable files reviewed (`tools.yaml` isn't mine and was left out), and it found no Medium or higher findings.
+
+### 2026-12-07 (agent, review)
+
+OCR review of cb331c9: 18 of 18 reviewable files reviewed (9 test and ticket files left out by OCR's defaults were read as context). It checked the closed scope, the outbound body, the domain filter, the switch, Cancel, the reserve, MCP exposure and privacy.rs.
+
+Fixed:
+
+- Medium: a search's results could become a second answer to its call. `searched` checked that the call still waited before sending, but not when storing. A Cancel through `ai_confirm` while the search was out stored `declined`, and the results were then stored too, so the call had two answers. Now `store_found` checks in the same batch that the call still waits, and drops the results if it doesn't. The turn ends as discarded. `ai_confirm` also refuses while a search for the conversation is out. The in-flight mark is a drop guard now, so a panic can't leave a conversation unable to search. Test: `a_search_answered_meanwhile_gets_no_second_answer`.
+- Medium: the dialog could send words the user hadn't read. The question names the state and county only once `counties()` has loaded, but Search was enabled before that and when loading failed. So the proposed state and county could go to Exa while the question didn't name them. Search now waits until the question names every place it would send (`named` in `research.ts`), and a load failure shows its error. Test in `scripts/ai-research.test.ts`.
+
+Left as is: the $0.02 reserve per search (noted above) and the live OpenRouter check for the owner.

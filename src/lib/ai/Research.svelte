@@ -9,7 +9,7 @@
   import { Label } from "$lib/components/ui/label";
   import { counties, type State } from "$lib/customers/api";
   import type { Pending } from "./action";
-  import { CARRIERS, EXA_SEES, ONLY_SOURCES, TOPICS, picked, question, scopeOf, years, type Picked } from "./research";
+  import { CARRIERS, EXA_SEES, ONLY_SOURCES, TOPICS, picked, named, question, scopeOf, years, type Picked } from "./research";
 
   let { conversation, pending, onanswered }: { conversation: string; pending: Pending; onanswered: (turn: string | null) => void } = $props();
   const uid = $props.id();
@@ -20,11 +20,13 @@
   let busy = $state(false);
   let problem = $state("");
 
-  void counties().then((all) => (states = all)).catch(() => {});
+  void counties().then((all) => (states = all)).catch((error) => (problem = explain(asError(error))));
 
   const chosen = $derived(states.find((s) => s.abbr === scope.state));
   const countyName = $derived(chosen?.counties.find(([fips]) => fips === scope.county)?.[1] ?? "");
   const place = $derived(chosen ? (countyName ? `${countyName}, ${chosen.name}` : chosen.name) : "");
+  // Search sends only words the question shows: a state or county waits until its name has loaded.
+  const shown = $derived(named(scope, chosen?.name ?? "", countyName));
   const yearList = $derived([...new Set([...years(), ...(scope.year ? [scope.year] : [])])].sort());
 
   function pickState(abbr: string) {
@@ -34,7 +36,7 @@
   }
 
   async function answer(search: boolean) {
-    if (busy) return;
+    if (busy || (search && !shown)) return;
     busy = true;
     problem = "";
     try {
@@ -82,7 +84,7 @@
     {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
     <Dialog.Footer>
       <Button variant="secondary" disabled={busy} onclick={() => answer(false)}>Cancel</Button>
-      <Button disabled={busy} onclick={() => answer(true)}>{busy ? "Searching" : "Search"}</Button>
+      <Button disabled={busy || !shown} onclick={() => answer(true)}>{busy ? "Searching" : "Search"}</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

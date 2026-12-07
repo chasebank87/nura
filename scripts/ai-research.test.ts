@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CARRIERS, EXA_SEES, TOPICS, picked, question, scopeOf, years } from "../src/lib/ai/research";
+import { CARRIERS, EXA_SEES, TOPICS, named, picked, question, scopeOf, years } from "../src/lib/ai/research";
 
 test("the dialog asks the spec's question with the words Exa will see", () => {
   const p = picked({ topic: "carrier_entry_exit", state: "OH", carrier: "humana" });
@@ -17,6 +17,16 @@ test("Search sends only the fields the user kept, and anything unknown starts em
   const odd = picked({ topic: "lawsuits", carrier: "Mary Lopez", query: "Mary Lopez Medicare" });
   expect(scopeOf(odd)).toEqual({ topic: TOPICS[0][0] });
   expect(Object.keys(odd)).toEqual(["topic", "state", "county", "carrier", "year"]);
+});
+
+test("Search waits until the question names the state and county it would send", () => {
+  const p = picked({ topic: "snp_changes", state: "OH", county_fips: "39049" });
+  expect(named(p, "", "")).toBe(false);
+  expect(named(p, "Ohio", "")).toBe(false);
+  expect(named(p, "Ohio", "Franklin County")).toBe(true);
+  expect(named(picked({ topic: "snp_changes" }), "", "")).toBe(true);
+  const page = readFileSync(join(import.meta.dir, "..", "src/lib/ai/Research.svelte"), "utf8");
+  expect(page).toContain("disabled={busy || !shown}");
 });
 
 test("the lists match the tool's closed enums", () => {

@@ -79,6 +79,14 @@ export function question(p: Picked, place: string): string {
   return `${words}?`;
 }
 
+/**
+ * Whether the question names every place Search would send. Until the state and county names load, a scope with
+ * a state or county can't be searched, so Exa never sees a word the user didn't read.
+ */
+export function named(p: Picked, stateName: string, countyName: string): boolean {
+  return (!p.state || stateName !== "") && (!p.county || countyName !== "");
+}
+
 export const EXA_SEES = "Exa, the search engine, will see these words.";
 export const ONLY_SOURCES = "Results come only from government and carrier websites. Nothing from your book or this conversation is sent.";
 
