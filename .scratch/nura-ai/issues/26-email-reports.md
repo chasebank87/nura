@@ -86,3 +86,14 @@ Deviations and readings:
 - The fallback email has the To field (with `to_self`) and the subject, and no body or attachment.
 - Manual checks on the Mac and iPhone (compose, share sheet, fallback) haven't been done. They need someone at the devices. A specific thing to check on the Mac: whether Mail still has the attachment after the file is deleted on `didShareItems`.
 
+
+### 2026-12-06: review (OCR, commit 8e7bf16)
+
+23 of 23 reviewable files reviewed. The 6 excluded files were tests and this ticket, read for context. No Critical or High findings. Fixed:
+
+- Medium: when `report_email_dialog` failed (for example after "Include client list" was turned on), the dialog kept the old words and Open Mail stayed enabled. The client list could go out with the 422.2274(g)(4) sentence missing from the screen. A failed refresh now clears the words, so Open Mail waits, and an older answer can no longer overwrite a newer one. The switch now depends on the report rather than on the words, so it stays on screen and the user can turn the client list off again. The Reports page's Email button also clears the previous report's words when it opens. Covered in `scripts/ai-email.test.ts`.
+- Low: `prepare` kept the rendered PDF in a plain `Vec`. The save path (`export::save_as`) uses `Zeroizing`, so `prepare` now does too.
+
+Left open, both Low:
+- On macOS, a lock that lands between the epoch check in `report_email` and the compose block reaching the main thread can still open Apple Mail with the subject and no attachment, because the lock has already deleted the file. No report data leaks.
+- On macOS, Open Mail shows "Working" for up to 60 seconds when Mail never reports back.

@@ -24,6 +24,7 @@ use std::{
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use super::{
     GroupBy, Name, Request, Standing, export,
@@ -296,7 +297,8 @@ pub trait Compose {
 /// Renders the PDF and writes it to a new folder of its own in `email/`, which only this app can open. On
 /// iOS `email/` gets file protection Complete and is left out of backups first.
 pub fn prepare(db: &Connection, root: &Path, e: &Email, today: NaiveDate) -> Result<Mail> {
-    let bytes = render(&doc(db, e)?)?;
+    // The client list can hold policy numbers and contact details, so the bytes are wiped once written.
+    let bytes = Zeroizing::new(render(&doc(db, e)?)?);
     let folder = root.join(FOLDER);
     DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
     if !protect::email_folder(&folder) {

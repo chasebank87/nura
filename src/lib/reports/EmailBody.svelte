@@ -34,23 +34,29 @@
         problem = "";
       }
     } catch (error) {
+      if (mine !== asked) return;
+      // The words no longer match the choice, so Open Mail waits: the consent rule must be on screen whenever the
+      // client list goes in.
+      shown = null;
       problem = explain(asError(error));
     }
   }
 </script>
 
-{#if shown?.retirement}
+{#if base.report === "plan_retirement"}
   <div class="flex items-center gap-3">
     <Switch id="{uid}-clients" bind:checked={clients} />
     <label for="{uid}-clients" class="font-bold">{INCLUDE}</label>
   </div>
   {#if clients}
     <ClientFields bind:fields />
-    <section class="preview" aria-labelledby="{uid}-columns">
-      <h3 id="{uid}-columns" class="font-extrabold">Columns</h3>
-      <p>{shown.columns.join(", ")}</p>
-    </section>
-    {#if shown.policy_note}<p class="note">{shown.policy_note}</p>{/if}
+    {#if shown}
+      <section class="preview" aria-labelledby="{uid}-columns">
+        <h3 id="{uid}-columns" class="font-extrabold">Columns</h3>
+        <p>{shown.columns.join(", ")}</p>
+      </section>
+      {#if shown.policy_note}<p class="note">{shown.policy_note}</p>{/if}
+    {/if}
   {/if}
 {/if}
 {#if shown}<p class="text-muted-foreground text-sm">{shown.copies}</p>{/if}

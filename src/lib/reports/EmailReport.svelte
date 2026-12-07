@@ -17,6 +17,8 @@
   let problem = $state("");
 
   function start() {
+    // The last dialog's words were for the report shown then; Open Mail waits for this one's.
+    shown = null;
     fallback = false;
     problem = "";
     open = true;

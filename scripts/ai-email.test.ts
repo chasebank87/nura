@@ -62,3 +62,15 @@ test("the Reports page and the retirement report each have an Email button, with
   expect(body).toContain('"report_email_dialog"');
   expect(body).toContain("shown.policy_note");
 });
+
+test("Open Mail waits for words that match the choice, so the consent rule is never missing", () => {
+  const body = read("src/lib/reports/EmailBody.svelte");
+  // A failed refresh drops the old words, which disables Open Mail, and an older answer never overwrites a newer one.
+  const failed = body.slice(body.indexOf("} catch (error) {"));
+  expect(failed).toMatch(/if \(mine !== asked\) return;[\s\S]*shown = null;/);
+  // The switch stays while the words reload, so the user can turn the client list off again.
+  expect(body).toContain('{#if base.report === "plan_retirement"}');
+  const button = read("src/lib/reports/EmailReport.svelte");
+  const start = button.slice(button.indexOf("function start()"), button.indexOf("async function send()"));
+  expect(start).toContain("shown = null;");
+});
