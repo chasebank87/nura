@@ -49,6 +49,16 @@ CREATE TABLE IF NOT EXISTS news_item (
     carriers TEXT NOT NULL,
     contracts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS news_summary (
+    url TEXT PRIMARY KEY,
+    outcome TEXT NOT NULL,
+    summary TEXT,
+    topics TEXT NOT NULL DEFAULT '',
+    states TEXT NOT NULL DEFAULT '',
+    counties TEXT NOT NULL DEFAULT '',
+    carriers TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cms_market_enrollment (
     month TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -128,6 +138,17 @@ pub struct Tags {
     pub carriers: Vec<String>,
     /// CMS contract ids, such as `H1234`.
     pub contracts: Vec<String>,
+}
+
+/// What the news quarantine made of an item: its own topics and places, and a summary of public news only.
+/// It holds public data, like the item.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub topics: Vec<String>,
+    pub states: Vec<String>,
+    pub counties: Vec<String>,
+    pub carriers: Vec<String>,
+    pub summary: String,
 }
 
 /// One row of the Monthly MA Enrollment by State/County/Contract file.
@@ -345,6 +366,7 @@ impl Cache {
         }
         let oldest = today - chrono::Days::new(NEWS_DAYS as u64);
         tx.execute("DELETE FROM news_item WHERE published < ?1", [oldest.to_string()])?;
+        tx.execute("DELETE FROM news_summary WHERE url NOT IN (SELECT url FROM news_item)", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -391,6 +413,62 @@ impl Cache {
             });
         }
         Ok(out)
+    }
+
+    // ---- The news quarantine ----
+
+    /// Items published on or after `since` that the quarantine hasn't seen, newest first.
+    pub fn unsummarized(&self, since: NaiveDate) -> Result<Vec<NewsItem>> {
+        let seen: std::collections::BTreeSet<String> = {
+            let mut stmt = self.0.prepare("SELECT url FROM news_summary")?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(self.news(None, since)?.into_iter().filter(|i| !seen.contains(&i.url)).collect())
+    }
+
+    /// Keeps what the quarantine made of an item, or that its batch was dropped, so it isn't asked again.
+    pub fn put_summary(&self, url: &str, summary: Option<&Summary>, at: i64) -> Result<()> {
+        let empty = Summary::default();
+        let s = summary.unwrap_or(&empty);
+        self.0.execute(
+            "INSERT INTO news_summary VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (url) DO UPDATE SET outcome = excluded.outcome, summary = excluded.summary,
+             topics = excluded.topics, states = excluded.states, counties = excluded.counties,
+             carriers = excluded.carriers, at = excluded.at",
+            params![
+                url,
+                if summary.is_some() { "summarized" } else { "dropped" },
+                summary.map(|s| s.summary.as_str()),
+                list(&s.topics),
+                list(&s.states),
+                list(&s.counties),
+                list(&s.carriers),
+                at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The quarantine's summary of an item. `None` when there is none, or its batch was dropped.
+    pub fn summary(&self, url: &str) -> Result<Option<Summary>> {
+        let found = self
+            .0
+            .query_row(
+                "SELECT summary, topics, states, counties, carriers FROM news_summary
+                 WHERE url = ?1 AND outcome = 'summarized' AND summary IS NOT NULL",
+                [url],
+                |r| {
+                    Ok(Summary {
+                        summary: r.get(0)?,
+                        topics: unlist(r.get(1)?),
+                        states: unlist(r.get(2)?),
+                        counties: unlist(r.get(3)?),
+                        carriers: unlist(r.get(4)?),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(found)
     }
 
     // ---- Enrollment and penetration ----

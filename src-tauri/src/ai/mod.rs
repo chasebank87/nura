@@ -15,6 +15,8 @@
 //!   figures and `src_` chips the model wrote, and labels the numbers it wrote bare.
 //! - `key` connects this device's OpenRouter key, which lives only in its Keychain. `prefs` holds the rest of
 //!   the Settings page: model, account checklist, narrator, commission figures and the release config.
+//! - `structured` sends the calls that aren't chat and get a JSON reply: the digest narration and the news
+//!   quarantine.
 //! - `sent` writes the `ai_egress` row of each attempt before its bytes go to Swift, and `budget` holds the
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
 //! - `vault_index` holds `VaultIndex` and `redact::FreeTextIndex`, built at unlock and dropped at lock.
@@ -44,6 +46,7 @@ pub mod prefs;
 pub mod project;
 pub mod redact;
 pub mod sent;
+pub mod structured;
 pub mod tools;
 // Tests here use the fake transport.
 #[cfg_attr(test, allow(dead_code))]

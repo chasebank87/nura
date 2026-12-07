@@ -4,6 +4,7 @@
   import { Button } from "$lib/components/ui/button";
   import { insights } from "./api";
   import { card, EMPTY, pinned } from "./card";
+  import Narrated from "./Narrated.svelte";
 
   // Its own load, so a failure here shows Section's retry without touching the rest of Today.
   const week = new Loaded(insights.get);
@@ -27,8 +28,13 @@
           <ul class="grid gap-2">
             {#each shown.items as item (item.id)}
               <li class="finding">
-                <p>{item.text}</p>
-                <Button size="sm" variant="secondary" href={item.href}>{item.button}</Button>
+                {#if item.headline && item.why}
+                  <p class="font-semibold"><Narrated spans={item.headline} /></p>
+                  <p class="text-muted-foreground text-sm"><Narrated spans={item.why} /></p>
+                {:else}
+                  <p>{item.text}</p>
+                {/if}
+                {#if item.button && item.href}<Button size="sm" variant="secondary" href={item.href}>{item.button}</Button>{/if}
               </li>
             {/each}
           </ul>

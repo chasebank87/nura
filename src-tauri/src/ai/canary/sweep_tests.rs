@@ -21,8 +21,8 @@ use crate::{
         agent::{self, ChipKind, End, Env, Message, PHASE, Submitted, Via},
         budget, draw_in_order,
         outbound::{
-            Blocked, Conversation, DigestFinding, NewsItem, Outbound, Part, Request, ResearchArgs, Sent,
-            ToolSet, Topic,
+            Blocked, Conversation, NewsItem, Outbound, Part, Request, ResearchArgs, Routing, Sent, ToolSet,
+            Topic,
         },
         tools::{self, RELEASE_CONFIG, TOOLS, Tool, schema},
         transport::{Catalog, Failure, Reply, Route, Transport},
@@ -1004,24 +1004,23 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
     Swept { chats: model.bodies(), others, calls, ends, last4s }
 }
 
-/// The three request kinds that aren't chat, built from the same vault. The digest's narration input and the
-/// news and research calls come with tickets 18 and 19; until then the digest sends its findings' detectors,
-/// news items are synthetic, and research covers every topic with a public scope.
+/// The three request kinds that aren't chat, built from the same vault: the digest's narration input from
+/// this week's findings, the news quarantine on synthetic hostile items, and research on every topic with a
+/// public scope (ticket 19 builds its real body).
 fn other_kinds(db: &mut Connection) -> Vec<(&'static str, Vec<u8>)> {
     vault_index::build(db).unwrap();
     let none = ToolSet::default();
+    let routing = Routing::test();
     let mut out = vec![];
     let digest = crate::ai::insights::get(db, None, today()).unwrap();
-    let findings: Vec<DigestFinding> = digest
-        .current
-        .into_iter()
-        .flat_map(|w| w.findings)
-        .map(|f| DigestFinding { finding: f.detector, cells: vec![], dims: vec![], handles: vec![] })
-        .collect();
+    let findings = crate::ai::insights::narrate::input(
+        &digest.current.into_iter().flat_map(|w| w.findings).collect::<Vec<_>>(),
+    );
     assert!(!findings.is_empty(), "the canary vault has findings to narrate");
+    assert!(findings.iter().any(|f| !f.cells.is_empty()), "the narration carries released cells");
     out.push((
         "digest",
-        Outbound::build(Request::DigestNarration(&findings), &none).unwrap().bytes().to_vec(),
+        Outbound::build(Request::DigestNarration(&findings, &routing), &none).unwrap().bytes().to_vec(),
     ));
     let items = [
         (
@@ -1034,7 +1033,10 @@ fn other_kinds(db: &mut Connection) -> Vec<(&'static str, Vec<u8>)> {
         title: sanitize(Public::NewsTitle, title),
         summary: sanitize(Public::NewsSummary, summary),
     });
-    out.push(("news", Outbound::build(Request::NewsQuarantine(&items), &none).unwrap().bytes().to_vec()));
+    out.push((
+        "news",
+        Outbound::build(Request::NewsQuarantine(&items, &routing), &none).unwrap().bytes().to_vec(),
+    ));
     for topic in [
         Topic::CarrierEntryExit,
         Topic::StarRatingsChanges,

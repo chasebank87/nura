@@ -1,11 +1,13 @@
 // What the "Nura's week" card on Today shows. It has no Svelte, so the tests can check every state.
-import type { Finding, Insights } from "./api";
+import type { Inline } from "$lib/ai/copy";
+import type { Finding, Insights, Narrated, Week } from "./api";
 
 /** The most findings the card shows. The rest are on the Insights page. */
 export const MOST = 3;
 export const EMPTY = "Nothing stood out this week.";
 
-export type CardItem = { id: string; text: string; button: string; href: string };
+/** A card line: the narration's headline and why when there is one, else the finding's template text. */
+export type CardItem = { id: string; text: string; headline: Inline[] | null; why: Inline[] | null; button: string | null; href: string | null };
 export type Card = { state: "hidden" } | { state: "empty" } | { state: "findings"; items: CardItem[]; more: number };
 
 /** Where a finding's one action goes. Comparing plans opens the compare page. Anything else opens the finding's list on Insights. */
@@ -14,12 +16,41 @@ export function href(week: string, finding: Finding): string {
   return `/insights?${new URLSearchParams({ week, finding: finding.id })}#finding-${finding.id}`;
 }
 
-/** The card's state. It is hidden only when insights are off. Each item carries only template text, never a record's name. */
+/** A finding in digest order, with its narration when the narrator sent one. */
+export type Ranked = { finding: Finding; narrated: Narrated | null };
+
+/** The week's findings: narrated ones in the narrator's rank order, then the rest in their fixed order. */
+export function ranked(week: Week): Ranked[] {
+  const narrated = [...(week.narration ?? [])].sort((a, b) => a.rank - b.rank);
+  const out: Ranked[] = [];
+  for (const n of narrated) {
+    const finding = week.findings.find((f) => f.id === n.finding_id);
+    if (finding && !out.some((r) => r.finding.id === finding.id)) out.push({ finding, narrated: n });
+  }
+  for (const finding of week.findings) if (!out.some((r) => r.finding.id === finding.id)) out.push({ finding, narrated: null });
+  return out;
+}
+
+/** Where a narrated finding's action goes. Comparing plans opens the compare page; a list action opens the finding's list. No action writes anything. */
+export function narratedHref(week: string, r: Ranked): string | null {
+  const n = r.narrated;
+  if (!n || !n.button) return null;
+  if (n.action === "compare_plans") return n.link;
+  if ((n.action === "open_set" || n.action === "create_tasks") && r.finding.set) return `/insights?${new URLSearchParams({ week, finding: r.finding.id })}#finding-${r.finding.id}`;
+  return null;
+}
+
+/** The card's state. It is hidden only when insights are off. Each item carries template text or the checked narration, never a record's name. */
 export function card(data: Insights | undefined): Card {
   if (!data?.on) return { state: "hidden" };
   const week = data.current;
   if (!week || week.findings.length === 0) return { state: "empty" };
-  const items = week.findings.slice(0, MOST).map((f) => ({ id: f.id, text: f.text, button: f.button, href: href(week.week, f) }));
+  const items = ranked(week).slice(0, MOST).map((r): CardItem => {
+    const n = r.narrated;
+    if (!n) return { id: r.finding.id, text: r.finding.text, headline: null, why: null, button: r.finding.button, href: href(week.week, r.finding) };
+    const h = narratedHref(week.week, r);
+    return { id: r.finding.id, text: r.finding.text, headline: n.headline, why: n.why, button: h ? n.button : null, href: h };
+  });
   return { state: "findings", items, more: week.findings.length - items.length };
 }
 

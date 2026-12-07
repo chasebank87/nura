@@ -24,7 +24,7 @@ use crate::{
         },
     },
     error::Result,
-    records::market::{Cache, NewsItem},
+    records::market::{Cache, NewsItem, Summary},
 };
 
 /// The public cache, while Market news is on for this device and something was fetched.
@@ -42,7 +42,7 @@ const MOST: usize = 25;
 /// How far back `since` reaches when it isn't given.
 const DEFAULT_DAYS: u64 = 30;
 
-/// What an item is about, matched on its own words. Ticket 18's quarantine call can tag topics better.
+/// What an item is about: the topics the news quarantine tagged, or else a match on the item's own words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Topic {
@@ -56,16 +56,7 @@ pub enum Topic {
     StateInsuranceBulletins,
 }
 
-const TOPICS: &[&str] = &[
-    "carrier_entry_exit",
-    "star_ratings_changes",
-    "ma_penetration",
-    "cms_rule_changes",
-    "snp_changes",
-    "part_d_changes",
-    "broker_compensation",
-    "state_insurance_bulletins",
-];
+const TOPICS: &[&str] = crate::ai::outbound::NEWS_TOPICS;
 
 impl Topic {
     fn words(self) -> &'static [&'static str] {
@@ -85,7 +76,10 @@ impl Topic {
         }
     }
 
-    fn matches(self, item: &NewsItem) -> bool {
+    fn matches(self, item: &NewsItem, quarantined: Option<&Summary>) -> bool {
+        if let Some(summary) = quarantined.filter(|s| !s.topics.is_empty()) {
+            return summary.topics.iter().any(|t| serde_json::to_value(self).is_ok_and(|v| v == t.as_str()));
+        }
         let text = format!("{} {}", item.title, item.summary).to_lowercase();
         self.words().iter().any(|w| text.contains(w))
     }
@@ -266,7 +260,10 @@ fn market_news(ctx: &Ctx, input: Value) -> Result<Sent> {
     let topics = a.topics.unwrap_or_default();
     let mut items = vec![];
     for item in cache.news(None, from)? {
-        if !wanted.takes(&item) || !(topics.is_empty() || topics.iter().any(|t| t.matches(&item))) {
+        // The news quarantine's own summary, of public news only, where it made one.
+        let quarantined = cache.summary(&item.url)?;
+        let about = |t: &Topic| t.matches(&item, quarantined.as_ref());
+        if !wanted.takes(&item) || !(topics.is_empty() || topics.iter().any(about)) {
             continue;
         }
         let Some(published) = Day::of(item.published) else { continue };
@@ -275,7 +272,7 @@ fn market_news(ctx: &Ctx, input: Value) -> Result<Sent> {
             kind: kind(&item.kind),
             title: clean(Public::NewsTitle, &item.title),
             published,
-            summary: clean(Public::NewsSummary, &item.summary),
+            summary: clean(Public::NewsSummary, quarantined.as_ref().map_or(&item.summary, |s| &s.summary)),
             tags: tags(&item),
         });
         if items.len() == MOST {

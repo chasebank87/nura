@@ -325,7 +325,11 @@ pub fn send(
         let _ = db.write(|db| ai_sent::settle(db, id, &end));
         return Attempt::Held(Held::Unlogged);
     }
-    let streamed = transport::stream(t, transport::next_id(), body, on_text);
+    let streamed = if body.streams() {
+        transport::stream(t, transport::next_id(), body, on_text)
+    } else {
+        transport::whole(t, transport::next_id(), body)
+    };
     let end = ending(&streamed, current());
     let (status, cost) = (Stage::parse(end.status).unwrap_or(Stage::DeliveryUnknown), end.cost);
     if db.write(|db| ai_sent::settle(db, id, &end)).is_err() {

@@ -501,6 +501,42 @@ pub fn stream(t: &dyn Transport, id: u64, body: &Outbound, on_text: &mut dyn FnM
     out
 }
 
+/// Sends a chat completion with `stream: false`, the way digest narration and the news quarantine go, and
+/// reads its one JSON body. The result has the shape a stream has: the body as its one chunk, so the row
+/// reads the model, provider and cost from it, and the message's content as the text.
+pub fn whole(t: &dyn Transport, id: u64, body: &Outbound) -> Streamed {
+    let mut out = Streamed::default();
+    let mut bytes: Vec<u8> = vec![];
+    let sent = t.send(id, Route::Chat(body), &mut |chunk| bytes.extend_from_slice(chunk));
+    out.started = !bytes.is_empty();
+    let reply = match sent {
+        Ok(reply) => reply,
+        Err(failure) => {
+            out.failure = Some(failure);
+            return out;
+        }
+    };
+    out.retry_after = reply.retry_after;
+    out.status = reply.status;
+    if reply.status != 200 {
+        out.failure = Some(status_failure(reply.status, &reply.error));
+        out.resets_at =
+            resets_at(reply.status, &reply.error).filter(|_| out.failure == Some(Failure::Blocked));
+        return out;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        out.failure = Some(Failure::Malformed);
+        return out;
+    };
+    if let Some(failure) = body_failure(&value) {
+        out.failure = Some(failure);
+        return out;
+    }
+    out.text = value["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned();
+    out.chunks.push(value);
+    out
+}
+
 fn take(out: &mut Streamed, values: Vec<Value>, on_text: &mut dyn FnMut(&str)) {
     for value in values {
         if let Some(text) = delta_text(&value) {

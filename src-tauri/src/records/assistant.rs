@@ -517,37 +517,53 @@ pub fn add_digest(batch: &Batch, week: &str, findings: &Value) -> Result<String>
     Ok(id)
 }
 
-/// A stored digest: its week, findings and when it was written.
+/// A stored digest: its week, findings, narration and when it was written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Week {
     pub week: String,
     pub findings: Value,
+    /// The narrator device's checked narration, when it has sent one.
+    pub narration: Option<Value>,
+    pub narrated_by: Option<String>,
     pub created_at: i64,
 }
 
+const WEEK_COLUMNS: &str = "week, findings, narration, narrated_by, created_at";
+
 /// The live digests, newest week first, at most `limit`.
 pub fn digests(db: &Connection, limit: i64) -> Result<Vec<Week>> {
-    let found = rows(
-        db,
-        "SELECT week, findings, created_at FROM ai_digest WHERE deleted_at IS NULL ORDER BY week DESC LIMIT ?1",
-        [limit],
-    )?;
-    found.into_iter().map(week_of).collect()
+    let sql =
+        format!("SELECT {WEEK_COLUMNS} FROM ai_digest WHERE deleted_at IS NULL ORDER BY week DESC LIMIT ?1");
+    rows(db, &sql, [limit])?.into_iter().map(week_of).collect()
 }
 
 fn week_of(r: Row) -> Result<Week> {
+    let narration = match r["narration"].as_str() {
+        Some(text) => Some(serde_json::from_str(text).map_err(|_| AppError::Storage)?),
+        None => None,
+    };
     Ok(Week {
         week: r["week"].as_str().unwrap_or_default().to_owned(),
         findings: serde_json::from_str(r["findings"].as_str().unwrap_or("[]"))
             .map_err(|_| AppError::Storage)?,
+        narration,
+        narrated_by: r["narrated_by"].as_str().map(str::to_owned),
         created_at: r["created_at"].as_i64().unwrap_or(0),
     })
 }
 
 /// The live digest of one week.
 pub fn digest(db: &Connection, week: &str) -> Result<Option<Week>> {
-    let sql = "SELECT week, findings, created_at FROM ai_digest WHERE id = ?1 AND deleted_at IS NULL";
-    rows(db, sql, [digest_id(week)])?.into_iter().next().map(week_of).transpose()
+    let sql = format!("SELECT {WEEK_COLUMNS} FROM ai_digest WHERE id = ?1 AND deleted_at IS NULL");
+    rows(db, &sql, [digest_id(week)])?.into_iter().next().map(week_of).transpose()
+}
+
+/// Attaches the narrator's checked narration to a week's digest, with the device that sent it. It syncs
+/// with the row, so other devices show it.
+pub fn set_narration(batch: &Batch, week: &str, narration: &Value, device: &str) -> Result<()> {
+    let patch = row! { "narration" => narration.to_string(), "narrated_by" => device };
+    batch.update(DIGEST, &digest_id(week), &patch, None)?;
+    Ok(())
 }
 
 pub const PLAN: &str = "ai_plan";

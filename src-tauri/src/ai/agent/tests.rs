@@ -202,6 +202,8 @@ impl Room {
         counts: BTreeMap<&'static str, u32>,
         on_delta: &(dyn Fn(&Delta) + Sync),
     ) -> End {
+        // Another test turning the assistant off cancels every running turn. It waits for this one.
+        let _held = crate::ai::transport::CANCELS.read().unwrap_or_else(|e| e.into_inner());
         let alive = Arc::clone(&self.alive);
         let alive = move || alive.load(Ordering::SeqCst);
         let wait = |d: Duration| {

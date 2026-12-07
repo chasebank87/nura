@@ -9,6 +9,7 @@
 //! - `fetch` checks addresses and bridges to Swift.
 //! - `rss`, `federal` and `files` read the newsroom feed, the Federal Register's answer and the CMS files.
 //! - `gazetteer` tags items with states, counties, carriers and contract ids.
+//! - `quarantine` summarizes new items in a call with no tools and no book data, while the assistant is on.
 //! - `domains` holds each state's insurance department domain for `web_research` (ticket 19).
 
 pub mod domains;
@@ -16,6 +17,7 @@ pub mod federal;
 pub mod fetch;
 pub mod files;
 pub mod gazetteer;
+pub mod quarantine;
 pub mod rss;
 mod xml;
 
@@ -443,6 +445,8 @@ pub struct Outcome {
     pub busy: bool,
     pub checked: Vec<Feed>,
     pub failed: Vec<Feed>,
+    /// Whether the news quarantine summarized new items this time, while the assistant is on.
+    pub summarized: bool,
 }
 
 /// Checks each due feed. `on` reads the switch before every request, so turning Market news off stops the
@@ -518,7 +522,29 @@ fn run_check(s: &Shared, epoch: u64) -> Result<Outcome> {
     let folder = s.vault().root().to_path_buf();
     let cache = Cache::open(&folder)?;
     let now = crate::vault::attempts::now() as i64;
-    check(&switch, &cache, &fetch::Swift, now, crate::records::today())
+    let mut outcome = check(&switch, &cache, &fetch::Swift, now, crate::records::today())?;
+    if switch()? {
+        let alive = || s.epoch.load(Ordering::SeqCst) == epoch;
+        let wait = |d: std::time::Duration| {
+            if d > std::time::Duration::from_secs(30) {
+                return false;
+            }
+            std::thread::sleep(d);
+            true
+        };
+        let env = crate::ai::structured::Env {
+            db: s,
+            transport: &crate::ai::transport::OpenRouter,
+            catalog: &crate::ai::transport::CATALOG,
+            today: crate::records::today(),
+            now,
+            alive: &alive,
+            wait: &wait,
+        };
+        // A failed summary run never fails the feed check: its items keep the publisher's summary.
+        outcome.summarized = quarantine::run(&env, &cache).is_ok_and(|ran| ran.summarized > 0);
+    }
+    Ok(outcome)
 }
 
 fn read_status(s: &Shared) -> Result<Status> {

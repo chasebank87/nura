@@ -718,7 +718,10 @@ fn only_the_outbound_file_makes_an_outbound_body() {
     let (_, outbound) = files.iter().find(|(path, _)| path == "src/ai/outbound.rs").unwrap();
     // The field stays private, so a struct literal anywhere else wouldn't compile either.
     assert!(
-        outbound.contains("pub struct Outbound {\n    bytes: Vec<u8>,\n}"),
+        outbound.contains(
+            "pub struct Outbound {\n    bytes: Vec<u8>,\n    /// A chat streams its answer. A structured call gets its \
+             reply as one body.\n    streams: bool,\n}"
+        ),
         "Outbound's field is private"
     );
     for (path, text) in files.iter().filter(|(path, _)| path != "src/ai/outbound.rs") {
@@ -851,9 +854,16 @@ fn names(text: &str, word: &str) -> bool {
 }
 
 /// The calls to `sanitize` outside tests, each on text from a `Reference` read: a CMS name, a county name
-/// or the fixed label of the CMS source, and the public news cache's titles, summaries and tags. A new call
-/// is a review.
+/// or the fixed label of the CMS source, the public news cache's titles, summaries and tags, a CMS carrier
+/// name the digest stored, and the news quarantine's summary of public news only. A new call is a review.
 const SANITIZERS: &[(&str, &str)] = &[
+    ("src/ai/agg.rs", "Some(Dim::Carrier(CarrierId::Cms(sanitize(Public::Name, name))))"),
+    (
+        "src/ai/news/quarantine.rs",
+        "let summary = sanitize(Public::NewsSummary, entry[\"summary\"].as_str()?).as_str().to_owned();",
+    ),
+    ("src/ai/news/quarantine.rs", "summary: sanitize(Public::NewsSummary, &item.summary),"),
+    ("src/ai/news/quarantine.rs", "title: sanitize(Public::NewsTitle, &item.title),"),
     ("src/ai/tools/book.rs", "Some(name) => CarrierId::Cms(sanitize(Public::Name, name)),"),
     (
         "src/ai/tools/book.rs",

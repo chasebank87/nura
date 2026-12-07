@@ -159,6 +159,7 @@
     "allow-folder-save",
     "allow-insights-get",
     "allow-insights-members",
+    "allow-insights-narrate",
     "allow-insights-set",
     "allow-link-groups",
     "allow-link-plans",

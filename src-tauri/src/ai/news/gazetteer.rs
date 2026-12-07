@@ -27,6 +27,17 @@ const CARRIERS: &[(&str, &str)] = &[
     ("Blue Shield", "Blue Cross Blue Shield"),
 ];
 
+/// The carrier names tags use, each once, in the list's order. The news quarantine picks from these.
+pub fn carrier_names() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = vec![];
+    for (_, name) in CARRIERS {
+        if !out.contains(name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// Whether `text[at..at + len]` stands alone as a word or phrase.
 fn alone(text: &str, at: usize, len: usize) -> bool {
     let word = |c: char| c.is_alphanumeric();

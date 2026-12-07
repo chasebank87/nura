@@ -1,6 +1,6 @@
 # News quarantine call and the narrated digest
 
-Status: needs-triage
+Status: resolved
 Blocked by: 07, 12, 17
 Phase: 3
 Spec: `spec.md` §4.1, §4.10, §6.1, §8.2, §10.4
@@ -51,3 +51,31 @@ Public news is summarized in a separate call with no tools and no book data. The
 - Open question: §4.10 lists only `{"status"}` returns for actions and says digest actions come from an enum. `create_tasks` as a digest action must still go through ticket 15's confirmation. Confirm that tapping it opens the chat or the dialog, not a direct write.
 
 ## Comments
+
+### 2026-12-07 (agent)
+
+What I built:
+
+- `src/ai/outbound.rs`: real bodies for `Request::DigestNarration(&[DigestFinding], &Routing)` and `Request::NewsQuarantine(&[NewsItem], &Routing)`. Both are chat completions with the user's model, its fallback and the ZDR `provider` block, `stream: false`, no `tools`, a compiled prompt (`NARRATOR`, `SUMMARIZER`), the wire JSON as one user message, and `response_format: {type: "json_schema", json_schema: {strict: true, ...}}`. The narration schema's `finding_id` enum is this run's ids. The quarantine schema requires exactly one entry per item. `Outbound` now records whether the reply streams. `DigestFinding` is now `{finding_id, cells: [Measured], items: [RuleItem]}`.
+- `src/ai/transport.rs` `whole()` reads a `stream: false` reply. `sent::send` uses it for structured bodies, so each call still gets an `ai_egress` row, its reserve and its `ai_usage` spend.
+- `src/ai/structured.rs`: routing that fails closed (a fresh session per call), then build, tripwire, send and parse. It also holds the shared test helpers.
+- `src/ai/news/quarantine.rs`: new government items from the last 30 days, in batches of 10 (`budget::batches`). Rust validates each reply with the closed schema plus `Usps`/`Fips` checks. A failed batch is dropped and remembered (`news_summary.outcome = dropped`), so it isn't paid for twice. KFF items are never summarized. It runs after `market_news_check` while the assistant is on. `market_news` returns the quarantine summary as `RefText` when there is one, else the publisher's summary, and filters by the quarantine's topics.
+- `src/ai/insights/narrate.rs`: `input()` reads each finding's stored releases back through `agg::stored` (released cells only: total, groups on county or carrier dims, unknown). Detector 11 goes as `{finding_id, items: [{source, published, tags: {states, counties}}]}`. `check()` drops an item with an unknown id, a repeated id, or an action outside `insights::allows(detector)`. It turns outreach on detectors 2 and 8 from January 1 to March 31, or an action the finding can't take this week, into `none`. `narrate()` runs only on the narrator device with AI and insights on, and writes `narration` and `narrated_by` to the week's `ai_digest` row. `shown()` builds button labels from local templates and passes headline and why through `figures::bare_numbers`. New command: `insights_narrate`.
+- `records/assistant.rs` (narration columns, `set_narration`), `records/market.rs` (`news_summary` table), `egress.rs` (classes for the new cache table), `privacy.rs` (the reviewed `Outbound` field and four new `sanitize` call sites).
+- Frontend: `Week.narration`, `ranked()` and `narratedHref()` in `card.ts`, `Narrated.svelte` (dotted underline on bare numbers), narrated items on the Today card and the Insights page. The Shell calls `insights_narrate` after the news check.
+
+Tests: `insights::narrate::tests` (7), `news::quarantine::tests` (5), `transport::tests::a_structured_reply_comes_as_one_body`, the updated outbound body test, red-team case 10 rewritten as a full quarantine run, new case 16, the canary sweep on the real narration input, and a bun test for narrated ordering and links.
+
+Choices where the spec was open:
+
+- The open question: `create_tasks` never writes. Its button opens the finding's list on Insights, the same as `open_set`. Creating tasks still goes through ticket 15's confirmed actions in the chat.
+- "A disallowed action is dropped": an action the detector never offers drops the item. The OEP rule and an action the finding can't take this week change the action to `none` instead, so the button goes away and the headline stays.
+- A narration reply that isn't the narration object is stored as `{"items": []}`, so the week isn't billed again. A call that failed (offline, budget) stores nothing and is tried at the next launch.
+- The narration asks the model to write no numbers. Any number it writes anyway is labelled "Nura didn't get this figure from your data."
+- Quarantine `carriers` is an enum of the gazetteer's carrier names, not `CarrierId` handles.
+- `wire.rs`'s bare-field test now treats `Group<…>` as a holder, as it already did `Table`, because `Measured` carries `Vec<Group<u64>>` and `Group` is checked as a wire type of its own. `market_news_check`'s outcome gets `summarized: bool`, which avoids the name clash with `wire::Outcome` in that test.
+- `maxLength`, `minItems` and `minimum` stay in the strict schemas, and Rust checks them again whatever the provider enforces.
+
+- In full-suite runs, `tools::find::tests::turns::after_a_session_no_stored_row_holds_a_rendered_value` failed (`Discarded`) and passed on its own. Another test turning the assistant off was cancelling its turn through `transport::cancel_all`. `agent::tests::Room::turn` now holds the `CANCELS` read lock, as the canary sweep's turns already did.
+
+Left for the owner: a live check that OpenRouter's strict structured outputs accept these schemas on the default ZDR endpoints (ticket 20's eval run). Every test uses the fake transport.

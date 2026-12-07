@@ -6,13 +6,13 @@ use super::{
     fake::{Fake, Script},
     *,
 };
-use crate::ai::outbound::{Request, ToolSet};
+use crate::ai::outbound::{Request, Routing, ToolSet};
 
 /// The body is built by `outbound.rs`; the alias keeps this file from writing its struct name before a brace.
 type Body = Outbound;
 
 fn body() -> Body {
-    Outbound::build(Request::DigestNarration(&[]), &ToolSet::default()).unwrap()
+    Outbound::build(Request::DigestNarration(&[], &Routing::test()), &ToolSet::default()).unwrap()
 }
 
 fn content(text: &str) -> String {
@@ -116,6 +116,34 @@ fn a_200_body_with_an_error_and_no_choices_fails() {
     assert_eq!(call(&fake, 2, Route::Chat(&body())).unwrap(), json!({ "choices": [], "error": null }));
     let fake = Fake::new([Script::body(200, "<html>")]);
     assert_eq!(call(&fake, 3, Route::Key), Err(Failure::Malformed));
+}
+
+#[test]
+fn a_structured_reply_comes_as_one_body() {
+    let completion = json!({
+        "id": "gen-1", "model": "anthropic/claude-haiku-5.5", "provider": "Amazon Bedrock",
+        "choices": [{ "index": 0, "message": { "role": "assistant", "content": "{\"items\":[]}" } }],
+        "usage": { "cost": 0.0002 },
+    });
+    let error = r#"{"error":{"code":502,"message":"Upstream said no"}}"#;
+    let fake = Fake::new([
+        Script::body(200, &completion.to_string()),
+        Script::body(200, error),
+        Script::body(200, "data: {}\n\n"),
+        Script::body(429, r#"{"error":{"code":429}}"#),
+        Script::Fail(Failure::Timeout),
+    ]);
+    let got = whole(&fake, 1, &body());
+    assert_eq!((got.failure, got.text.as_str(), got.started), (None, "{\"items\":[]}", true));
+    assert_eq!(got.chunks, vec![completion]);
+    let got = whole(&fake, 2, &body());
+    assert_eq!(got.failure, Some(Failure::Upstream));
+    assert!(!format!("{got:?}").contains("Upstream said no"));
+    assert_eq!(whole(&fake, 3, &body()).failure, Some(Failure::Malformed));
+    let got = whole(&fake, 4, &body());
+    assert_eq!((got.failure, got.status, got.started), (Some(Failure::Busy), 429, false));
+    assert_eq!(whole(&fake, 5, &body()).failure, Some(Failure::Timeout));
+    assert!(!body().streams(), "a structured body asks for one reply");
 }
 
 #[test]

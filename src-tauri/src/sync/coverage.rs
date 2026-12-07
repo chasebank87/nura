@@ -122,6 +122,11 @@ const NOT_RUN: &[(&str, &str)] = &[
          confirmed action and stores the answer; ai::tools::actions::tests run each action",
     ),
     ("ai_models", "asks openrouter.ai for the model and ZDR lists; no vault access"),
+    (
+        "insights_narrate",
+        "asks openrouter.ai for the week's narration; ai::insights::narrate::tests run `narrate` on a fake \
+         transport, which writes the digest row's narration and narrated_by",
+    ),
 ];
 
 const PHRASE: &str = "orchard teacup sunday";

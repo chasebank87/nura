@@ -1325,9 +1325,9 @@ mod tests {
                         .filter(|l| !l.starts_with("//") && !l.starts_with("#["))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    // A `Num` is a `Cell` with its figure handle. A `Table` is a wire type of `Num`s, checked
-                    // on its own.
-                    for holder in ["Cell", "Num", "Table"] {
+                    // A `Num` is a `Cell` with its figure handle. A `Table` is a wire type of `Num`s and a
+                    // `Group` one of `Cell`s, each checked on its own.
+                    for holder in ["Cell", "Num", "Table", "Group"] {
                         while let Some(at) = kept.find(&format!("{holder}<")) {
                             let open = at + holder.len();
                             let inner = balanced(&kept[open..], '<', '>').len();

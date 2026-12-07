@@ -7,6 +7,7 @@
   import { Toaster } from "$lib/components/ui/sonner";
   import { cmsDownload } from "$lib/plans/api";
   import { news } from "$lib/ai/news";
+  import { insights } from "$lib/insights/api";
   import { launchText } from "$lib/plans/download";
   import QuickLog from "$lib/activities/QuickLog.svelte";
   import { panelMode } from "$lib/ai/copy";
@@ -80,8 +81,13 @@
       if (text) toast.info(text);
       if (done.imported.length > 0) changed.dispatchEvent(new Event("change"));
     }).catch(() => {});
-    // Market news, if the user turned it on on this device. Rust checks only the feeds that are due.
-    void news.check().catch(() => {});
+    // Market news, if the user turned it on on this device. Rust checks only the feeds that are due, and summarizes new
+    // items while the assistant is on. Then the narrator device words this week's digest, once.
+    void news.check().catch(() => {}).finally(() => {
+      void insights.narrate().then((done) => {
+        if (done) changed.dispatchEvent(new Event("change"));
+      }).catch(() => {});
+    });
     void (async () => {
       if (page.url.pathname === "/" && !page.url.search) {
         const last = await call<string | null>("draft_load", { key: "view:last" }).catch(() => null);

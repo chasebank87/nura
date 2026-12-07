@@ -10,8 +10,9 @@
   import { Button } from "$lib/components/ui/button";
   import { Label } from "$lib/components/ui/label";
   import { Switch } from "$lib/components/ui/switch";
-  import { insights, type Chart, type Finding, type Kind, type Week } from "$lib/insights/api";
-  import { EMPTY, href, weekName } from "$lib/insights/card";
+  import { insights, type Chart, type Kind, type Week } from "$lib/insights/api";
+  import { EMPTY, href, narratedHref, ranked, weekName, type Ranked } from "$lib/insights/card";
+  import Narrated from "$lib/insights/Narrated.svelte";
   import SavedInsight from "$lib/insights/SavedInsight.svelte";
 
   const data = new Loaded(insights.get);
@@ -55,7 +56,7 @@
         {:else}
           {@const current = d.current}
           <ul class="grid gap-2">
-            {#each current.findings as f (f.id)}{@render finding(current.week, f)}{/each}
+            {#each ranked(current) as r (r.finding.id)}{@render finding(current.week, r)}{/each}
           </ul>
         {/if}
       </section>
@@ -71,7 +72,7 @@
             <details class="week">
               <summary>{weekName(w.week)}</summary>
               {#if w.findings.length === 0}<p class="mt-2 text-muted-foreground">{EMPTY}</p>{:else}
-                <ul class="mt-2 grid gap-2">{#each w.findings as f (f.id)}{@render finding(w.week, f)}{/each}</ul>
+                <ul class="mt-2 grid gap-2">{#each ranked(w) as r (r.finding.id)}{@render finding(w.week, r)}{/each}</ul>
               {/if}
             </details>
           {/each}
@@ -100,12 +101,26 @@
   {/snippet}
 </Section>
 
-{#snippet finding(week: string, f: Finding)}
+{#snippet finding(week: string, r: Ranked)}
+  {@const f = r.finding}
+  {@const n = r.narrated}
   {@const opened = open.week === week && open.finding === f.id}
+  {@const to = narratedHref(week, r)}
   <li class="item" id="finding-{f.id}">
-    <p>{f.text}</p>
+    {#if n}
+      <p class="font-semibold"><Narrated spans={n.headline} /></p>
+      <p class="text-muted-foreground text-sm"><Narrated spans={n.why} /></p>
+    {:else}
+      <p>{f.text}</p>
+    {/if}
     <div class="flex flex-wrap gap-2">
-      {#if f.actions[0] === "compare_plans" && f.link}
+      {#if n}
+        {#if n.button && to && n.action === "compare_plans"}
+          <Button size="sm" variant="secondary" href={to}>{n.button}</Button>
+        {:else if n.button && to}
+          <Button size="sm" variant="secondary" href={opened ? "/insights" : to} aria-expanded={opened}>{opened ? "Hide the list" : n.button}</Button>
+        {/if}
+      {:else if f.actions[0] === "compare_plans" && f.link}
         <Button size="sm" variant="secondary" href={f.link}>{f.button}</Button>
       {:else if f.set}
         <Button size="sm" variant="secondary" href={opened ? "/insights" : href(week, f)} aria-expanded={opened}>{opened ? "Hide the list" : f.button}</Button>

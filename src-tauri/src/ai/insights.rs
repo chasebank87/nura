@@ -4,7 +4,8 @@
 //! off and no network. Two devices with the same synced data write the same row.
 //!
 //! Each finding's counts also go through the release policy with the digest's own weekly ledger. That is
-//! what a narration call may carry later. Nothing here sends anything.
+//! what the narration call carries (`narrate`), which only the narrator device sends. Nothing else here
+//! sends anything.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,7 +69,7 @@ pub enum Action {
 
 impl Action {
     /// Actions that lead to contacting people about plans.
-    fn outreach(self) -> bool {
+    pub fn outreach(self) -> bool {
         matches!(self, Action::ComparePlans | Action::CreateTasks)
     }
 }
@@ -137,6 +138,28 @@ pub struct Finding {
     pub link: Option<String>,
     /// The counts as the release policy let them out, with the digest's ledger.
     pub released: Vec<Value>,
+    /// The county and plan year to compare plans in, when the finding allows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<Compare>,
+    /// Detector 11's news items, as the narration call may name them: source, date and places only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news: Vec<NewsRef>,
+}
+
+/// Where a finding's plan comparison opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compare {
+    pub county: String,
+    pub year: i32,
+}
+
+/// One news item behind detector 11: its feed, its date and the places its tags name. Never its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewsRef {
+    pub source: String,
+    pub published: String,
+    pub states: Vec<String>,
+    pub counties: Vec<String>,
 }
 
 // ---- What the detectors read ----
@@ -217,7 +240,7 @@ impl<'b> Facts<'b> {
 }
 
 /// "Hamilton County, OH".
-fn county_name(fips: Fips) -> String {
+pub(super) fn county_name(fips: Fips) -> String {
     counties::find(&fips.to_string())
         .map_or_else(|| fips.to_string(), |(name, state)| format!("{name}, {state}"))
 }
@@ -397,18 +420,40 @@ struct Draft {
     /// The county to compare plans in, for `compare_plans`.
     compare: Option<(Fips, i32)>,
     released: Vec<Value>,
+    news: Vec<NewsRef>,
+}
+
+/// Every action a detector can offer, whatever the week. A narration item that names another is dropped.
+pub fn allows(detector: Detector) -> &'static [Action] {
+    match detector {
+        Detector::CarrierConcentration | Detector::ConsentAndScope | Detector::EventReturn => {
+            &[Action::OpenSet]
+        }
+        Detector::RenewalExposure => &[Action::OpenSet, Action::ComparePlans, Action::CreateTasks],
+        Detector::TurningSixtyFive | Detector::Lapses | Detector::FollowUpBacklog => {
+            &[Action::OpenSet, Action::CreateTasks]
+        }
+        Detector::Calendar => &[Action::OpenSet, Action::OpenCalendar, Action::CreateTasks],
+        Detector::NewTopRatedPlans => &[Action::ComparePlans],
+        Detector::MarketShifts | Detector::FederalRules => &[Action::OpenSource],
+    }
+}
+
+/// Whether a day is in the MA Open Enrollment Period, January 1 to March 31, when detectors 2 and 8 offer no
+/// outreach (spec §10.4).
+pub fn outreach_limited(detector: Detector, day: NaiveDate) -> bool {
+    day.month() <= MA_OEP.1.0 && matches!(detector, Detector::RenewalExposure | Detector::Calendar)
 }
 
 /// From January 1 to March 31, detectors 2 and 8 lose their outreach actions (spec §10.4).
 fn allowed(detector: Detector, actions: Vec<Action>, day: NaiveDate) -> Vec<Action> {
-    let oep = day.month() <= MA_OEP.1.0;
-    let limited = oep && matches!(detector, Detector::RenewalExposure | Detector::Calendar);
+    let limited = outreach_limited(detector, day);
     let kept: Vec<Action> = actions.into_iter().filter(|a| !(limited && a.outreach())).collect();
     if kept.is_empty() { vec![Action::None] } else { kept }
 }
 
 /// The button's label for a finding's first action, from local templates.
-fn button(action: Action, set: Option<&Members>, compare: Option<(Fips, i32)>) -> String {
+pub(super) fn button(action: Action, set: Option<&Members>, compare: Option<(Fips, i32)>) -> String {
     let n = set.map_or(0, |s| s.ids.len());
     match action {
         Action::OpenSet => match set.map(|s| s.kind) {
@@ -449,6 +494,8 @@ fn finish(detector: Detector, draft: Draft, day: NaiveDate) -> Finding {
         set: draft.set,
         actions,
         released: draft.released,
+        compare: draft.compare.map(|(fips, year)| Compare { county: fips.to_string(), year }),
+        news: draft.news,
         detector,
         id,
     }
@@ -508,6 +555,7 @@ fn carrier_concentration(f: &Facts, r: &mut Releaser) -> Option<Draft> {
         actions: vec![Action::OpenSet],
         compare: None,
         released,
+        news: vec![],
     })
 }
 
@@ -674,6 +722,7 @@ fn renewal_exposure(db: &Connection, f: &Facts, r: &mut Releaser) -> Result<Opti
         actions: vec![Action::OpenSet, Action::ComparePlans, Action::CreateTasks],
         compare,
         released,
+        news: vec![],
     }))
 }
 
@@ -714,6 +763,7 @@ fn turning_65(f: &Facts, r: &mut Releaser) -> Option<Draft> {
         actions: vec![Action::OpenSet, Action::CreateTasks],
         compare: None,
         released,
+        news: vec![],
     })
 }
 
@@ -762,6 +812,7 @@ fn lapses(f: &Facts, r: &mut Releaser) -> Option<Draft> {
         actions: vec![Action::OpenSet, Action::CreateTasks],
         compare: None,
         released,
+        news: vec![],
     })
 }
 
@@ -826,6 +877,7 @@ fn follow_up_backlog(f: &Facts, r: &mut Releaser) -> Option<Draft> {
         actions: vec![Action::OpenSet, Action::CreateTasks],
         compare: None,
         released,
+        news: vec![],
     })
 }
 
@@ -886,6 +938,7 @@ fn consent_and_scope(f: &Facts, r: &mut Releaser) -> Option<Draft> {
         actions: vec![Action::OpenSet],
         compare: None,
         released,
+        news: vec![],
     })
 }
 
@@ -947,6 +1000,7 @@ fn event_return(f: &Facts, r: &mut Releaser) -> Option<Draft> {
         actions: vec![Action::OpenSet],
         compare: None,
         released,
+        news: vec![],
     })
 }
 
@@ -1009,7 +1063,16 @@ fn calendar(f: &Facts, r: &mut Releaser) -> Option<Draft> {
             vec![Action::OpenSet, Action::OpenCalendar, Action::CreateTasks],
         )
     };
-    Some(Draft { text: parts.join(" "), figures, chart: None, set, actions, compare: None, released })
+    Some(Draft {
+        text: parts.join(" "),
+        figures,
+        chart: None,
+        set,
+        actions,
+        compare: None,
+        released,
+        news: vec![],
+    })
 }
 
 /// Detector 9: Plans rated 4.5 stars or more that are new in the book's counties in the newest loaded plan
@@ -1082,6 +1145,7 @@ fn new_top_rated_plans(db: &Connection, f: &Facts) -> Result<Option<Draft>> {
         actions: vec![Action::ComparePlans],
         compare: top.map(|c| (c, year)),
         released,
+        news: vec![],
     }))
 }
 
@@ -1141,6 +1205,7 @@ fn market_shifts(market: Option<&Cache>, f: &Facts) -> Result<Option<Draft>> {
         actions: vec![Action::OpenSource],
         compare: None,
         released,
+        news: vec![],
     }))
 }
 
@@ -1166,6 +1231,15 @@ fn federal_rules(market: Option<&Cache>, f: &Facts) -> Result<Option<Draft>> {
         return Ok(None);
     }
     let n = items.len();
+    let news = items
+        .iter()
+        .map(|i| NewsRef {
+            source: i.source.clone(),
+            published: i.published.to_string(),
+            states: i.tags.states.clone(),
+            counties: i.tags.counties.clone(),
+        })
+        .collect();
     let mut by: BTreeMap<String, i64> = BTreeMap::new();
     for item in &items {
         let source = if item.source == "federal_register" { "Federal Register" } else { "CMS newsroom" };
@@ -1189,6 +1263,7 @@ fn federal_rules(market: Option<&Cache>, f: &Facts) -> Result<Option<Draft>> {
         actions: vec![Action::OpenSource],
         compare: None,
         released,
+        news,
     }))
 }
 
@@ -1257,6 +1332,9 @@ pub fn ensure(db: &mut Connection, folder: Option<&Path>, today: NaiveDate) -> R
 pub struct WeekView {
     pub week: String,
     pub findings: Vec<Finding>,
+    /// The narrator device's ranked headlines, once it sent them and they synced here. Without them the
+    /// findings' template text is the digest.
+    pub narration: Option<Vec<narrate::Worded>>,
 }
 
 /// What the Insights page and the Today card show.
@@ -1270,8 +1348,9 @@ pub struct Insights {
 }
 
 fn view(week: assistant::Week) -> Result<WeekView> {
-    let findings = serde_json::from_value(week.findings).map_err(|_| AppError::Storage)?;
-    Ok(WeekView { week: week.week, findings })
+    let findings: Vec<Finding> = serde_json::from_value(week.findings).map_err(|_| AppError::Storage)?;
+    let narration = week.narration.as_ref().and_then(|n| narrate::shown(n, &findings));
+    Ok(WeekView { week: week.week, findings, narration })
 }
 
 /// How many earlier digests the page lists.
@@ -1352,6 +1431,8 @@ pub fn ready(db: &Connection, today: NaiveDate) -> Result<Option<(String, i64)>>
         .filter(|d| d.findings.as_array().is_some_and(|f| !f.is_empty()))
         .map(|d| (d.week, d.created_at)))
 }
+
+pub mod narrate;
 
 #[cfg(test)]
 mod tests;

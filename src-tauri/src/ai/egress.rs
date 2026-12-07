@@ -601,8 +601,8 @@ pub const TABLES: &[Table] = &[
 ];
 
 /// The tables of the public market cache (spec §5.4), a separate file outside the vault. Everything in it is
-/// public: feed items, CMS's published files and the fetch state of public addresses. Every column is
-/// `Reference`.
+/// public: feed items, the news quarantine's summaries of them, CMS's published files and the fetch state of
+/// public addresses. Every column is `Reference`.
 pub const CACHE_TABLES: &[(&str, &[&str])] = &[
     ("feed", &["feed", "release", "checked", "succeeded", "failures", "failing_since"]),
     ("fetched", &["address", "etag", "modified"]),
@@ -623,6 +623,7 @@ pub const CACHE_TABLES: &[(&str, &[&str])] = &[
             "contracts",
         ],
     ),
+    ("news_summary", &["url", "outcome", "summary", "topics", "states", "counties", "carriers", "at"]),
     (
         "cms_market_enrollment",
         &["month", "state", "county_fips", "contract", "organization", "parent", "plan_type", "enrolled"],

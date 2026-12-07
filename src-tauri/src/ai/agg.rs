@@ -550,6 +550,55 @@ pub fn public<T: Figure>(value: T) -> Cell<T> {
     Cell::released(Some(value))
 }
 
+/// A cell this policy released and the digest stored, read back for the narration call: a whole number as
+/// it was, `{"lt": 11}` as hidden. Anything else is no cell. The digest row holds only what `release` and
+/// `public` wrote, so nothing new is let out here.
+pub fn stored_cell(value: &Value) -> Option<Cell<u64>> {
+    match value {
+        Value::Number(n) => n.as_u64().map(|n| Cell::released(Some(n))),
+        Value::Object(map) if map.len() == 1 && map.get("lt") == Some(&json!(UNDER)) => {
+            Some(Cell::released(None))
+        }
+        _ => None,
+    }
+}
+
+/// A stored group's dims, read back: the county and carrier dims the digest groups by. A group on any other
+/// dim, or a carrier the agent labelled, isn't read back.
+fn stored_dim(value: &Value) -> Option<Dim> {
+    use super::wire::{CarrierId, Fips, Public, sanitize};
+    let map = value.as_object().filter(|m| m.len() == 1)?;
+    let (key, inner) = map.iter().next()?;
+    match key.as_str() {
+        "county" => Fips::parse(inner.as_str()?).map(Dim::County),
+        "carrier" if inner == "other" => Some(Dim::Carrier(CarrierId::Other)),
+        "carrier" => {
+            let name = inner["cms"]["text"].as_str()?;
+            Some(Dim::Carrier(CarrierId::Cms(sanitize(Public::Name, name))))
+        }
+        _ => None,
+    }
+}
+
+/// A stored release's data, read back: its groups, its total and its unknown cell. A public count stored
+/// under its own name, such as `counties`, is its total. `None` when there is no total to read.
+pub fn stored(data: &Value) -> Option<Breakdown<u64>> {
+    let map = data.as_object()?;
+    let total = ["total", "counties", "items"].iter().find_map(|k| map.get(*k).and_then(stored_cell))?;
+    let groups = map
+        .get("cells")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let at: Option<Vec<Dim>> = g["at"].as_array()?.iter().map(stored_dim).collect();
+            Some(Group { at: at?, value: stored_cell(&g["value"])? })
+        })
+        .collect();
+    let unknown = map.get("unknown").and_then(stored_cell);
+    Some(Breakdown { cells: groups, total, unknown })
+}
+
 /// A public CMS count that CMS itself left blank, because 10 or fewer people are behind it (spec §8.1). It
 /// goes as under 11, the way CMS publishes it, and never as a guess.
 pub fn cms_blank<T: Figure>() -> Cell<T> {
