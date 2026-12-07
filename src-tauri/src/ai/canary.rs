@@ -47,6 +47,7 @@ pub const SWEPT: &[&str] = &[
     "export_list",
     "export_mailing",
     "export_report_pdf",
+    "draft_message",
     "create_tasks",
 ];
 

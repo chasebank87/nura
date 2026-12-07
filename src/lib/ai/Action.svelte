@@ -6,6 +6,8 @@
   import { asError, call, explain } from "$lib/app/call";
   import { Button } from "$lib/components/ui/button";
   import * as Dialog from "$lib/components/ui/dialog";
+  import Drafts from "./Drafts.svelte";
+  import { draftRequest } from "./draft";
   import { CHECK_FIRST, NOT_SENT, canConfirm, confirmLabel, effect as effectLine, group, leftOut, leftOutLine, quickLog, reasonLabel, saveCall, title, type Pending } from "./action";
 
   type Member = { id: string; label: string };
@@ -69,14 +71,14 @@
   {@const included = names.included ?? []}
   {@const check = names.check_first ?? []}
   <Dialog.Root bind:open={() => pending !== null, (open) => { if (!open) void answer(false); }}>
-    <Dialog.Content class="action sm:max-w-lg" aria-describedby="{uid}-effect">
+    <Dialog.Content class="action {p.tool === 'draft_message' ? 'sm:max-w-2xl' : 'sm:max-w-lg'}" aria-describedby="{uid}-effect">
       <Dialog.Header>
         <Dialog.Title>{title(p.tool)}</Dialog.Title>
         <Dialog.Description id="{uid}-effect">{effectLine(p)}</Dialog.Description>
       </Dialog.Header>
       {#if included.length}
         <details class="group" open={included.length <= 5}>
-          <summary>{p.tool === "create_tasks" || p.tool === "export_mailing" ? "Included" : "In this list"} <span class="count">{group(p, "included").length}</span></summary>
+          <summary>{["create_tasks", "export_mailing", "draft_message"].includes(p.tool) ? "Included" : "In this list"} <span class="count">{group(p, "included").length}</span></summary>
           <ul>{#each included as m (m.id)}<li>{m.label}</li>{/each}</ul>
         </details>
       {/if}
@@ -95,6 +97,10 @@
           <p class="text-muted-foreground text-sm">They may be in an enrollment period. Nothing is added for them.</p>
           <ul>{#each check as m (m.id)}<li>{m.label}</li>{/each}</ul>
         </section>
+      {/if}
+      {#if p.tool === "draft_message"}
+        {@const request = draftRequest(p.file)}
+        {#if request && request.ids.length}<Drafts {request} />{/if}
       {/if}
       {#if p.groups.length}<p class="text-muted-foreground text-xs">{NOT_SENT}</p>{/if}
       {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}

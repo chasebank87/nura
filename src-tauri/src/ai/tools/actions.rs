@@ -38,6 +38,7 @@ use crate::{
             Contact, Coverage, Gate, Hold, Intent, MA_OEP, Oep, contact_gate, oep_guard, oep_themed,
         },
         handles::{HandleError, HandleMap, Set, Target},
+        lint,
         outbound::Sent,
         project,
         wire::{Period, Prefix, wire_types},
@@ -110,6 +111,18 @@ pub const TASK_REASONS: &[Reason] = &[
 /// The groups of a mailing preview.
 pub const MAIL_REASONS: &[Reason] =
     &[Reason::DoNotContact, Reason::Channel, Reason::Unknown, Reason::Unverified, Reason::Denied];
+
+/// The groups of a draft preview. A draft is never a duplicate: nothing is written.
+pub const DRAFT_REASONS: &[Reason] = &[
+    Reason::DoNotContact,
+    Reason::Channel,
+    Reason::Unknown,
+    Reason::Unverified,
+    Reason::Denied,
+    Reason::CheckFirst,
+    Reason::Oep,
+    Reason::FormerMember,
+];
 
 /// Who is included and who is left out, each as a set and a count.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -536,6 +549,75 @@ fn mailing_now(db: &Connection, conversation: &str, w: &Waiting) -> Result<Group
     }
     for id in members(db, &map, w.preview["included"]["set"].as_str())? {
         groups.put(&id, mail_place(db, &id)?);
+    }
+    Ok(groups)
+}
+
+// MARK: draft_message
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftArgs {
+    target: String,
+    channel: lint::Channel,
+    purpose: lint::Purpose,
+    template: String,
+}
+
+/// Where one person goes for a draft: `contact_gate` on the draft's channel (a letter as mail) with the
+/// intent its purpose maps to, then `oep_guard` for today. The renderer checks both again.
+fn draft_place(db: &Connection, id: &str, a: &DraftArgs, today: NaiveDate) -> Result<Placed> {
+    let Some(person) = Contact::read(db, id)? else { return Ok(Placed::Gone) };
+    let intent = a.purpose.intent();
+    let gate = gate_of(contact_gate(&person, intent, Some(a.channel.contact()), None));
+    if gate != Placed::In {
+        return Ok(gate);
+    }
+    Ok(match oep_guard(today, intent, None, &Coverage::read(db, id)?) {
+        Oep::Removed(_) => Placed::Out(Reason::Oep),
+        Oep::CheckFirst(_) => Placed::Out(Reason::CheckFirst),
+        Oep::Pass => Placed::In,
+    })
+}
+
+fn draft_args(input: Value) -> std::result::Result<DraftArgs, Code> {
+    let a = args::<DraftArgs>(input).ok_or(Code::InvalidInput)?;
+    if !lint::template_ok(&a.template) {
+        return Err(Code::InvalidInput);
+    }
+    Ok(a)
+}
+
+fn draft_message(ctx: &Ctx, input: Value) -> Result<Sent> {
+    let a = match draft_args(input) {
+        Ok(a) => a,
+        Err(code) => return refuse(code),
+    };
+    let target = match target_of(ctx.db(), &ctx.map, &a.target, Prefix::Person) {
+        Ok(target) => target,
+        Err(code) => return refuse(code),
+    };
+    let mut groups = Groups::new("draft_message", Prefix::Person, DRAFT_REASONS, &target);
+    for id in dedup(&target.ids) {
+        groups.put(&id, draft_place(ctx.db(), &id, &a, ctx.today)?);
+    }
+    Ok(Sent::of(&Answer { status: Status::Ready, split: Some(split(ctx, &groups, false)?) }))
+}
+
+/// The drafts as they stand on Done: the people the dialog showed as included that both checks still
+/// allow. Nothing is written; Nura never sends.
+fn drafts_now(db: &Connection, conversation: &str, w: &Waiting, today: NaiveDate) -> Result<Groups> {
+    let map = HandleMap::new(conversation);
+    let a = draft_args(w.args.clone()).map_err(|_| AppError::Storage)?;
+    let target = target_of(db, &map, &a.target, Prefix::Person).map_err(|_| AppError::NotFound)?;
+    let mut groups = Groups::new("draft_message", Prefix::Person, DRAFT_REASONS, &target);
+    for reason in DRAFT_REASONS {
+        for id in members(db, &map, w.preview["left_out_by_reason"][reason.name()]["set"].as_str())? {
+            groups.put(&id, Placed::Out(*reason));
+        }
+    }
+    for id in members(db, &map, w.preview["included"]["set"].as_str())? {
+        groups.put(&id, draft_place(db, &id, &a, today)?);
     }
     Ok(groups)
 }
@@ -1012,6 +1094,14 @@ pub fn pending(db: &Connection, conversation: &str, w: &Waiting, today: NaiveDat
             file = Some(wanted);
         }
         "export_report_pdf" => file = Some(report_of(w.args.clone(), today).map_err(fail)?),
+        "draft_message" => {
+            from_preview(DRAFT_REASONS, &mut groups)?;
+            // The page asks the renderer, outside `src/ai/`, to fill in and lint a draft for each of them.
+            let a = draft_args(w.args.clone()).map_err(fail)?;
+            file = Some(json!({
+                "ids": groups[0].ids, "channel": a.channel, "purpose": a.purpose, "template": a.template,
+            }));
+        }
         "save_insight" => {
             insight_of(db, &map, w.args.clone()).map_err(fail)?;
         }
@@ -1033,6 +1123,7 @@ pub fn apply(
     db: &mut Connection,
     conversation: &str,
     w: &Waiting,
+    today: NaiveDate,
     alive: &dyn Fn() -> bool,
 ) -> Result<Applied> {
     if !alive() {
@@ -1051,6 +1142,7 @@ pub fn apply(
             Ok(Applied { groups: None, batch: Some(receipt.batch) })
         }
         "export_mailing" => Ok(Applied { groups: Some(mailing_now(db, conversation, w)?), batch: None }),
+        "draft_message" => Ok(Applied { groups: Some(drafts_now(db, conversation, w, today)?), batch: None }),
         _ => Ok(Applied::default()),
     }
 }
@@ -1136,6 +1228,35 @@ pub const CREATE_TASKS: Tool = Tool {
     },
     output: || answer_output(TASK_REASONS),
     run: create_tasks,
+};
+
+pub const DRAFT_MESSAGE: Tool = Tool {
+    name: "draft_message",
+    phase: 2,
+    read_only: false,
+    open_world: false,
+    mcp: Mcp::No,
+    needs: &["find"],
+    input: || {
+        s::record(&[
+            ("target", target(&["s", "p"], true)),
+            ("channel", s::one_of(&["email", "letter", "call_prep"])),
+            (
+                "purpose",
+                s::one_of(&[
+                    "educational",
+                    "event_invite_educational",
+                    "event_invite_marketing",
+                    "plan_information",
+                    "service",
+                    "follow_up",
+                ]),
+            ),
+            ("template", plain(2000)),
+        ])
+    },
+    output: || answer_output(DRAFT_REASONS),
+    run: draft_message,
 };
 
 pub const SAVE_INSIGHT: Tool = Tool {

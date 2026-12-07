@@ -796,6 +796,9 @@ fn example(tool: &str) -> &'static str {
         "create_tasks" => {
             r#"{"target":"{s}","title":"Synthetic sweep check-in","due":"2027-02-10","purpose":"follow_up","channel":"call"}"#
         }
+        "draft_message" => {
+            r#"{"target":"{s}","channel":"email","purpose":"educational","template":"Hi {first_name}, a note on Medicare basics."}"#
+        }
         "save_insight" => r#"{"title":"Leads rose this month","body":"More leads came in.","refs":["{s}"]}"#,
         "log_activity" => {
             r#"{"target":"{p}","type":"{s}#1","day":"today","follow_up":{"due":"2027-01-05","purpose":"service"}}"#

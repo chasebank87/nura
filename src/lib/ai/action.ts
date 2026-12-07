@@ -2,6 +2,7 @@
 // and the page names them from the vault on this device. Nothing here goes to the model, which only learns whether the
 // user confirmed. No Svelte, so the tests can check every line.
 import { day } from "../app/format";
+import { draftEffect, type DraftChannel } from "./draft";
 
 export type Tool =
   | "create_tasks"
@@ -11,7 +12,8 @@ export type Tool =
   | "reschedule_tasks"
   | "export_list"
   | "export_mailing"
-  | "export_report_pdf";
+  | "export_report_pdf"
+  | "draft_message";
 
 /** A group of records by id: who gets the task, or who is left out for one reason. */
 export type Group = { group: string; kind: string; ids: string[] };
@@ -80,6 +82,7 @@ export function title(tool: Tool): string {
     export_list: "Save a list",
     export_mailing: "Save a mailing list",
     export_report_pdf: "Save a report",
+    draft_message: "Review drafts",
   }[tool];
 }
 
@@ -94,6 +97,7 @@ export function confirmLabel(tool: Tool): string {
     export_list: "Save file",
     export_mailing: "Save file",
     export_report_pdf: "Save file",
+    draft_message: "Done",
   }[tool];
 }
 
@@ -129,6 +133,8 @@ export function effect(p: Pending): string {
       return n
         ? `Saves a mailing list of ${people(n)} as a CSV file. People with no address are left out of the file.`
         : "No one in this list allows mail.";
+    case "draft_message":
+      return draftEffect(a.channel as DraftChannel, n);
     case "export_report_pdf": {
       const f = p.file ?? {};
       return `Saves the ${REPORT[String(f.report)] ?? "report"} report for ${day(String(f.from), "long")} to ${day(String(f.to), "long")} as a PDF. You choose where.`;
@@ -138,7 +144,7 @@ export function effect(p: Pending): string {
 
 /** Whether Confirm can do anything. An empty task or file list has nothing to confirm. */
 export function canConfirm(p: Pending): boolean {
-  if (["create_tasks", "complete_tasks", "reschedule_tasks", "export_list", "export_mailing"].includes(p.tool)) return group(p, "included").length > 0;
+  if (["create_tasks", "complete_tasks", "reschedule_tasks", "export_list", "export_mailing", "draft_message"].includes(p.tool)) return group(p, "included").length > 0;
   return true;
 }
 

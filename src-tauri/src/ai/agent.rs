@@ -1164,7 +1164,8 @@ pub fn answer(
     if !alive() {
         return Err(AppError::Locked);
     }
-    let applied = if confirmed { actions::apply(db, conversation, &w, alive)? } else { Default::default() };
+    let applied =
+        if confirmed { actions::apply(db, conversation, &w, today, alive)? } else { Default::default() };
     let batch = Batch::begin(db, "Nura")?;
     let result = if confirmed {
         let ctx = Ctx::new(&batch, conversation, &w.id, today)?;

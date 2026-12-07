@@ -1386,21 +1386,21 @@ fn area_input() -> Value {
         ("op", s::one_of(&["max", "min", "is"])),
         ("value", json!({ "anyOf": [s::number(), s::one_of(&["yes", "no", "none", "not_covered"])] })),
     ]);
-    let common = |place: (&'static str, Value)| {
-        s::object(
-            &[
-                place.clone(),
-                ("year", s::year()),
-                ("filters", filters.clone()),
-                ("figure_filters", s::array(figure_filter.clone(), 3)),
-                ("columns", s::array(figure_key_schema(), 6)),
-                ("sort", figure_key_schema()),
-                ("limit", s::integer(1, MOST as i64)),
-            ],
-            &[place.0, "year"],
-        )
-    };
-    json!({ "oneOf": [common(("county_fips", s::fips())), common(("zip", s::handle("z")))] })
+    // One object, not a `oneOf` of two: the figure keys appear once, which keeps every request about 2 KB
+    // smaller. Exactly one of `county_fips` and `zip` is checked in `place`.
+    s::object(
+        &[
+            ("county_fips", s::fips()),
+            ("zip", s::handle("z")),
+            ("year", s::year()),
+            ("filters", filters),
+            ("figure_filters", s::array(figure_filter, 3)),
+            ("columns", s::array(figure_key_schema(), 6)),
+            ("sort", figure_key_schema()),
+            ("limit", s::integer(1, MOST as i64)),
+        ],
+        &["year"],
+    )
 }
 
 fn area_output() -> Value {
@@ -1594,6 +1594,20 @@ fn under_three(stored: &Stored) -> Option<bool> {
         "stars" => stored.low.map(|tenths| tenths < 30),
         "none" => Some(false),
         _ => None,
+    }
+}
+
+/// Whether CMS flags a plan low-performing, by its contract-plan-segment id, for the draft lint. A plan the
+/// local CMS data doesn't hold is `Unknown`.
+pub fn low_performing_id(db: &rusqlite::Connection, year: u16, id: &str) -> Result<LowPerforming> {
+    let mut parts = id.trim().split('-').map(str::to_owned);
+    let (Some(contract), Some(plan_no)) = (parts.next(), parts.next()) else {
+        return Ok(LowPerforming::Unknown);
+    };
+    let key: Key = [contract, plan_no, parts.next().unwrap_or_else(|| "000".into())];
+    match plan(db, year, &key)? {
+        Some(found) => low_performing(db, &found),
+        None => Ok(LowPerforming::Unknown),
     }
 }
 

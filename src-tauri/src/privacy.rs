@@ -596,7 +596,15 @@ fn only_the_outbound_file_makes_an_outbound_body() {
 }
 
 /// Names that reach the token renderer, which reads record values for the screen (`tools.md` §3.4).
-const RENDERER_WORDS: &[&str] = &["render_token", "ai_render_token", "render_show", "ai_show("];
+const RENDERER_WORDS: &[&str] = &[
+    "render_token",
+    "ai_render_token",
+    "render_show",
+    "ai_show(",
+    "render_draft",
+    "ai_draft_render",
+    "ai_draft_check",
+];
 
 /// Each file under `src/ai/` that names the renderer in its code. Comments may point to it.
 fn calls_the_renderer(files: &[(String, String)]) -> Vec<String> {

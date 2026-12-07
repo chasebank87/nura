@@ -738,6 +738,27 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("ai_show_chart", records::render_token::ai_show_chart(st(), talk.clone(), "ch_abcdef".into()));
     run.any("ai_insight_charts", records::render_token::ai_insight_charts(st(), "no-insight".into()));
     run.ok("ai_labels", records::render_token::ai_labels(st(), "customer".into(), vec![ann.clone()]));
+    {
+        use crate::ai::lint::{Channel, Purpose};
+        use records::render_draft as drafts;
+        run.ok("ai_draft_details", drafts::ai_draft_details(st()));
+        let agent =
+            drafts::Agent { name: "Pat Agent".into(), phone: "513-555-0142".into(), ..Default::default() };
+        run.write("ai_draft_agent_set", drafts::ai_draft_agent_set(st(), agent));
+        run.write("ai_tpmo_set", drafts::ai_tpmo_set(st(), "39061".into(), 3, 12, false));
+        let request = drafts::Request {
+            ids: vec![ann.clone()],
+            channel: Channel::Letter,
+            purpose: Purpose::Service,
+            template: "Hi {first_name}.".into(),
+        };
+        run.ok("ai_draft_render", drafts::ai_draft_render(st(), request));
+        run.any(
+            "ai_draft_check",
+            drafts::ai_draft_check(st(), ann.clone(), Channel::Letter, Purpose::Service, "Hi.".into(), None),
+        );
+        run.write("ai_tpmo_remove", drafts::ai_tpmo_remove(st(), "39061".into()));
+    }
     run.ok("ai_prefs_get", ai::prefs::ai_prefs_get(st()));
     run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));
     run.ok("ai_checklist_set", ai::prefs::ai_checklist_set(st(), vec!["zdr_only".into()]));

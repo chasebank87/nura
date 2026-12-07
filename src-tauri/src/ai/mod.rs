@@ -31,6 +31,7 @@ pub mod figures;
 pub mod handles;
 pub mod insights;
 pub mod key;
+pub mod lint;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;

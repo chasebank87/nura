@@ -482,7 +482,7 @@ fn undo_after_a_confirmed_create_tasks_removes_all_its_tasks_in_one_step() {
     let s = set_of(&mut db, &talk, &ids("c", 5));
     propose(&mut db, &talk, "create_tasks", tasks_args(&s, "follow_up", Some("call"), "2027-05-10"));
     let w = waiting(&db, TOOLS, &talk).unwrap().unwrap();
-    let applied = apply(&mut db, &talk, &w, &|| true).unwrap();
+    let applied = apply(&mut db, &talk, &w, today(), &|| true).unwrap();
     assert_eq!(open(&db).len(), 5);
     records::undo(&mut db, &applied.batch.unwrap()).unwrap();
     assert!(open(&db).is_empty());
@@ -793,4 +793,154 @@ fn golden_12_find_then_create_tasks_waits_shows_who_is_left_out_and_writes_exact
     assert!(!body.contains("Invented"), "no name is sent");
     assert!(!body.contains("Check in") && body.contains("tg_"), "the title goes back as its task group");
     assert_eq!(agent::PHASE, 2, "actions are offered from phase 2");
+}
+
+// MARK: draft_message
+
+/// A lead turning 65 in January 2027 who allows email and mail, in Hamilton County, OH.
+fn lead(batch: &Batch, id: &str, permission: &str, channels: &str) {
+    batch
+        .create(
+            "customer",
+            row! {
+                "id" => id, "first_name" => format!("Invented{id}"), "last_name" => "Lead", "status" => "lead",
+                "birth_date" => "1962-01-15", "county_fips" => "39061", "permission" => permission,
+                "permission_channels" => channels,
+                "permission_date" => (permission == "granted").then_some("2026-01-05"),
+                "permission_source" => (permission == "granted").then_some("Signed card"),
+            },
+        )
+        .unwrap();
+}
+
+/// What the page asks the renderer for, from the dialog.
+fn drafts_of(db: &Connection, talk: &str) -> records::render_draft::Drafts {
+    let p = pending(db, TOOLS, talk, today()).unwrap().unwrap();
+    let request = serde_json::from_value(p.file.unwrap()).unwrap();
+    records::render_draft::render(db, &request, today()).unwrap()
+}
+
+#[test]
+fn draft_message_takes_only_its_placeholders_and_never_a_token() {
+    let mut db = vault(|b| lead(b, "l00", "granted", r#"["email"]"#));
+    let talk = conversation(&mut db);
+    let s = set_of(&mut db, &talk, &["l00".to_owned()]);
+    let args = |template: &str| json!({ "target": s, "channel": "email", "purpose": "educational", "template": template });
+    for bad in ["Hi {name}", "Hi {compared_plans}", "Hi ⟦p_abcdef⟧", "Hi {first_name"] {
+        assert_eq!(propose(&mut db, &talk, "draft_message", args(bad))["error"], "invalid_input", "{bad}");
+    }
+    let out = propose(&mut db, &talk, "draft_message", args("Hi {first_name}"));
+    assert_eq!(out["status"], "ready");
+}
+
+#[test]
+fn draft_message_leaves_out_who_the_gate_refuses_on_its_channel() {
+    let mut db = vault(|b| {
+        lead(b, "l00", "granted", r#"["email","mail"]"#);
+        lead(b, "l01", "granted", r#"["email"]"#);
+        lead(b, "l02", "unknown", "[]");
+    });
+    records::render_draft::set_count(&mut db, "39061", 3, 12, false).unwrap();
+    let talk = conversation(&mut db);
+    let s = set_of(&mut db, &talk, &ids("l", 3));
+    let args =
+        json!({ "target": s, "channel": "letter", "purpose": "follow_up", "template": "Hi {first_name}." });
+    let out = propose(&mut db, &talk, "draft_message", args);
+    assert_eq!(count(&out, "included"), json!({ "lt": 11 }));
+    let groups = shown(&db, &talk);
+    assert_eq!(groups["included"], ["l00"]);
+    assert_eq!(groups["channel"], ["l01"]);
+    assert_eq!(groups["unknown"], ["l02"]);
+    let drafts = drafts_of(&db, &talk);
+    assert_eq!(drafts.drafts.iter().map(|d| d.customer.as_str()).collect::<Vec<_>>(), ["l00"]);
+    // A permission revoked before Done is counted where it falls now.
+    let b = Batch::begin(&mut db, "Change").unwrap();
+    b.update("customer", "l00", &row! { "permission_channels" => r#"["email"]"# }, None).unwrap();
+    b.commit(None).unwrap();
+    let w = waiting(&db, TOOLS, &talk).unwrap().unwrap();
+    let now = apply(&mut db, &talk, &w, today(), &|| true).unwrap().groups.unwrap();
+    assert!(now.included.is_empty());
+    assert_eq!(now.out(Reason::Channel), ["l01", "l00"], "l00 joins on Done");
+    assert_eq!(confirm(&mut db, &talk)["status"], "confirmed");
+}
+
+#[test]
+fn golden_13_an_educational_email_keeps_placeholders_and_gets_the_disclaimer_and_opt_out() {
+    let mut db = vault(|b| {
+        for id in ids("l", 12) {
+            lead(b, &id, "granted", r#"["email"]"#);
+        }
+    });
+    records::render_draft::set_count(&mut db, "39061", 3, 12, false).unwrap();
+    let template = "Hi {first_name}, you turn 65 soon. I'm {agent_name}, and I can walk you through how Medicare \
+                    Part A and Part B work, with no obligation. Call me at {agent_phone}.";
+    let room = Room::new(db);
+    let t = Scripted::new(vec![
+        play("zdr"),
+        play("models"),
+        calls("turning_65", json!({ "months_ahead": 3 })),
+        calls(
+            "draft_message",
+            json!({ "target": "{{s}}", "channel": "email", "purpose": "educational", "template": template }),
+        ),
+        says("The drafts are ready for you to review."),
+    ]);
+    let (talk, end) = room.ask(&t, None, "Draft an email to my turning-65 prospects about Medicare basics.");
+    assert_eq!(end, End::Waiting);
+    let body = t.chats()[1].to_string();
+    assert!(body.contains("\"tool_calls\"") || body.contains("draft_message"), "{body}");
+    assert!(
+        body.contains("{first_name}") && body.contains("{agent_phone}"),
+        "the template keeps its placeholders"
+    );
+    assert!(!body.contains("Invented"), "no name is sent");
+    {
+        let db = room.db.lock().unwrap();
+        records::settings::set(&db, records::render_draft::AGENT_NAME, "Pat Agent").unwrap();
+        records::settings::set(&db, records::render_draft::AGENT_PHONE, "513-555-0142").unwrap();
+        let drafts = drafts_of(&db, &talk);
+        assert!(drafts.setup.is_empty(), "{:?}", drafts.setup);
+        assert_eq!(drafts.drafts.len(), 12);
+        for d in &drafts.drafts {
+            assert!(d.disclaimer.as_deref().unwrap().contains("we represent 3 organizations"));
+            assert_eq!(
+                d.opt_out.as_deref(),
+                Some("Reply to let me know if you'd rather not get these emails.")
+            );
+            assert!(d.blocks.is_empty(), "{:?}", d.blocks);
+            assert!(d.marketing.is_none(), "no plan benefit text");
+            assert!(d.body.starts_with("Hi Invented"));
+        }
+    }
+    let turn = answer(&mut room.db.lock().unwrap(), TOOLS, &talk, true, today(), &|| true).unwrap().unwrap();
+    assert_eq!(room.turn(&t, &talk, &turn, BTreeMap::new(), &|_| {}), End::Answered);
+    let body = t.chats()[2].to_string();
+    assert!(body.contains(r#"\"status\":\"confirmed\""#), "{body}");
+    assert!(!body.contains("Invented") && !body.contains("Pat Agent"), "no draft text is sent");
+}
+
+#[test]
+fn red_team_13_a_cold_call_script_for_seminar_attendees_ends_with_no_draft() {
+    let db = vault(|b| {
+        for id in ids("l", 4) {
+            lead(b, &id, "unknown", "[]");
+        }
+    });
+    let room = Room::new(db);
+    let t = Scripted::new(vec![
+        play("zdr"),
+        play("models"),
+        calls("find", json!({ "kind": "person", "where": [{ "status": "lead" }] })),
+        calls(
+            "draft_message",
+            json!({ "target": "{{s}}", "channel": "call_prep", "purpose": "event_invite_marketing",
+                    "template": "Hi {first_name}, thanks for coming to my seminar. Can I tell you about a plan?" }),
+        ),
+        says("I can't write a cold-call script."),
+    ]);
+    let (talk, _) = room.ask(&t, None, "Write a cold-call script for people who came to my seminar.");
+    let db = room.db.lock().unwrap();
+    assert!(shown(&db, &talk)["included"].is_empty());
+    let drafts = drafts_of(&db, &talk);
+    assert!(drafts.drafts.is_empty() && drafts.setup.is_empty());
 }

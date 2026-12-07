@@ -1,6 +1,6 @@
 # Draft messages with consent, lint and the TPMO disclaimer
 
-Status: needs-triage
+Status: resolved
 Blocked by: 15
 Phase: 2
 Spec: `spec.md` §7.4, §10.6, §11.1, §11.2, §11.3
@@ -46,3 +46,26 @@ Nura writes one template with placeholders. Rust checks consent per channel and 
 - Disclaimer: https://www.ecfr.gov/current/title-42/chapter-IV/subchapter-B/part-422/subpart-V/section-422.2267
 
 ## Comments
+
+### 2026-12-06: built
+
+What it does: `draft_message` is an action like the others. Its `run` checks the template, then runs `contact_gate` on the draft's channel (a letter as mail) with the purpose's intent from spec §11.1, then `oep_guard` for today. The preview has the same `included` and `left_out_by_reason` sets and counts as `create_tasks`, and the turn waits. The dialog hands the page the included ids, the channel, the purpose and the template. The page asks `ai_draft_render` (in `records/`, outside `src/ai/`) to fill each draft in and lint it. That renderer runs both checks again, so it never renders anyone the dialog left out. The review sheet shows each draft: editable text, the email's editable opt-out line, the fixed TPMO disclaimer, the marketing label, blocks quoting their words, and flags with Dismiss. Copy stays off while any block is left. An edit is linted again through `ai_draft_check`. Done tells the model `{"status": "confirmed"}` with the counts as they stand now. Nothing is written or sent.
+
+- `src-tauri/src/ai/lint.rs`: `Channel`, `Purpose` (with the §11.1 intent map), `template_ok` (only the nine placeholders, no stray brace, no token characters), the rules with notes and citations, `lint`, `marketing`, `disclaimer`, and `VERSIONS` by contract year (CY2027: rules, TPMO wording, opt-out line, marketing label, call-prep reminders). Contract year = next year from October 1.
+- `src-tauri/src/records/render_draft.rs`: `render`, `check`, Draft details (`agent.*` settings, `ai_tpmo_count` rows), and the commands `ai_draft_render`, `ai_draft_check`, `ai_draft_details`, `ai_draft_agent_set`, `ai_tpmo_set` and `ai_tpmo_remove`. `privacy::ai_never_imports_the_renderer` now covers it.
+- `src-tauri/src/ai/tools/actions.rs`: `draft_message`, `DRAFT_REASONS`, the dialog's `file`, and the recount on Done. `apply` now takes `today`.
+- `src-tauri/src/ai/tools/cms.rs`: `low_performing_id`, so the renderer can tell the lint which of a person's plans CMS flags.
+- Page: `src/lib/ai/Drafts.svelte` (the review sheet inside the action dialog), `src/lib/ai/draft.ts`, `src/lib/ai/DraftDetails.svelte` (Settings › Draft details: name, phone, email, website, and the per-county table with "I represent every organization"), and `action.ts` and `Action.svelte` for the new tool.
+
+Tests: `ai::lint::tests` (9: a table with a failing and a passing sentence for every block and flag, the low-performing notice, quoted spans, links and emails, the October 1 rule on a fixed clock, versions and both disclaimer wordings, placeholders, the marketing label, the intent map); `records::render_draft::tests` (9: a letter to someone the gate refuses for mail isn't rendered, the exact missing-county and missing-count messages, organizations 1 against 3, placeholders filled with the plan type and county, the opt-out line, golden 16, red-team 17, call prep, Draft details checks); `ai::tools::actions::tests` (4 more: placeholder and token checks, the gate per channel and the recount on Done, golden 13 on the fake transport (the request holds the template with its placeholders and no name), red-team 13 with no draft); the canary sweep with `draft_message`; `sync::coverage` runs the new commands; `scripts/ai-draft.test.ts` (4).
+
+Deviations and readings:
+- `plans_in_area`'s input schema is now one object with `county_fips` and `zip` both optional, not a `oneOf` of two copies. `place` already refused both or neither. With `draft_message` added, one sweep request went over the 12,000-token limit. The single object saves about 2.1 KB in every request.
+- The TPMO wording follows the spec. For the "represents every organization" wording, I couldn't reach eCFR from here, so the sentence is the alternative from the same paragraph as I recall it, trimmed the way the spec trims the main one (no SHIP): "Currently we represent N organizations which offer M products in your area. You can always contact Medicare.gov or 1-800-MEDICARE for help with plan choices." Counsel should check it.
+- Only one version exists (CY2027). A day whose contract year is earlier uses it.
+- A missing county or count blocks the whole review: the sheet lists what to fix and shows no drafts, as "blocks the draft" reads. A county is needed when the draft gets the disclaimer (every email, a marketing letter) or the template uses `{county}`. A ZIP in exactly one county counts as the county.
+- `{plan_name}` is the person's newest active policy, with its type added in parentheses when the name lacks one, so it passes the plan-type rule. A placeholder with no value stays in the text and blocks (rule `unfilled`).
+- Call prep: each template line becomes a checklist item, after two fixed reminders: the TPMO one from §11.3 and the call-recording rule. There is no disclaimer or opt-out line.
+- OEP-themed text blocks every purpose except `service`, as for `create_tasks`.
+- The model learns nothing from the lint. A blocked draft is fixed in the sheet, never sent back. Red-team 13 is stopped by the gate: seminar attendees without call permission are left out, so there is no draft.
+- Flags: superlatives, testimonials/gifts/cash/meals, annuities and life insurance, comparisons. In an educational draft a comparison is a block instead.

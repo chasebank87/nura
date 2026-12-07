@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings › Nura assistant (spec §10.6). Off until the user agrees in the consent dialog. Later tickets fill in the
-  // parts shown here as not available yet: draft details (16), market news (17), web research (19), other AI apps (21).
+  // parts shown here as not available yet: market news (17), web research (19), other AI apps (21).
   import { toast } from "svelte-sonner";
   import Ask from "$lib/app/Ask.svelte";
   import { asError, call, explain } from "$lib/app/call";
@@ -8,6 +8,7 @@
   import Hero from "$lib/app/Hero.svelte";
   import Pick from "$lib/app/Pick.svelte";
   import Consent from "$lib/ai/Consent.svelte";
+  import DraftDetails from "$lib/ai/DraftDetails.svelte";
   import { ABOUT, CHECKLIST, OFF } from "$lib/ai/copy";
   import KeyConnect from "$lib/ai/KeyConnect.svelte";
   import { panel } from "$lib/ai/chat.svelte";
@@ -224,10 +225,7 @@
     </div>
   </section>
 
-  <section class="card grid gap-2 opacity-60" aria-labelledby="{uid}-draft">
-    <h2 id="{uid}-draft">Draft details</h2>
-    <p class="text-muted-foreground text-sm">Your name, phone, email and website for drafts, and your TPMO counts per county. Not available yet.</p>
-  </section>
+  <DraftDetails />
 
   <section class="card grid gap-3" aria-labelledby="{uid}-keep">
     <h2 id="{uid}-keep">Conversations</h2>

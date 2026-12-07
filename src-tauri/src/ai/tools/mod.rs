@@ -100,6 +100,7 @@ pub const TOOLS: &[Tool] = &[
     figure::FIGURE_SET,
     figure::FIGURE_MATH,
     actions::CREATE_TASKS,
+    actions::DRAFT_MESSAGE,
     actions::SAVE_INSIGHT,
     actions::LOG_ACTIVITY,
     actions::COMPLETE_TASKS,
@@ -173,6 +174,11 @@ pub fn description(name: &str) -> &'static str {
         "figure_set" => "The records behind a released figure, as a set.",
         "figure_math" => "Ratio, difference, change, sum or average of two figures.",
         "create_tasks" => "One task per person in a set or for one person. Waits for the agent to confirm.",
+        "draft_message" => {
+            "Drafts one template per person, filled in and checked on the device. Placeholders: {first_name}, \
+             {last_name}, {plan_name}, {carrier}, {county}, {agent_name}, {agent_phone}, {agent_email}, \
+             {agent_website}. Nothing is sent."
+        }
         "save_insight" => "Saves a plain-text insight and its charts to Insights.",
         "log_activity" => "Opens the activity form for a person or event. The agent types the notes.",
         "complete_tasks" => "Completes the open tasks in a set.",
