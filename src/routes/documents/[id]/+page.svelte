@@ -77,7 +77,7 @@
 <Section from={found}>
   {#snippet children({ record, versions })}
     {@const version = versions.find((v) => v.id === (shown ?? record.current_version_id)) ?? versions[0]}
-    <Hero title={record.name} detail="{size(version.size)}, added {instant(version.added_at)}">
+    <Hero title={record.name} detail="{size(version.size)}, added {instant(version.added_at)}" trail={[{ label: "Documents", href: "/documents" }, { label: record.name }]}>
       {#snippet actions()}
         <PinButton kind="document" {id} name={record.name} />
         <Button variant="secondary" href="/documents/{id}/edit">Edit</Button>

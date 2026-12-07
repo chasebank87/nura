@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Ask from "$lib/app/Ask.svelte";
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import DataList, { type Column } from "$lib/app/DataList.svelte";
@@ -20,6 +21,8 @@
   let mood = $state<Mood>("happy");
   let moving = $state<string[]>([]);
   let picking = $state(false);
+  let gone = $state<string[]>([]);
+  let deleting = $state(false);
 
   const columns: Column<Task>[] = [
     { key: "title", label: "Task", value: (t) => t.title },
@@ -47,6 +50,11 @@
 
   async function bulk(work: Promise<unknown>) {
     if (await work) selected = [];
+  }
+  async function remove() {
+    const receipt = await act(() => tasks.remove(gone), `${plural(gone.length, "task")} moved to Trash`);
+    if (receipt) selected = [];
+    return receipt !== null;
   }
 </script>
 
@@ -77,9 +85,13 @@
         <Button size="sm" variant="secondary" onclick={() => bulk(act(() => tasks.reschedule(ids, addDays(todayText(), 1)), `${n} moved to tomorrow`))}>Move to tomorrow</Button>
         <Button size="sm" variant="secondary" aria-haspopup="dialog" onclick={() => { moving = ids; picking = true; }}>Move to…</Button>
         <Button size="sm" onclick={() => bulk(act(() => tasks.setState(ids, "completed"), `${n} completed`))}>Complete</Button>
+        <Button size="sm" variant="ghost" aria-haspopup="dialog" onclick={() => { gone = ids; deleting = true; }}>Delete</Button>
       {/snippet}
       {#snippet empty()}<Empty title="No tasks yet" detail="Tasks you add appear here, sorted by due date."><Button href="/tasks/new">New task</Button></Empty>{/snippet}
     </DataList>
   {/snippet}
 </Section>
 <MoveAsk bind:open={picking} ids={moving} onmoved={() => (selected = [])} />
+<Ask bind:open={deleting} title={`Move ${plural(gone.length, "task")} to Trash?`} detail="You can restore them for 30 days." action="Move to Trash" danger onconfirm={remove}>
+  <p>Their document links go to Trash too. The documents themselves stay.</p>
+</Ask>

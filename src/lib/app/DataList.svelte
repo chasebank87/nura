@@ -14,16 +14,21 @@
   import { call } from "./call";
   import Empty from "./Empty.svelte";
   import { keep, recall } from "./kept";
+  import { keyAction, pick, rowSelects, set, type Mods } from "./picks";
   import Pick from "./Pick.svelte";
   import SavedViews from "./SavedViews.svelte";
+  import SelectBar from "./SelectBar.svelte";
 
   // Search, filters, sorting, selection and totals always cover every row, not just the visible ones.
-  let { name, rows, columns, filters = [], groups, find, href, card: own, phoneCard, cell, selection, totals, empty, selected = $bindable([]), sort = columns[0].key, exports = name, extra, onextra }: {
+  // Every list can select rows when it has something to do with them: its own actions, or an export.
+  let { name, rows, columns, filters = [], groups, find, href, card: own, phoneCard, cell, selection, selectable, totals, empty, selected = $bindable([]), sort = columns[0].key, exports = name, extra, onextra }: {
     name: string; rows: T[]; columns: Column<T>[]; filters?: Filter<T>[]; groups?: Filter<T>[]; find: (row: T) => string; href?: (row: T) => string;
     card?: Snippet<[T]>;
     /** A card for a list that is a table everywhere but a phone. */
     phoneCard?: Snippet<[T]>;
     cell?: Snippet<[T, string]>; selection?: Snippet<[T[]]>; totals?: Snippet<[T[]]>; empty: Snippet;
+    /** False hides the boxes. By default a list has them when it has actions for selected rows or can be exported. */
+    selectable?: boolean;
     selected?: string[]; sort?: string; exports?: string;
     /** Filters that the page adds above this list, so a saved view can hold them. */
     extra?: Record<string, string>; onextra?: (extra: Record<string, string>) => void;
@@ -115,13 +120,32 @@
       return order.down ? -n : n;
     });
   });
+  const picks = $derived(selectable ?? (!!selection || exportable(exports)));
   const picked = $derived(new Set(selected));
   const chosen = $derived(found.filter((r) => picked.has(r.id)));
+  const shownIds = $derived(found.map((r) => r.id));
+  // The row clicked last, where a Shift-click range starts.
+  let anchor = $state<string | null>(null);
   const first = $derived(Math.max(0, Math.floor(top / HEIGHT) - 6));
   const slice = $derived(found.slice(first, first + Math.ceil(height / HEIGHT) + 12));
 
-  function toggle(id: string) {
-    selected = picked.has(id) ? selected.filter((s) => s !== id) : [...selected, id];
+  function click(id: string, mods: Mods) {
+    ({ selected, anchor } = pick(selected, id, shownIds, anchor, mods));
+  }
+  const every = (on: boolean) => { selected = on ? set(selected, shownIds, true) : []; anchor = null; };
+  /** ⌘ or Ctrl on a row selects it instead of opening it, and Shift selects up to it. */
+  function rowClick(event: MouseEvent, id: string) {
+    if (!picks || !rowSelects(event)) return;
+    event.preventDefault();
+    click(id, { shiftKey: event.shiftKey });
+  }
+  // Shift-clicking a row would also select its text.
+  const noText = (event: MouseEvent) => picks && event.shiftKey && event.preventDefault();
+  function keys(event: KeyboardEvent) {
+    if (!picks) return;
+    const action = keyAction(event);
+    if (action === "clear" && selected.length) { selected = []; anchor = null; event.preventDefault(); }
+    else if (action === "all" && shownIds.length) { every(true); event.preventDefault(); }
   }
 
   function loadMore(node: HTMLElement) {
@@ -131,14 +155,19 @@
   }
 </script>
 
-{#snippet box(row: T)}<input type="checkbox" class="tick" aria-label="Select {columns[0].value(row)}" checked={picked.has(row.id)} onchange={() => toggle(row.id)} />{/snippet}
+{#snippet box(row: T)}<input type="checkbox" class="tick" aria-label="Select {columns[0].value(row)}" checked={picked.has(row.id)} onclick={(e) => click(row.id, e)} />{/snippet}
 {#snippet entry(row: T, line: boolean)}
-  {#if selection}<div class={line ? "line" : "pick"}>{#if line}{@render box(row)}{/if}<div>{@render card?.(row)}</div>{#if !line}{@render box(row)}{/if}</div>{:else}{@render card?.(row)}{/if}
+  <!-- ⌘, Ctrl and Shift clicks select. The box is the way in for the keyboard and VoiceOver. -->
+  {#if picks}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class={[line ? "line" : "pick", { on: picked.has(row.id) }]} onclickcapture={(e) => rowClick(e, row.id)} onmousedown={noText}>{#if line}{@render box(row)}{/if}<div>{@render card?.(row)}</div>{#if !line}{@render box(row)}{/if}</div>{:else}{@render card?.(row)}{/if}
 {/snippet}
 
 {#if rows.length === 0}
   <section class="card">{@render empty()}</section>
 {:else}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="contents" onkeydown={keys}>
   <div class="grid gap-2.5">
     <div class="tools flex flex-wrap items-center gap-2">
       <Input class="min-w-52 max-w-80 flex-1" type="search" placeholder="Search this list" aria-label="Search this list" bind:value={text} />
@@ -166,9 +195,9 @@
   </div>
   {#if shown_view === "cards" && card && found.length}
     <div class="order flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-      {#if selection}
+      {#if picks}
         <label class="flex items-center gap-2 font-semibold"><input type="checkbox" class="tick" checked={chosen.length === found.length} indeterminate={chosen.length > 0 && chosen.length < found.length}
-          onchange={(e) => (selected = e.currentTarget.checked ? found.map((r) => r.id) : [])} />Select all {found.length.toLocaleString()}</label>
+          onchange={(e) => every(e.currentTarget.checked)} />Select all {found.length.toLocaleString()}</label>
       {/if}
       <label class="flex items-center gap-2 font-semibold">Sort by
         <Pick class="w-auto" controlled value={order.key} onchange={(key) => (order = { key, down: false })}
@@ -201,14 +230,14 @@
   {:else}
     <div class="frame" class:more>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="card scroll" class:picks={!!selection} role="region" aria-label="Table" tabindex="0" bind:this={table} bind:clientHeight={height} onscroll={scrolled}>
+    <div class="card scroll" class:picks role="region" aria-label="Table" tabindex="0" bind:this={table} bind:clientHeight={height} onscroll={scrolled}>
       <table aria-rowcount={found.length + 1}>
         <thead>
           <tr>
-            {#if selection}
+            {#if picks}
               <th class="check">
                 <input type="checkbox" class="tick" aria-label="Select all {found.length} matches" checked={chosen.length === found.length}
-                  onchange={(e) => (selected = e.currentTarget.checked ? found.map((r) => r.id) : [])} />
+                  indeterminate={chosen.length > 0 && chosen.length < found.length} onchange={(e) => every(e.currentTarget.checked)} />
               </th>
             {/if}
             {#each columns as column (column.key)}
@@ -225,9 +254,9 @@
         <tbody>
           <tr aria-hidden="true" style:height="{first * HEIGHT}px"></tr>
           {#each slice as row, i (row.id)}
-            <tr style:height="{HEIGHT}px" aria-rowindex={first + i + 2}>
-              {#if selection}
-                <td class="check"><input type="checkbox" class="tick" aria-label="Select {columns[0].value(row)}" checked={picked.has(row.id)} onchange={() => toggle(row.id)} /></td>
+            <tr style:height="{HEIGHT}px" aria-rowindex={first + i + 2} class:on={picked.has(row.id)} onclickcapture={(e) => rowClick(e, row.id)} onmousedown={noText}>
+              {#if picks}
+                <td class="check">{@render box(row)}</td>
               {/if}
               {#each columns as column, c (column.key)}
                 <td class:num={column.numeric}>
@@ -244,9 +273,13 @@
     </div>
   {/if}
   {@render totals?.(found)}
-  {#if selection && chosen.length > 0}
-    <div class="note chosen flex flex-wrap items-center gap-2" role="status"><b class="mr-auto">{chosen.length} selected</b>{@render selection(chosen)}</div>
+  {#if picks}
+    <SelectBar count={chosen.length} onclear={() => { selected = []; anchor = null; }}>
+      {#if exportable(exports)}<ExportList list={exports} count={chosen.length} ids={() => chosen.map((r) => r.id)} />{/if}
+      {@render selection?.(chosen)}
+    </SelectBar>
   {/if}
+  </div>
 {/if}
 
 <style>
@@ -255,6 +288,10 @@
   .pick { position: relative; display: grid; }
   .pick > div { display: grid; min-width: 0; }
   .pick > .tick { position: absolute; top: 14px; right: 16px; }
+  /* A selected card gets a ring in the section color. */
+  .on > div > :global(*) { box-shadow: 0 0 0 2px var(--section); }
+  /* Room for the box, so it never covers a card's status or the end of a long name. */
+  .pick > div > :global(*) { padding-right: 3rem; }
   .line { display: flex; align-items: center; gap: 10px; }
   .line > div { flex: 1; min-width: 0; }
   .line + .line { margin-top: 7px; }
@@ -276,7 +313,9 @@
   @media (pointer: coarse) { th button { min-height: 44px; } }
   /* Tracks the row under the pointer across a wide table, sticky cells included. */
   @media (hover: hover) { .scroll tbody tr:hover > td { background: color-mix(in srgb, var(--section) 6%, var(--card)); } }
-  /* Phones: filters scroll sideways in one row, and the bar for selected rows stays in view above the tab bar. */
+  /* A selected row is tinted, so a range shows at a glance. */
+  .scroll tbody tr.on > td { background: color-mix(in srgb, var(--section) 9%, var(--card)); }
+  /* Phones: filters scroll sideways in one row. */
   @media (max-width: 700px) {
     /* The search box takes the first row, and the buttons share the next. */
     .tools > :global(input[type="search"]) { flex-basis: 100%; max-width: none; }
@@ -286,8 +325,6 @@
     .order { gap: 8px; }
     .order :global(.select) { flex: 1; min-width: 0; }
     .order > label:has(:global(.select)) { flex: 1; min-width: 0; }
-    /* Sticky measures from inside the page's bottom padding, which already clears the tab bar by 10px more than the bar needs. */
-    .chosen { position: sticky; z-index: 5; bottom: -10px; background: var(--popover); box-shadow: var(--shadow-float); }
   }
   @container page (width < 1000px) {
     th, td { padding-left: 5px; padding-right: 5px; }

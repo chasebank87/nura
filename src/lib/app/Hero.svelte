@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Nura, { type Mood, type Prop } from "$lib/nura/Nura.svelte";
+  import Crumbs, { type Crumb } from "./Crumbs.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
 
-  // `mood` shows Nura. Use it on the main page of a section.
-  let { title, detail = "", mood, prop = null, start, below, actions }: {
-    title: string; detail?: string; mood?: Mood; prop?: Prop; start?: Snippet; below?: Snippet; actions?: Snippet;
+  // `mood` shows Nura. Use it on the main page of a section. `trail` is where a page below a section sits,
+  // from the section down to this page, as breadcrumbs above the title.
+  let { title, detail = "", mood, prop = null, trail, start, below, actions }: {
+    title: string; detail?: string; mood?: Mood; prop?: Prop; trail?: (Crumb | null | undefined | false)[]; start?: Snippet; below?: Snippet; actions?: Snippet;
   } = $props();
 </script>
 
@@ -18,7 +20,7 @@
     <path d="M0 22Q75-6 150 18T300 20T450 16T600 20V40H0z" />
   </svg>
   {#if start}<div class="start">{@render start()}</div>{/if}
-  <div class="text"><h1>{title}</h1>{#if detail}<p>{detail}</p>{/if}{@render below?.()}</div>
+  <div class="text">{#if trail}<Crumbs {trail} />{/if}<h1>{title}</h1>{#if detail}<p>{detail}</p>{/if}{@render below?.()}</div>
   {#if actions}<div class="actions">{@render actions()}</div>{/if}
   {#if mood && prefs.show_nura}<div class="peek"><Nura {mood} {prop} size={112} /></div>{/if}
 </header>

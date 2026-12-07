@@ -41,7 +41,7 @@
 <Section from={policy}>
   {#snippet children(p)}
     {@const r = p.record}
-    <Hero title={r.plan_name} detail={p.customer.name}>
+    <Hero title={r.plan_name} detail={p.customer.name} trail={[{ label: "Customers", href: "/customers" }, { label: p.customer.name, href: `/customers/${p.customer.id}` }, { label: r.plan_name || "Policy" }]}>
       {#snippet actions()}
         <PinButton kind="policy" {id} name={r.plan_name} customer={p.customer.id} />
         <Button variant="ghost" onclick={() => (deleting = true)}>Delete</Button>

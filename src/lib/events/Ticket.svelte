@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Chip from "$lib/app/Chip.svelte";
+  import Crumbs from "$lib/app/Crumbs.svelte";
   import { day } from "$lib/app/format";
   import Nura from "$lib/nura/Nura.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
@@ -10,6 +11,7 @@
 
 <header class="ticket">
   <div class="text">
+    <Crumbs trail={[{ label: "Events", href: "/events" }, { label: event.name }]} />
     <h1>{event.name}</h1>
     <p>{weekday(event.date)}, {day(event.date, "long")}{hours(event) ? `, ${hours(event)}` : ", no time set"}</p>
     <p>{event.location ?? "No place set"}</p>

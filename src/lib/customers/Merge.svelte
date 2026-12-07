@@ -74,7 +74,7 @@
   }
 </script>
 
-<Hero title="Are these the same person?" detail="Pick what to keep. You can undo this until you lock.">
+<Hero title="Are these the same person?" detail="Pick what to keep. You can undo this until you lock." trail={[{ label: "Customers", href: "/customers" }, { label: preview.keep.name, href: `/customers/${preview.keep.id}` }, { label: "Merge" }]}>
   {#snippet actions()}
     <Button variant="secondary" href="/customers/{preview.other.id}">Not the same</Button>
     {#if !moves}<Button disabled={busy || open.length > 0} onclick={() => merge(null)}>{busy ? "Merging" : "Merge"}</Button>{/if}

@@ -65,7 +65,7 @@
 </script>
 
 <form class="contents" onsubmit={submit}>
-  <Hero title={record ? "Edit plan" : "New plan"} detail={record?.name ?? (fromPolicy ? "Your policy draft is kept." : "")}>
+  <Hero title={record ? "Edit plan" : "New plan"} trail={record ? [{ label: "Plans", href: "/plans" }, { label: record.name, href: `/plans/${record.id}` }, { label: "Edit" }] : [{ label: "Plans", href: "/plans" }, { label: "New plan" }]} detail={record?.name ?? (fromPolicy ? "Your policy draft is kept." : "")}>
     {#snippet actions()}
       <Button variant="secondary" href={back}>Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save plan"}</Button>

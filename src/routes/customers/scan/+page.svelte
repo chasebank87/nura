@@ -164,7 +164,7 @@
   {#if data?.started}<Button variant="ghost" size={slim ? "sm" : undefined} disabled={busy} onclick={() => (dropping = true)}>Discard scan</Button>{/if}
 {/snippet}
 {#if slim}<h1 class="sr-only">Scan printouts</h1>{:else}
-<Hero title={filling ? "Fill in missing info" : "Scan printouts"} detail={done || filled ? "Finished." : filling ? (data?.started ? fillDetails[step] : "Scan a printed list of your customers. Nura fills only what is empty.") : phone ? "Scan a printed list with the camera here. Matching and review happen on your iPad or Mac." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
+<Hero title={filling ? "Fill in missing info" : "Scan printouts"} trail={[{ label: "Customers", href: "/customers" }, { label: filling ? "Fill in missing info" : "Scan printouts" }]} detail={done || filled ? "Finished." : filling ? (data?.started ? fillDetails[step] : "Scan a printed list of your customers. Nura fills only what is empty.") : phone ? "Scan a printed list with the camera here. Matching and review happen on your iPad or Mac." : data?.started ? details[step] : "Scan a printed list, then review each customer before Nura adds them."}>
   <!-- On a phone the fill review has Discard in its own bar, so the top stays short. -->
   {#snippet actions()}{#if !(phone && filling && step === "review" && !filled)}{@render away()}{/if}{/snippet}
 </Hero>

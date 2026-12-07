@@ -75,7 +75,7 @@
   {#snippet children(c)}
     {@const r = c.record}
     {@const may = consent(r as never)}
-    <Hero title={r.name}>
+    <Hero title={r.name} trail={[{ label: "Customers", href: "/customers" }, { label: r.name }]}>
       {#snippet start()}<Avatar name={r.name} size={76} />{/snippet}
       {#snippet below()}<div class="mt-2 flex flex-wrap gap-1.5"><Chip tone={statusTone(r.status)}>{statusName(r.status)}{r.status_pinned ? ", pinned" : ""}</Chip><Chip tone={may.tone}>{may.text}</Chip>{#if c.proofs.length}<Chip tone={c.proofs.some((p) => p.date) ? "info" : "warn"}>SOA{c.proofs.some((p) => p.date) ? "" : ", needs review"}</Chip>{/if}</div>{/snippet}
       {#snippet actions()}

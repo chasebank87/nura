@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import DataList, { type Column } from "$lib/app/DataList.svelte";
   import Empty from "$lib/app/Empty.svelte";
-  import { day, instant } from "$lib/app/format";
+  import { day, instant, plural } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
@@ -13,7 +14,8 @@
   import { policies, stateText } from "$lib/policies/api";
   import { amount, groups, names, partIds, percent, period, records, reports, show, standings, type Figure, type Request } from "$lib/reports/api";
 
-  type Line = { id: string; name: string; about: string; status: string; date: string | null; amount: number | null; href: string };
+  /** `customer` is whose record it is, for tasks. Events have none. */
+  type Line = { id: string; name: string; about: string; status: string; date: string | null; amount: number | null; href: string; customer: string | null };
   const query = page.url.searchParams;
   const pick = (key: string, from: [string, string][]) => from.find(([k]) => k === query.get(key))?.[0] ?? null;
   const request: Request = {
@@ -26,10 +28,10 @@
 
   async function lines(kind: Figure["kind"]): Promise<Line[]> {
     if (kind === "customer")
-      return (await customers.list()).map((c) => ({ id: c.id, name: c.name, about: c.phone ?? c.email ?? "", status: statusName(c.status), date: c.join_date, amount: null, href: `/customers/${c.id}` }));
+      return (await customers.list()).map((c) => ({ id: c.id, name: c.name, about: c.phone ?? c.email ?? "", status: statusName(c.status), date: c.join_date, amount: null, href: `/customers/${c.id}`, customer: c.id }));
     if (kind === "event")
-      return (await events.list()).map((e) => ({ id: e.id, name: e.name, about: e.location ?? "", status: e.status.replace("_", " ").replace(/^./, (l) => l.toUpperCase()), date: e.date, amount: null, href: `/events/${e.id}` }));
-    return (await policies.list()).map((p) => ({ id: p.id, name: p.customer_name, about: `${p.plan_name}, ${p.carrier}`, status: stateText(p), date: p.effective_date, amount: null, href: `/policies/${p.id}` }));
+      return (await events.list()).map((e) => ({ id: e.id, name: e.name, about: e.location ?? "", status: e.status.replace("_", " ").replace(/^./, (l) => l.toUpperCase()), date: e.date, amount: null, href: `/events/${e.id}`, customer: null }));
+    return (await policies.list()).map((p) => ({ id: p.id, name: p.customer_name, about: `${p.plan_name}, ${p.carrier}`, status: stateText(p), date: p.effective_date, amount: null, href: `/policies/${p.id}`, customer: p.customer_id }));
   }
 
   // The figure is made again here, so the list and the value always belong together.
@@ -62,7 +64,7 @@
       <section class="card"><Empty mood="worry" heading="h1" title="This figure is no longer available" detail="The records it counted have changed."><Button href={back}>Back to the report</Button></Empty></section>
     {:else}
       {@const f = data.figure}
-      <Hero title={f.label} detail={data.left ? `${data.rows.length.toLocaleString()} left out, ${data.left.label}` : part === "base" ? `The ${records(f.kind, data.rows.length)} it is a share of` : `${show(f)}${f.percent === null ? "" : `, ${percent(f.percent)}`} from ${records(f.kind, data.rows.length)}`}>
+      <Hero title={f.label} trail={[{ label: "Reports", href: back }, { label: f.label }]} detail={data.left ? `${data.rows.length.toLocaleString()} left out, ${data.left.label}` : part === "base" ? `The ${records(f.kind, data.rows.length)} it is a share of` : `${show(f)}${f.percent === null ? "" : `, ${percent(f.percent)}`} from ${records(f.kind, data.rows.length)}`}>
         {#snippet actions()}<Button variant="secondary" href={back}>Back to the report</Button>{/snippet}
       </Hero>
       <section class="card">
@@ -83,6 +85,11 @@
             {#if l.about}<span class="text-muted-foreground truncate text-sm">{l.about}</span>{/if}
             <span class="text-sm">{l.date ? `${dates[f.kind]} ${day(l.date)}` : undated[f.kind]}{l.amount !== null && part === "counted" ? `, adds ${amount(f.unit, l.amount)}` : ""}</span>
           </a>
+        {/snippet}
+        {#snippet selection(chosen)}
+          <!-- Customers, or the customers who hold the chosen policies. Events have no one to give a task to. -->
+          {@const people = [...new Set(chosen.flatMap((l) => (l.customer ? [l.customer] : [])))]}
+          {#if f.kind !== "event"}<Button size="sm" onclick={() => goto("/tasks/group", { state: { customers: people } })}>{f.kind === "customer" ? "Add tasks" : `Add tasks for ${plural(people.length, "customer")}`}</Button>{/if}
         {/snippet}
         {#snippet empty()}<Empty title="No records" detail="This figure counted nothing in its period." />{/snippet}
       </DataList>

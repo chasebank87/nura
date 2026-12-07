@@ -148,10 +148,10 @@
         </a>
       {/snippet}
       {#snippet selection(chosen)}
-        <Button variant="secondary" onclick={() => { acting = chosen; destination = ""; moving = true; }}>Move</Button>
-        <Button variant="secondary" onclick={() => { acting = chosen; chosenCategory = ""; sorting = true; }}>Categorize</Button>
-        <Button variant="secondary" onclick={() => { acting = chosen; exporting = true; }}>Export</Button>
-        <Button variant="ghost" onclick={() => { acting = chosen; deleting = true; }}>Delete</Button>
+        <Button size="sm" variant="secondary" onclick={() => { acting = chosen; destination = ""; moving = true; }}>Move</Button>
+        <Button size="sm" variant="secondary" onclick={() => { acting = chosen; chosenCategory = ""; sorting = true; }}>Categorize</Button>
+        <Button size="sm" variant="secondary" onclick={() => { acting = chosen; exporting = true; }}>Export files</Button>
+        <Button size="sm" variant="ghost" onclick={() => { acting = chosen; deleting = true; }}>Delete</Button>
       {/snippet}
       {#snippet empty()}
         {#if limited}<Empty mood="happy" title="Nothing matches" detail="Try another folder or filter."><Button variant="secondary" onclick={reset}>Clear filters</Button></Empty>

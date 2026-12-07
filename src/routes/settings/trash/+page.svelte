@@ -77,8 +77,8 @@
         </div>
       {/snippet}
       {#snippet selection(chosen)}
-        <Button variant="secondary" onclick={() => restoreAll(chosen)}>Restore {plural(chosen.length, "item")}</Button>
-        <Button variant="destructive" onclick={() => askPurge(chosen.map((i) => i.id))}>Remove for good</Button>
+        <Button size="sm" variant="secondary" onclick={() => restoreAll(chosen)}>Restore {plural(chosen.length, "item")}</Button>
+        <Button size="sm" variant="destructive" onclick={() => askPurge(chosen.map((i) => i.id))}>Remove for good</Button>
       {/snippet}
       {#snippet empty()}<Empty mood="happy" title="Trash is empty" detail="Deleted records stay here for 30 days. Then Nura deletes them for good." />{/snippet}
     </DataList>

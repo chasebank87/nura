@@ -26,7 +26,7 @@
 
 <Section from={loaded}>
   {#snippet children({ plan, affected })}
-    <Hero title="Choose report fields" detail="Customers affected when {plan.name} retires">
+    <Hero title="Choose report fields" trail={[{ label: "Plans", href: "/plans" }, { label: plan.name, href: `/plans/${id}` }, { label: plan.retired_on ? "Follow-up tasks" : "Retire", href: `/plans/${id}/retire` }, { label: "Report fields" }]} detail="Customers affected when {plan.name} retires">
       {#snippet actions()}<Button variant="secondary" href="/plans/{id}/retire">Back</Button><ExportPdf save={() => reports.retirement(id, $state.snapshot(fields))} what="The PDF lists {plural(affected.length, 'customer')} with the fields you chose." />{/snippet}
     </Hero>
     <div class="split">

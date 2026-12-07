@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { goto } from "$app/navigation";
   import Chip from "$lib/app/Chip.svelte";
   import DataList, { type Column } from "$lib/app/DataList.svelte";
   import Empty from "$lib/app/Empty.svelte";
@@ -33,6 +34,8 @@
     ...types.filter((t) => all.some((p) => p.plan_type_id === t.id)).map((t) => ({ key: t.id, label: ["all", "retired"].includes(t.name.toLowerCase()) ? `${t.name} (type)` : t.name, match: (p: Plan) => p.plan_type_id === t.id && !isRetired(p, today) })),
     { label: "Retired", match: (p: Plan) => isRetired(p, today) },
   ];
+  // Copying works from one plan year at a time.
+  const yearOf = (chosen: Plan[]) => (new Set(chosen.map((p) => p.plan_year)).size === 1 ? chosen[0].plan_year : undefined);
 </script>
 
 <Hero title="Plans" detail={list.data ? plural(list.data.all.length, "plan") : ""} mood="happy" prop="box">
@@ -63,6 +66,11 @@
         {:else if key === "state"}{#if isRetired(p, today)}<Chip tone="bad">Retired</Chip>{:else}<Chip tone="good">Offered</Chip>{/if}
         {:else if key === "type"}{p.type_name}
         {:else if key === "carrier"}{p.carrier}{:else}{p.name}{/if}
+      {/snippet}
+      {#snippet selection(chosen)}
+        {@const from = yearOf(chosen)}
+        {#if from !== undefined}<Button size="sm" variant="secondary" onclick={() => goto("/plans/copy", { state: { plans: { ids: chosen.map((p) => p.id), year: from } } })}>Copy to a new year</Button>
+        {:else}<span class="text-muted-foreground text-sm">To copy plans, pick them from one year.</span>{/if}
       {/snippet}
       {#snippet empty()}<Empty title="No plans here yet" detail="Add the plans you sell, or find them in CMS data."><Button href="/plans/new">New plan</Button></Empty>{/snippet}
     </DataList>

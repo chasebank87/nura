@@ -747,6 +747,46 @@ mod tests {
         assert_eq!(added.len(), 1, "the plan added from CMS data goes with the undo");
     }
 
+    /// The policy list links its selection this way: one catalog plan for policies of several customers.
+    #[test]
+    fn policies_of_several_customers_link_to_one_catalog_plan_in_one_step_that_undoes_them_all() {
+        let (mut db, ids) = setup();
+        let catalog = row! {
+            "name" => "Humana Choice PPO (PPO)", "plan_type_id" => "pt-advantage", "carrier" => "Humana",
+            "plan_year" => 2027, "default_commission" => 61000, "default_residual" => 2400,
+        };
+        let plan = plans::save(&mut db, None, catalog, None, false).unwrap().id.unwrap();
+        let policy = |db: &Connection, id: &str| live(db, "policy", id).unwrap();
+        let before: Vec<Row> = ids.iter().map(|id| policy(&db, id)).collect();
+        let changes = |db: &Connection| rows(db, "SELECT DISTINCT batch FROM change", []).unwrap().len();
+        let earlier = changes(&db);
+
+        let choice = Choice { policies: ids.to_vec(), plan_id: Some(plan.clone()), cms: None, county: None };
+        let receipt = link(&mut db, &[choice]).unwrap();
+        assert_eq!(changes(&db), earlier + 1, "every policy changes in one batch");
+        for id in &ids {
+            let after = policy(&db, id);
+            assert_eq!(
+                (after["plan_id"].as_str(), &after["commission"]),
+                (Some(plan.as_str()), &Value::from(61000))
+            );
+        }
+        let residuals =
+            rows(&db, "SELECT DISTINCT policy_id FROM policy_residual WHERE amount = 2400", []).unwrap();
+        assert_eq!(residuals.len(), ids.len());
+
+        undo(&mut db, &receipt.batch).unwrap();
+        for (id, was) in ids.iter().zip(&before) {
+            let now = policy(&db, id);
+            for field in ["plan_id", "plan_name", "carrier", "plan_year", "commission", "unmatched_reason"] {
+                assert_eq!(now[field], was[field], "{field} of {id} is back");
+            }
+        }
+        let left = rows(&db, "SELECT id FROM policy_residual WHERE amount = 2400 AND deleted_at IS NULL", [])
+            .unwrap();
+        assert!(left.is_empty(), "the plan's residuals go with the undo");
+    }
+
     #[test]
     fn a_policy_can_be_chosen_only_once_and_a_bad_county_is_refused() {
         let (mut db, [ann, ..]) = setup();

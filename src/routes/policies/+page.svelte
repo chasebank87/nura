@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { goto } from "$app/navigation";
   import Chip from "$lib/app/Chip.svelte";
   import DataList, { type Column } from "$lib/app/DataList.svelte";
   import Empty from "$lib/app/Empty.svelte";
-  import { age, day, money, todayText } from "$lib/app/format";
+  import { age, day, money, plural, todayText } from "$lib/app/format";
   import Hero from "$lib/app/Hero.svelte";
   import { keep, recall } from "$lib/app/kept";
   import MoreFilters from "$lib/app/MoreFilters.svelte";
@@ -12,6 +13,7 @@
   import { Button } from "$lib/components/ui/button";
   import { counties, countyText, stateText as stateName } from "$lib/customers/api";
   import { policies, stateText, stateTone, type ListedPolicy } from "$lib/policies/api";
+  import LinkPlanAsk from "$lib/policies/LinkPlanAsk.svelte";
   import TotalsCard from "$lib/policies/TotalsCard.svelte";
 
   const list = new Loaded(() => policies.list());
@@ -47,6 +49,10 @@
   let limits = $state<Chosen>(recall<Chosen>("policies:more") ?? {});
   const extra = $derived(tidy(more, limits));
   $effect(() => keep("policies:more", extra));
+  let selected = $state<string[]>([]);
+  // The dialog keeps the exact policies it was opened for.
+  let acting = $state.raw<ListedPolicy[]>([]);
+  let linking = $state(false);
 </script>
 
 <Hero title="Policies" detail={list.data ? `${list.data.length.toLocaleString()} total, ${list.data.filter((p) => p.in_force === 1).length.toLocaleString()} in force` : ""} mood="happy" prop="cape">
@@ -59,7 +65,7 @@
 <Section from={list}>
   {#snippet children(rows)}
     {#if rows.length}<MoreFilters fields={more} {rows} bind:chosen={limits} />{/if}
-    <DataList name="policies" rows={refine(rows, more, limits)} {extra} onextra={(e) => (limits = e)} {columns} {filters} find={(p) => `${p.customer_name} ${p.plan_name} ${p.plan_type} ${p.carrier} ${p.policy_number ?? ""} ${day(p.effective_date)} ${p.effective_date ?? ""} ${p.end_date ?? ""}`} href={(p) => `/policies/${p.id}`}>
+    <DataList name="policies" rows={refine(rows, more, limits)} {extra} onextra={(e) => (limits = e)} {columns} {filters} find={(p) => `${p.customer_name} ${p.plan_name} ${p.plan_type} ${p.carrier} ${p.policy_number ?? ""} ${day(p.effective_date)} ${p.effective_date ?? ""} ${p.end_date ?? ""}`} href={(p) => `/policies/${p.id}`} bind:selected>
       {#snippet cell(p, key)}
         {#if key === "status"}<Chip tone={stateTone(p)}>{stateText(p)}</Chip>
         {:else if key === "effective"}{day(p.effective_date)}
@@ -76,6 +82,10 @@
           {#if p.residual !== null}<span class="text-sm font-semibold">{money(p.residual)} a month</span>{/if}
         </a>
       {/snippet}
+      {#snippet selection(chosen)}
+        {@const people = [...new Set(chosen.map((p) => p.customer_id))]}
+        <Button size="sm" onclick={() => { acting = chosen; linking = true; }}>Link to a plan</Button><Button size="sm" variant="secondary" onclick={() => goto("/tasks/group", { state: { customers: people } })}>Add tasks for {plural(people.length, "customer")}</Button>
+      {/snippet}
       {#snippet totals(found)}<TotalsCard rows={found} />{/snippet}
       {#snippet empty()}
         {#if rows.length}<Empty mood="happy" title="Nothing matches" detail="Try other filters."><Button variant="secondary" onclick={() => (limits = {})}>Clear filters</Button></Empty>
@@ -84,3 +94,4 @@
     </DataList>
   {/snippet}
 </Section>
+<LinkPlanAsk bind:open={linking} policies={acting} ondone={() => (selected = [])} />

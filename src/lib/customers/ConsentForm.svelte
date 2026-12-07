@@ -32,7 +32,7 @@
 </script>
 
 <form class="contents" onsubmit={save}>
-  <Hero title="Permission to Contact (PTC) for {name}" detail="Earlier answers stay in history.">
+  <Hero title="Permission to Contact (PTC) for {name}" detail="Earlier answers stay in history." trail={[{ label: "Customers", href: "/customers" }, { label: name, href: `/customers/${id}` }, { label: "Permission to Contact (PTC)" }]}>
     {#snippet actions()}
       <Button variant="secondary" href="/customers/{id}">Cancel</Button>
       <Button type="submit" disabled={form.busy}>{form.busy ? "Saving" : "Save PTC"}</Button>

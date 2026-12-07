@@ -475,6 +475,22 @@ pub fn add(db: &mut Connection, year: i64, id: &Id) -> Result<Receipt> {
     }
 }
 
+/// Adds several plans as one action. Plans already in the catalog are left as they are.
+pub fn add_many(db: &mut Connection, year: i64, ids: &[Id]) -> Result<Receipt> {
+    if ids.is_empty() || ids.len() > 1_000 {
+        return invalid("record", Reason::NotAllowed);
+    }
+    let batch = Batch::begin(db, "Add plans from CMS data")?;
+    let mut added = 0;
+    for id in ids {
+        added += usize::from(catalog_plan(&batch, year, id)?.1);
+    }
+    if added == 0 {
+        return Err(AppError::Conflict);
+    }
+    batch.commit(None)
+}
+
 /// Copies only the chosen fields from CMS data onto a catalog plan.
 pub fn apply(
     db: &mut Connection,
@@ -532,6 +548,11 @@ pub async fn cms_compare(shared: App<'_>, year: i64, id: Id) -> Result<Value> {
 #[tauri::command]
 pub async fn cms_add(shared: App<'_>, year: i64, id: Id) -> Result<Receipt> {
     write(&shared, move |db| add(db, year, &id)).await
+}
+
+#[tauri::command]
+pub async fn cms_add_many(shared: App<'_>, year: i64, ids: Vec<Id>) -> Result<Receipt> {
+    write(&shared, move |db| add_many(db, year, &ids)).await
 }
 
 #[tauri::command]
@@ -689,6 +710,22 @@ mod tests {
         assert!(row["default_commission"].is_null() && row["default_residual"].is_null());
         assert_eq!((row["premium"].as_i64(), row["plan_type_id"].as_str()), (Some(0), Some("pt-advantage")));
         assert_eq!(add(&mut db, 2027, &key).unwrap_err(), AppError::Conflict);
+    }
+
+    #[test]
+    fn several_plans_are_added_as_one_undo() {
+        let mut db = loaded();
+        let (ma, rx) = (id("H0001", "014", "000"), id("S0001", "001", "000"));
+        add(&mut db, 2027, &ma).unwrap();
+        let receipt = add_many(&mut db, 2027, &[ma.clone(), rx.clone()]).unwrap();
+        let plans = |db: &Connection| {
+            super::super::count(db, "SELECT count(*) FROM plan WHERE deleted_at IS NULL", []).unwrap()
+        };
+        assert_eq!(plans(&db), 2);
+        assert_eq!(add_many(&mut db, 2027, &[ma, rx]).unwrap_err(), AppError::Conflict);
+        crate::records::undo(&mut db, &receipt.batch).unwrap();
+        assert_eq!(plans(&db), 1);
+        assert!(add_many(&mut db, 2027, &[]).is_err());
     }
 
     #[test]

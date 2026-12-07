@@ -137,7 +137,7 @@
   const statusName = (s: string) => s[0].toUpperCase() + s.slice(1);
 </script>
 
-<Hero title="Link policies to plans" detail={all.data ? (total ? `${plural(total, "policy has", "policies have")} no plan from your catalog yet.` : "") : ""} mood="think" prop="box">
+<Hero title="Link policies to plans" detail={all.data ? (total ? `${plural(total, "policy has", "policies have")} no plan from your catalog yet.` : "") : ""} mood="think" prop="box" trail={[{ label: "Policies", href: "/policies" }, { label: "Link to plans" }]}>
   {#snippet actions()}<Button variant="secondary" href="/plans/cms">Add from CMS data</Button>{#if only}<Button variant="secondary" href="/policies/{only}">Back to the policy</Button>{:else}<Button variant="secondary" href="/policies">Back to policies</Button>{/if}{/snippet}
 </Hero>
 <Section from={all}>
