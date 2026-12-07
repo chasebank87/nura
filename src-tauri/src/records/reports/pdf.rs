@@ -133,25 +133,39 @@ fn measure_name(measure: &str) -> &'static str {
         "event_cost" => "Cost",
         "event_policies" => "Policies",
         "event_ratio" => "Commission for each dollar",
+        "sold" => "Policies sold",
+        "sold_commission" => "Expected commission",
+        "first_residual" => "Monthly residual at start",
+        "week_now" => "Chosen year",
+        "week_then" => "Year before",
         _ => "Customers or policies",
     }
 }
 
 pub fn report_doc(db: &Connection, request: &Request) -> Result<Doc> {
     let report = run(db, request, today())?;
-    let title = match request.report {
-        Name::Overview => "Overview",
-        Name::Trends => "Monthly trends",
-        Name::Mix => "Plan mix",
-        Name::Funnel => "Status funnel",
-        Name::Retention => "Retention",
-        Name::Events => "Event results",
+    let year = report.from.get(..4).unwrap_or_default();
+    let (title, subtitle) = match request.report {
+        Name::Overview => ("Overview".into(), None),
+        Name::Trends => ("Monthly trends".into(), None),
+        Name::Mix => ("Plan mix".into(), None),
+        Name::Funnel => ("Status funnel".into(), None),
+        Name::Retention => ("Retention".into(), None),
+        Name::Events => ("Event results".into(), None),
+        Name::Aep => (
+            format!("AEP {year}"),
+            Some(format!("Sold {} to {}, taking effect January 1 of the next year.", report.from, report.to)),
+        ),
+        Name::Oep => (
+            format!("OEP {year}"),
+            Some(format!("Sold {} to {}, whatever the effective date.", report.from, report.to)),
+        ),
     };
     let at = chrono::Local::now().format("%Y-%m-%d %H:%M");
     let mut doc = Doc {
-        title: title.into(),
+        title,
         lines: vec![
-            format!("{} to {}", report.from, report.to),
+            subtitle.unwrap_or_else(|| format!("{} to {}", report.from, report.to)),
             format!("Calculated {at}. Amounts are expected, not paid."),
         ],
         blocks: vec![],
@@ -371,6 +385,8 @@ pub async fn report_pdf(shared: App<'_>, request: Request) -> Result<bool> {
             Name::Funnel => c"status-funnel.pdf",
             Name::Retention => c"retention.pdf",
             Name::Events => c"event-results.pdf",
+            Name::Aep => c"aep.pdf",
+            Name::Oep => c"oep.pdf",
         };
         export::save_as(s, epoch, name, || {
             let doc = report_doc(s.vault().require_open()?, &request)?;
@@ -398,6 +414,7 @@ mod tests {
         *,
     };
     use crate::{row, vault::db::memory};
+    use chrono::Datelike;
     use serde_json::Value;
 
     unsafe extern "C" {
@@ -514,6 +531,23 @@ mod tests {
             let (pages, overlaps) = read(&report_doc(&db, &request).unwrap());
             let text = pages.join("\n");
             assert!(text.contains(expected), "{report:?} {text}");
+            let (_, made) = text.split_once("How these figures are made").unwrap();
+            assert!(!made.contains('_') && !made.contains(" ("), "{report:?} {made}");
+            assert_eq!(overlaps, 0, "{report:?}");
+        }
+        // Last year's windows have always opened.
+        let year = today().year() - 1;
+        let sold = policy(&mut db, &ann, "active", &format!("{}-01-01", year + 1), "");
+        db.execute("UPDATE policy SET sale_date = ?2 WHERE id = ?1", [sold, format!("{year}-11-02")])
+            .unwrap();
+        for (report, from, to, expected) in [
+            (Name::Aep, format!("{year}-10-15"), format!("{year}-12-07"), format!("AEP {year}")),
+            (Name::Oep, format!("{year}-01-01"), format!("{year}-03-31"), "Policies sold".into()),
+        ] {
+            let request = Request { report, from, to, group: None, status: None };
+            let (pages, overlaps) = read(&report_doc(&db, &request).unwrap());
+            let text = pages.join("\n");
+            assert!(text.contains(&expected) && text.contains("Week by week"), "{report:?} {text}");
             let (_, made) = text.split_once("How these figures are made").unwrap();
             assert!(!made.contains('_') && !made.contains(" ("), "{report:?} {made}");
             assert_eq!(overlaps, 0, "{report:?}");

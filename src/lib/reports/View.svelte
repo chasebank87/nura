@@ -5,12 +5,14 @@
   import Section from "$lib/app/Section.svelte";
   import { href, period, percent, reports, standings, type Figure, type Request } from "./api";
   import Donut from "./Donut.svelte";
+  import Enrollment from "./Enrollment.svelte";
   import FigureCard from "./FigureCard.svelte";
   import FigureDetails from "./FigureDetails.svelte";
   import LeftOut from "./LeftOut.svelte";
   import LineChart from "./LineChart.svelte";
   import RingChart from "./RingChart.svelte";
   import River from "./River.svelte";
+  import { isSeason } from "./seasons";
   import Table from "./Table.svelte";
   // One report. The page makes a new one when the request changes.
   let { request }: { request: Request } = $props();
@@ -111,6 +113,8 @@
         {/each}
       </div>
       <section class="card"><h2 class="mb-2">As a table</h2><Table figures={r.figures.map((f) => ({ ...f, measure: "kept" }))} request={mine} heading="Figure" name="Retention" /></section>
+    {:else if isSeason(mine.report)}
+      <Enrollment figures={r.figures} request={mine} today={r.today} ondetails={open} />
     {:else if r.figures.length === 0}
       <section class="card"><Empty title="No events in this period" detail="Choose other dates to see more." /></section>
     {:else}

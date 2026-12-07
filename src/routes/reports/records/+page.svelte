@@ -13,9 +13,10 @@
   import { events } from "$lib/events/api";
   import { policies, stateText } from "$lib/policies/api";
   import { amount, groups, names, partIds, percent, period, records, reports, show, standings, type Figure, type Request } from "$lib/reports/api";
+  import { isSeason, seasonName } from "$lib/reports/seasons";
 
   /** `customer` is whose record it is, for tasks. Events have none. */
-  type Line = { id: string; name: string; about: string; status: string; date: string | null; amount: number | null; href: string; customer: string | null };
+  type Line = { id: string; name: string; about: string; status: string; date: string | null; sold: string | null; amount: number | null; href: string; customer: string | null };
   const query = page.url.searchParams;
   const pick = (key: string, from: [string, string][]) => from.find(([k]) => k === query.get(key))?.[0] ?? null;
   const request: Request = {
@@ -24,14 +25,16 @@
   };
   const part = query.get("part") ?? "counted";
   const key = query.get("figure") ?? "";
+  // An AEP or OEP list sits under its year, and shows when each policy was sold.
+  const season = isSeason(request.report) ? request.report : null;
   const back = `/reports?${new URLSearchParams({ report: request.report, from: request.from, to: request.to, ...(request.group ? { group: request.group } : {}), ...(request.status ? { status: request.status } : {}) })}`;
 
   async function lines(kind: Figure["kind"]): Promise<Line[]> {
     if (kind === "customer")
-      return (await customers.list()).map((c) => ({ id: c.id, name: c.name, about: c.phone ?? c.email ?? "", status: statusName(c.status), date: c.join_date, amount: null, href: `/customers/${c.id}`, customer: c.id }));
+      return (await customers.list()).map((c) => ({ id: c.id, name: c.name, about: c.phone ?? c.email ?? "", status: statusName(c.status), date: c.join_date, sold: null, amount: null, href: `/customers/${c.id}`, customer: c.id }));
     if (kind === "event")
-      return (await events.list()).map((e) => ({ id: e.id, name: e.name, about: e.location ?? "", status: e.status.replace("_", " ").replace(/^./, (l) => l.toUpperCase()), date: e.date, amount: null, href: `/events/${e.id}`, customer: null }));
-    return (await policies.list()).map((p) => ({ id: p.id, name: p.customer_name, about: `${p.plan_name}, ${p.carrier}`, status: stateText(p), date: p.effective_date, amount: null, href: `/policies/${p.id}`, customer: p.customer_id }));
+      return (await events.list()).map((e) => ({ id: e.id, name: e.name, about: e.location ?? "", status: e.status.replace("_", " ").replace(/^./, (l) => l.toUpperCase()), date: e.date, sold: null, amount: null, href: `/events/${e.id}`, customer: null }));
+    return (await policies.list()).map((p) => ({ id: p.id, name: p.customer_name, about: `${p.plan_name}, ${p.carrier}`, status: stateText(p), date: p.effective_date, sold: p.sale_date, amount: null, href: `/policies/${p.id}`, customer: p.customer_id }));
   }
 
   // The figure is made again here, so the list and the value always belong together.
@@ -53,6 +56,7 @@
     { key: "name", label: f.kind === "policy" ? "Customer" : "Name", value: (l) => l.name },
     { key: "about", label: f.kind === "policy" ? "Plan" : f.kind === "event" ? "Location" : "Contact", value: (l) => l.about },
     { key: "status", label: "Status", value: (l) => l.status },
+    ...(season && f.kind === "policy" ? [{ key: "sold", label: "Sold", value: (l: Line) => l.sold }] : []),
     { key: "date", label: dates[f.kind], value: (l) => l.date },
     ...(part === "counted" && f.amounts.length ? [{ key: "amount", label: "Adds", value: (l: Line) => l.amount, numeric: true }] : []),
   ];
@@ -64,7 +68,7 @@
       <section class="card"><Empty mood="worry" heading="h1" title="This figure is no longer available" detail="The records it counted have changed."><Button href={back}>Back to the report</Button></Empty></section>
     {:else}
       {@const f = data.figure}
-      <Hero title={f.label} trail={[{ label: "Reports", href: back }, { label: f.label }]} detail={data.left ? `${data.rows.length.toLocaleString()} left out, ${data.left.label}` : part === "base" ? `The ${records(f.kind, data.rows.length)} it is a share of` : `${show(f)}${f.percent === null ? "" : `, ${percent(f.percent)}`} from ${records(f.kind, data.rows.length)}`}>
+      <Hero title={f.label} trail={season ? [{ label: "Reports", href: "/reports" }, { label: `${seasonName(season)} ${request.from.slice(0, 4)}`, href: back }, { label: f.label }] : [{ label: "Reports", href: back }, { label: f.label }]} detail={data.left ? `${data.rows.length.toLocaleString()} left out, ${data.left.label}` : part === "base" ? `The ${records(f.kind, data.rows.length)} it is a share of` : `${show(f)}${f.percent === null ? "" : `, ${percent(f.percent)}`} from ${records(f.kind, data.rows.length)}`}>
         {#snippet actions()}<Button variant="secondary" href={back}>Back to the report</Button>{/snippet}
       </Hero>
       <section class="card">
@@ -77,13 +81,13 @@
       </section>
       <DataList name="figure:{f.key}" exports={f.kind === "customer" ? "customers" : f.kind === "event" ? "events" : "policies"} rows={data.rows} columns={columns(f)} find={(l) => `${l.name} ${l.about} ${l.status}`} href={(l) => l.href}>
         {#snippet cell(l, column)}
-          {#if column === "date"}{day(l.date)}{:else if column === "amount"}{amount(f.unit, l.amount)}{:else if column === "about"}{l.about}{:else if column === "status"}{l.status}{:else}{l.name}{/if}
+          {#if column === "date"}{day(l.date)}{:else if column === "sold"}{day(l.sold)}{:else if column === "amount"}{amount(f.unit, l.amount)}{:else if column === "about"}{l.about}{:else if column === "status"}{l.status}{:else}{l.name}{/if}
         {/snippet}
         {#snippet phoneCard(l)}
           <a href={l.href} class="card lift grid content-start gap-2">
             <span class="flex items-start gap-2"><b class="min-w-0 flex-1 break-words">{l.name}</b>{#if l.status}<Chip>{l.status}</Chip>{/if}</span>
             {#if l.about}<span class="text-muted-foreground truncate text-sm">{l.about}</span>{/if}
-            <span class="text-sm">{l.date ? `${dates[f.kind]} ${day(l.date)}` : undated[f.kind]}{l.amount !== null && part === "counted" ? `, adds ${amount(f.unit, l.amount)}` : ""}</span>
+            <span class="text-sm">{season && f.kind === "policy" ? `Sold ${day(l.sold)}, ` : ""}{l.date ? `${dates[f.kind]} ${day(l.date)}` : undated[f.kind]}{l.amount !== null && part === "counted" ? `, adds ${amount(f.unit, l.amount)}` : ""}</span>
           </a>
         {/snippet}
         {#snippet selection(chosen)}

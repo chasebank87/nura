@@ -25,7 +25,12 @@ fn date(text: &Option<String>) -> Option<NaiveDate> {
 }
 
 /// A count of the policies in a total. A missing amount does not matter to a count.
-fn counted(key: impl Into<String>, label: impl Into<String>, formula: &'static str, total: &Total) -> Figure {
+pub(super) fn counted(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    formula: &'static str,
+    total: &Total,
+) -> Figure {
     let mut ids = total.policy_ids.clone();
     ids.extend(total.missing_ids.iter().filter(|id| !total.policy_ids.contains(id)).cloned());
     ids.sort();
@@ -38,7 +43,7 @@ fn counted(key: impl Into<String>, label: impl Into<String>, formula: &'static s
 }
 
 /// A sum of cents. `one` totals a single policy with the same formula.
-fn cents(
+pub(super) fn cents(
     key: impl Into<String>,
     label: impl Into<String>,
     formula: &'static str,

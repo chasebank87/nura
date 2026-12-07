@@ -2,7 +2,7 @@ import { call, explain, type AppError } from "$lib/app/call";
 import { day, money, plural } from "$lib/app/format";
 import { explain as explainVault } from "$lib/vault/api";
 
-export type Name = "overview" | "trends" | "mix" | "funnel" | "retention" | "events";
+export type Name = "overview" | "trends" | "mix" | "funnel" | "retention" | "events" | "aep" | "oep";
 export type Request = { report: Name; from: string; to: string; group: string | null; status: string | null };
 export type LeftOut = { reason: string; label: string; ids: string[] };
 export type Change = { from: string; to: string; value: number; difference: number; percent: number | null; left_out: number };
@@ -23,7 +23,7 @@ export const reports = {
   exportList: (wanted: Wanted, passphrase: string | null) => call<boolean>("export_list", { wanted, passphrase }),
 };
 
-export const names: [Name, string][] = [["overview", "Overview"], ["trends", "Trends"], ["mix", "Plan mix"], ["funnel", "Status funnel"], ["retention", "Retention"], ["events", "Events"]];
+export const names: [Name, string][] = [["overview", "Overview"], ["trends", "Trends"], ["mix", "Plan mix"], ["funnel", "Status funnel"], ["retention", "Retention"], ["events", "Events"], ["aep", "AEP"], ["oep", "OEP"]];
 export const groups: [string, string][] = [["plan_type", "Plan type"], ["carrier", "Carrier"], ["plan", "Plan"]];
 export const standings: [string, string][] = [["in_force", "In force"], ["pending", "Pending"], ["active", "Active"], ["cancelled", "Cancelled"], ["ended", "Ended"]];
 const kinds = { customer: ["customer", "customers"], policy: ["policy", "policies"], event: ["event", "events"] } as const;

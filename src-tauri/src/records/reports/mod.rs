@@ -1,5 +1,6 @@
 //! Reports. Every figure names its formula and period, and lists the records it counted and left out.
 
+mod enrollment;
 pub mod export;
 mod figures;
 mod funnel;
@@ -30,6 +31,8 @@ pub enum Name {
     Funnel,
     Retention,
     Events,
+    Aep,
+    Oep,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -259,6 +262,9 @@ fn left_label(reason: &str) -> &'static str {
         "undated" => "without a date it needs",
         "missing" => "with an amount missing",
         "unknown_start" => "with an unknown start date",
+        "no_sale_date" => "without a sale date",
+        "no_effective_date" => "without an effective date",
+        "sold_later" => "with a sale date still to come",
         _ => "with an unknown Client date",
     }
 }
@@ -291,6 +297,12 @@ fn formula_name(formula: &str) -> &'static str {
         "event_commission" => "Expected commission from events",
         "event_residual" => "Expected residual from events",
         "event_ratio" => "Commission for each dollar of cost",
+        "aep_sold" => "Policies sold in the AEP",
+        "oep_sold" => "Policies sold in the OEP",
+        "sold_state" => "Where the period's policies stand",
+        "sold_commission" => "Expected commission of the period's sales",
+        "sold_pipeline" => "Pending commission of the period's sales",
+        "first_residual" => "Monthly residual at start",
         _ => "",
     }
 }
@@ -353,6 +365,24 @@ fn how(formula: &str) -> &'static str {
             "The expected monthly residual of policies in force today, counted once under their main event."
         }
         "event_ratio" => "Expected commission for each dollar of recorded cost.",
+        "aep_sold" => {
+            "Policies sold from October 15 to December 7 that take effect January 1 of the next year, whatever their status now. While the period is open, the comparison is with the year before up to the same day. The year before is counted with its policies as they stand today."
+        }
+        "oep_sold" => {
+            "Policies sold from January 1 to March 31, whatever their status or effective date now. While the period is open, the comparison is with the year before up to the same day. The year before is counted with its policies as they stand today."
+        }
+        "sold_state" => {
+            "The period's policies by their status today. Scheduled means active with an effective date still to come. Shares are of the policies sold."
+        }
+        "sold_commission" => {
+            "The expected commission of each of the period's policies that has started or is set to start, added up, including those that start later. A later cancellation does not take it away. Pending policies are in Pending commission instead. The year before is counted with its policies as they stand today."
+        }
+        "sold_pipeline" => {
+            "The expected commission of each of the period's policies that is Pending today, added up. It is in no other total here."
+        }
+        "first_residual" => {
+            "The expected monthly residual of each of the period's policies that has started or is set to start, for the month it starts, added up. The year before is counted with its policies as they stand today."
+        }
         _ => "",
     }
 }
@@ -380,6 +410,8 @@ pub fn run(db: &Connection, request: &Request, today: NaiveDate) -> Result<Repor
         Name::Funnel => funnel::funnel(db, period)?,
         Name::Retention => figures::retention(db, period)?,
         Name::Events => figures::events(db, period)?,
+        Name::Aep => enrollment::report(db, enrollment::Season::Aep, period)?,
+        Name::Oep => enrollment::report(db, enrollment::Season::Oep, period)?,
     };
     Ok(Report {
         from: period.from.to_string(),
@@ -500,6 +532,13 @@ pub mod tests {
         policy(&mut db, &ann, "ended", "2025-01-01", "2026-03-01");
         for name in [Name::Overview, Name::Trends, Name::Mix, Name::Funnel, Name::Retention, Name::Events] {
             let report = report(&db, name, "2026-01-01", "2026-12-31", "2026-06-10");
+            assert!(!report.figures.is_empty() || name == Name::Events, "{name:?}");
+            reproduces(&report);
+        }
+        for (name, from, to) in
+            [(Name::Aep, "2025-10-15", "2025-12-07"), (Name::Oep, "2026-01-01", "2026-03-31")]
+        {
+            let report = report(&db, name, from, to, "2026-06-10");
             assert!(!report.figures.is_empty() || name == Name::Events, "{name:?}");
             reproduces(&report);
         }
