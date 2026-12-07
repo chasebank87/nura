@@ -79,3 +79,12 @@ Choices where the spec was open:
 - In full-suite runs, `tools::find::tests::turns::after_a_session_no_stored_row_holds_a_rendered_value` failed (`Discarded`) and passed on its own. Another test turning the assistant off was cancelling its turn through `transport::cancel_all`. `agent::tests::Room::turn` now holds the `CANCELS` read lock, as the canary sweep's turns already did.
 
 Left for the owner: a live check that OpenRouter's strict structured outputs accept these schemas on the default ZDR endpoints (ticket 20's eval run). Every test uses the fake transport.
+
+### 2026-12-07 (agent, review)
+
+OCR review of 8013adf: 26 reviewable files reviewed, 8 test and ticket files excluded by OCR's default paths and read as context. Two Medium findings, both fixed:
+
+- When the tripwire blocked a quarantine batch, for example a public item that carries a name also in the vault, the run stopped. Each launch then tried the same batch again, wrote another blocked `ai_egress` row, and never got to the batches after it. `structured::Failed::Tripwire` now tells a tripwire block apart from a budget or log hold. The quarantine drops a tripwire-blocked batch and remembers it, so its items keep the publisher's summary. The narration stores `{"items": []}` for the week. Tests: `a_batch_the_tripwire_stops_is_dropped_and_later_batches_still_go`, `a_narration_the_tripwire_stops_stores_no_items_and_isnt_tried_again`.
+- `insights_narrate` had no single-flight guard. Two windows, or a reload while a call was running, could pay for the same week's narration twice. It now takes a static guard, the same way `market_news_check` does. A second call returns false and sends nothing. Test: `one_narration_runs_at_a_time`.
+
+Left open (Low): on the Today card, a narrated `open_source` or `open_calendar` item has no button. The template item links to the Insights page. The Insights page shows no button for these actions either way.

@@ -10,7 +10,12 @@
 //! - **Display.** Button labels come from local templates. Headline and why go through the bare-number
 //!   check, like any answer.
 
-use std::{collections::BTreeSet, path::Path, sync::atomic::Ordering, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use chrono::NaiveDate;
 use rusqlite::Connection;
@@ -226,8 +231,8 @@ fn due(
 }
 
 /// Sends this week's narration call when this device should, and stores what passes the checks. A reply
-/// that isn't the narration object is stored as no items, so the week isn't sent again; a call that failed
-/// is tried again next time. Returns whether a narration was stored.
+/// that isn't the narration object, or a body the tripwire stops, is stored as no items, so the week isn't
+/// sent again; a call that failed is tried again next time. Returns whether a narration was stored.
 pub fn narrate<D: Db>(env: &Env<D>, folder: Option<&Path>) -> Result<bool> {
     let Some((week, findings)) = env.db.write(|db| due(db, folder, env.today))? else { return Ok(false) };
     let sent = input(&findings);
@@ -237,7 +242,8 @@ pub fn narrate<D: Db>(env: &Env<D>, folder: Option<&Path>) -> Result<bool> {
     });
     let items = match reply {
         Ok(reply) => check(&reply, &findings, env.today).unwrap_or_default(),
-        Err(Failed::Unreadable) => vec![],
+        // The same findings would trip the tripwire again, so the week keeps its template text.
+        Err(Failed::Unreadable | Failed::Tripwire) => vec![],
         Err(_) => return Ok(false),
     };
     let narration = json!({ "items": items });
@@ -257,11 +263,29 @@ pub fn narrate<D: Db>(env: &Env<D>, folder: Option<&Path>) -> Result<bool> {
     })
 }
 
+/// One narration at a time, whichever window asked, so two windows never pay for the same week twice.
+static NARRATING: AtomicBool = AtomicBool::new(false);
+
+struct Narrating;
+
+impl Narrating {
+    fn take() -> Option<Self> {
+        (!NARRATING.swap(true, Ordering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for Narrating {
+    fn drop(&mut self) {
+        NARRATING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Narrates this week's digest if this device is the narrator and it hasn't been. The page reloads the
-/// digest when this returns true.
+/// digest when this returns true. A second call while one runs returns false and sends nothing.
 #[tauri::command]
 pub async fn insights_narrate(shared: App<'_>) -> Result<bool> {
     crate::app::blocking(&shared, |s, epoch| {
+        let Some(_one) = Narrating::take() else { return Ok(false) };
         let alive = || s.epoch.load(Ordering::SeqCst) == epoch;
         let wait = |d: Duration| {
             if d > Duration::from_secs(30) {

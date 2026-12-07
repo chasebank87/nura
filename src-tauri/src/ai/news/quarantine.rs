@@ -82,8 +82,8 @@ pub struct Ran {
 }
 
 /// Summarizes the cache's new items in batches of ten, while the assistant is on. A batch whose reply fails
-/// the checks is dropped and remembered, so it isn't sent again. A call that failed or wasn't sent, as at
-/// the budget's cap or offline, stops the run; its items wait for the next one.
+/// the checks, or that the tripwire stops, is dropped and remembered, so it isn't sent again. A call that
+/// failed or wasn't sent, as at the budget's cap or offline, stops the run; its items wait for the next one.
 pub fn run<D: Db>(env: &Env<D>, cache: &Cache) -> Result<Ran> {
     let mut ran = Ran::default();
     if !env.db.write(|db| crate::ai::enabled(db))? {
@@ -109,9 +109,15 @@ pub fn run<D: Db>(env: &Env<D>, cache: &Cache) -> Result<Ran> {
         let reply = structured::call(env, &routing, &prices, || {
             Outbound::build(Request::NewsQuarantine(&items, &routing), &ToolSet::default())
         });
+        // A batch the tripwire stops is dropped like a failed reply, so one item that reads like vault data
+        // doesn't hold back every later batch.
         let summaries = match reply {
             Ok(reply) => check(&reply, batch.len()),
             Err(Failed::Unreadable) => None,
+            Err(Failed::Tripwire) => {
+                give_up(batch, cache, env.now, &mut ran)?;
+                continue;
+            }
             Err(_) => return Ok(ran),
         };
         ran.calls += 1;
@@ -122,15 +128,19 @@ pub fn run<D: Db>(env: &Env<D>, cache: &Cache) -> Result<Ran> {
                 }
                 ran.summarized += batch.len();
             }
-            None => {
-                for (url, _) in batch {
-                    cache.put_summary(url, None, env.now)?;
-                }
-                ran.dropped += batch.len();
-            }
+            None => give_up(batch, cache, env.now, &mut ran)?,
         }
     }
     Ok(ran)
+}
+
+/// Remembers a batch as dropped: its items keep the publisher's summary and aren't sent again.
+fn give_up(batch: &[(String, NewsItem)], cache: &Cache, now: i64, ran: &mut Ran) -> Result<()> {
+    for (url, _) in batch {
+        cache.put_summary(url, None, now)?;
+    }
+    ran.dropped += batch.len();
+    Ok(())
 }
 
 #[cfg(test)]

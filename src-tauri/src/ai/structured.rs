@@ -40,7 +40,9 @@ pub enum Failed {
     Off,
     /// No zero-retention endpoint or price list, or OpenRouter couldn't be reached for them.
     NoRoute,
-    /// Stopped before the handoff: the tripwire, the budget or the log. Nothing was sent.
+    /// The tripwire found vault data in the body. Nothing was sent, and the same input is blocked again.
+    Tripwire,
+    /// Stopped before the handoff: a builder check, the budget or the log. Nothing was sent.
     NotSent,
     /// Sent, and the reply failed or came after a lock.
     Unanswered,
@@ -110,6 +112,7 @@ pub fn call<D: Db>(
     );
     let streamed = match attempt {
         Attempt::Attempted { streamed, .. } => streamed,
+        Attempt::Blocked { blocked: Blocked::Tripwire(_), .. } => return Err(Failed::Tripwire),
         Attempt::Blocked { .. } | Attempt::Held(_) => return Err(Failed::NotSent),
     };
     if streamed.failure.is_some() || !(env.alive)() {

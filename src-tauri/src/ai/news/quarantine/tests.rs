@@ -226,3 +226,28 @@ fn a_call_that_fails_keeps_its_items_for_the_next_run() {
     assert_eq!(with(&db, &fake, today(), |env| run(env, &cache)).unwrap().calls, 0);
     assert!(chats(&fake).is_empty());
 }
+
+#[test]
+fn a_batch_the_tripwire_stops_is_dropped_and_later_batches_still_go() {
+    // A public item that happens to carry a name from the vault. The tripwire stops its batch every time.
+    let db = vault();
+    {
+        let mut db = db.lock().unwrap();
+        let batch = crate::records::Batch::begin(&mut db, "Add").unwrap();
+        batch.create("customer", crate::row! { "name" => "Marigold Quentin", "status" => "client" }).unwrap();
+        batch.commit(None).unwrap();
+    }
+    let mut news = items(12);
+    news[0].title = "Marigold Quentin named to a CMS advisory panel".into();
+    let cache = cache_with(&news);
+    let fake = Fake::new(lists().into_iter().chain([reply(&entries(2))]));
+    let ran = with(&db, &fake, today(), |env| run(env, &cache)).unwrap();
+    assert_eq!(ran, Ran { calls: 1, summarized: 2, dropped: 10 });
+    assert_eq!(chats(&fake).len(), 1, "only the second batch left the device");
+    assert!(!chats(&fake)[0].to_string().contains("Marigold"));
+    // The blocked batch shows the publisher's summary and isn't tried again.
+    assert!(cache.summary(&news[0].url).unwrap().is_none());
+    assert!(cache.unsummarized(today() - chrono::Days::new(DAYS)).unwrap().is_empty());
+    let blocked = ai_sent::list(&db.lock().unwrap(), false, 10, 0).unwrap();
+    assert_eq!(blocked.iter().filter(|r| r.status == "blocked").count(), 1, "{blocked:?}");
+}

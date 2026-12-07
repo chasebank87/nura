@@ -74,6 +74,10 @@ fn findings() -> Vec<Finding> {
 
 /// A vault with the assistant on, this device the narrator, and this week's digest stored.
 fn vault(narrator_here: bool) -> Mutex<Connection> {
+    vault_with(narrator_here, &findings())
+}
+
+fn vault_with(narrator_here: bool, findings: &[Finding]) -> Mutex<Connection> {
     let mut db = memory();
     settings::set(&db, crate::ai::ENABLED, "1").unwrap();
     let me = ai_sent::device(&db).unwrap();
@@ -81,7 +85,7 @@ fn vault(narrator_here: bool) -> Mutex<Connection> {
     settings::set(&db, NARRATOR, &narrator).unwrap();
     let week = week_of(agg::week_cut(day(TODAY)));
     let batch = Batch::begin(&mut db, "Nura's week").unwrap();
-    assistant::add_digest(&batch, &week, &serde_json::to_value(findings()).unwrap()).unwrap();
+    assistant::add_digest(&batch, &week, &serde_json::to_value(findings).unwrap()).unwrap();
     batch.commit(None).unwrap();
     Mutex::new(db)
 }
@@ -258,4 +262,35 @@ fn a_malformed_reply_stores_no_items_and_a_failed_call_tries_again() {
     // The page then shows the template text.
     let page = super::super::get(&mut db.lock().unwrap(), None, day(TODAY)).unwrap();
     assert_eq!(page.current.unwrap().narration, Some(vec![]));
+}
+
+#[test]
+fn a_narration_the_tripwire_stops_stores_no_items_and_isnt_tried_again() {
+    // A carrier group whose name is also a person in the vault, stored in this week's digest.
+    let mut all = findings();
+    all[1].released = vec![json!({ "measure": "turning_65", "status": "ok", "data": {
+        "cells": [{ "at": [{ "carrier": { "cms": { "text": "Marigold Quentin" } } }], "value": 14 }],
+        "total": 19, "unknown": 0 } })];
+    let db = vault_with(true, &all);
+    {
+        let mut db = db.lock().unwrap();
+        let batch = Batch::begin(&mut db, "Add").unwrap();
+        batch.create("customer", crate::row! { "name" => "Marigold Quentin", "status" => "client" }).unwrap();
+        batch.commit(None).unwrap();
+    }
+    let fake = Fake::new(lists());
+    assert!(with(&db, &fake, day(TODAY), |env| narrate(env, None)).unwrap());
+    assert!(chats(&fake).is_empty(), "nothing left the device");
+    assert_eq!(stored(&db).narration, Some(json!({ "items": [] })));
+    let again = Fake::new(lists());
+    assert!(!with(&db, &again, day(TODAY), |env| narrate(env, None)).unwrap());
+    assert!(again.sent().is_empty());
+}
+
+#[test]
+fn one_narration_runs_at_a_time() {
+    let first = Narrating::take().expect("free at first");
+    assert!(Narrating::take().is_none(), "a second window waits");
+    drop(first);
+    assert!(Narrating::take().is_some(), "free again once the first is done");
 }
