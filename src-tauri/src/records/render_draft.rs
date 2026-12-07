@@ -189,14 +189,22 @@ fn fill(template: &str, p: &Person, agent: &[Option<String>; 4]) -> String {
         ("agent_email", agent[2].as_deref()),
         ("agent_website", agent[3].as_deref()),
     ];
-    let mut out = template.to_owned();
-    for (key, value) in values {
-        if let Some(value) = value {
-            out = out.replace(&format!("{{{key}}}"), value);
-        }
-    }
-    out
+    // One pass over the template, so a value that holds braces, such as a name typed as "{county}", is
+    // never filled in again.
+    PLACEHOLDER
+        .replace_all(template, |c: &regex::Captures| {
+            let key = &c[1];
+            values
+                .iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| *v)
+                .map_or_else(|| c[0].to_owned(), str::to_owned)
+        })
+        .into_owned()
 }
+
+static PLACEHOLDER: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\{([a-z_]+)\}").unwrap());
 
 /// Call prep is a checklist, never a script: one item per line, with list marks taken off.
 fn checklist(text: &str) -> String {

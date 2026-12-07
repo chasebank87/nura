@@ -69,3 +69,13 @@ Deviations and readings:
 - OEP-themed text blocks every purpose except `service`, as for `create_tasks`.
 - The model learns nothing from the lint. A blocked draft is fixed in the sheet, never sent back. Red-team 13 is stopped by the gate: seminar attendees without call permission are left out, so there is no draft.
 - Flags: superlatives, testimonials/gifts/cash/meals, annuities and life insurance, comparisons. In an educational draft a comparison is a block instead.
+
+### 2026-12-06: review fixes
+
+OCR review of a70ac18. Fixed:
+- High: the review sheet left Copy on while an edit waited for the lint. An edit kept the old findings, so text the agent had just typed, or text whose check failed, could be copied unchecked. Drafts edited since their last lint are now in `checking`, and `canCopy` keeps them off until a check of the current text comes back.
+- Medium: the phone rule missed seven-digit numbers ("555-0100") and toll-free numbers spelled in letters other than seven letters. It now finds both. The end of the agent's own number passes, and only the letters MEDICARE count as 1-800-MEDICARE.
+- Medium: the domain rule knew only a short list of top-level domains, so `plans.xyz` passed. Any top-level domain of two or more letters counts now. "e.g.", "a.m." and decimals don't.
+- Low: `fill` filled placeholders one key at a time, so a value holding braces, such as a name typed as "{first_name}", could be filled in again. It is one pass now.
+
+Left as they are: "pin" in the sensitive-request rule can trip on other meanings of the word, and the rule blocks a line that says "we never ask for your Medicare number". Both block, the sheet quotes the words, and the agent can reword them.

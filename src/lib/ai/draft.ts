@@ -45,8 +45,11 @@ export function findingLine(f: Finding): string {
 export const openFlags = (d: Draft, dismissed: ReadonlySet<string>) => d.flags.filter((f) => !dismissed.has(flagKey(d, f)));
 export const flagKey = (d: Draft, f: Finding) => `${d.customer}:${f.rule}:${f.quote ?? ""}`;
 
-/** Whether a draft can be copied: no block left. Flags are notes and never stop it. */
-export const canCopy = (d: Draft) => d.blocks.length === 0;
+/**
+ * Whether a draft can be copied: no block left, and no edit still waiting for the lint. An edit keeps the old
+ * findings until Rust checks the new text, so a draft in `checking` can't be copied. Flags never stop it.
+ */
+export const canCopy = (d: Draft, checking: ReadonlySet<string> = new Set()) => d.blocks.length === 0 && !checking.has(d.customer);
 
 /** The text the agent copies: the draft, the opt-out line and the disclaimer, or call prep's checklist. */
 export function draftText(d: Draft): string {

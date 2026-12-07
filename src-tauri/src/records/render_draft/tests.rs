@@ -183,6 +183,11 @@ fn placeholders_are_filled_on_the_device_and_an_email_gets_the_opt_out() {
         render(&db, &ask(&["a"], Channel::Email, Purpose::Service, "Call {agent_phone}."), today()).unwrap();
     let quote = unfilled.drafts[0].blocks.iter().find(|b| b.rule == Rule::Unfilled).unwrap().quote.clone();
     assert_eq!(quote.as_deref(), Some("{agent_phone}"));
+    // A value that holds braces is put in as it is, never filled in again.
+    set_agent(&db, &Agent { name: "Pat {first_name}".into(), ..Agent::default() }).unwrap();
+    let once =
+        render(&db, &ask(&["a"], Channel::Letter, Purpose::Service, "I'm {agent_name}."), today()).unwrap();
+    assert_eq!(once.drafts[0].body, "I'm Pat {first_name}.");
 }
 
 #[test]

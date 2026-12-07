@@ -240,3 +240,28 @@ fn each_purpose_maps_to_its_intent() {
     }
     assert_eq!(Channel::Letter.contact(), consent::Channel::Mail);
 }
+
+#[test]
+fn local_and_lettered_phone_numbers_are_checked_too() {
+    let on = |t| lint(t, Channel::Letter, Purpose::Service, day(2026, 12, 5), &facts());
+    assert!(on("Call 555-0100 today.").has(Rule::Phone));
+    assert!(on("Call 1-800-HOMEOWNER today.").has(Rule::Phone));
+    assert!(on("Call 1-800-XMEDICARE today.").has(Rule::Phone));
+    // The end of the agent's own number, and 1-800-MEDICARE, pass.
+    assert!(!on("Call me at 555-0142.").has(Rule::Phone));
+    assert!(
+        !on("Call 1-800-MEDICARE, available 24 hours a day, 7 days a week. TTY 1-877-486-2048.")
+            .has(Rule::Phone)
+    );
+    // Dates, years and ZIP+4 codes are not phone numbers.
+    assert!(!on("See you on 12/05/2026, ZIP 45202-1234, for the 2026-2027 season.").has(Rule::Phone));
+}
+
+#[test]
+fn a_domain_with_any_top_level_domain_is_checked() {
+    let on = |t| lint(t, Channel::Letter, Purpose::Service, day(2026, 12, 5), &facts());
+    assert!(on("Read more at plans-for-you.xyz today.").has(Rule::Link));
+    assert!(on("Visit medicare-help.site.").has(Rule::Link));
+    // Abbreviations and decimals are not domains.
+    assert!(!on("Bring your card, e.g. the red one, by 9 a.m. A rating of 4.5 is good.").has(Rule::Link));
+}

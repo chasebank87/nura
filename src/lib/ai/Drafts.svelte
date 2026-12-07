@@ -15,6 +15,8 @@
   let found = $state.raw<Drafts | null>(null);
   let problem = $state("");
   let dismissed = $state.raw<Set<string>>(new Set());
+  // Drafts edited since their last lint. Copy stays off for them until Rust checks the new text.
+  let checking = $state.raw<Set<string>>(new Set());
   // Plain bookkeeping for the re-lint delay, never shown.
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -22,6 +24,7 @@
 
   async function load(asked: DraftRequest) {
     found = null;
+    checking = new Set();
     problem = "";
     try {
       found = await call<Drafts>("ai_draft_render", { request: asked });
@@ -39,6 +42,7 @@
   function edit(d: Draft, body: string, opt_out: string | null) {
     const typed = { ...d, body, opt_out };
     replace(typed);
+    checking = new Set([...checking, d.customer]);
     clearTimeout(timers.get(d.customer));
     timers.set(
       d.customer,
@@ -46,8 +50,12 @@
         try {
           const checked = await call<Draft>("ai_draft_check", { customer: d.customer, channel: request.channel, purpose: request.purpose, body, optOut: opt_out });
           const now = found?.drafts.find((x) => x.customer === d.customer);
-          if (now && now.body === body && now.opt_out === opt_out) replace(checked);
+          if (now && now.body === body && now.opt_out === opt_out) {
+            replace(checked);
+            checking = new Set([...checking].filter((c) => c !== d.customer));
+          }
         } catch (error) {
+          // The draft stays in `checking`, so it can't be copied until an edit lints cleanly.
           problem = explain(asError(error));
         }
       }, 300),
@@ -83,7 +91,7 @@
       <article class="draft" aria-labelledby="{uid}-{d.customer}">
         <header class="flex items-center gap-2">
           <h4 id="{uid}-{d.customer}" class="flex-1 font-bold">{d.name}</h4>
-          <Button size="sm" variant="secondary" disabled={!canCopy(d)} onclick={() => copy(d)}>Copy</Button>
+          <Button size="sm" variant="secondary" disabled={!canCopy(d, checking)} onclick={() => copy(d)}>Copy</Button>
         </header>
         {#if d.marketing}<p class="label">{d.marketing}</p>{/if}
         {#if d.reminders.length}

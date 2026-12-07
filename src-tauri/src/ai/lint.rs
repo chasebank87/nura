@@ -363,13 +363,15 @@ static HOURS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)24 hours a day,? 7 day
 static TTY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\btty\b[^0-9]{0,12}1[-. ]?877[-. ]?486[-. ]?2048\b"));
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+\b"));
 static URL: LazyLock<Regex> = LazyLock::new(|| re(r#"(?i)\bhttps?://[^\s<>"]+|\bwww\.[^\s<>"]+"#));
-static DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?i)\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|gov|us|info|biz|io|co|edu|health|insurance|ly|me|app)\b",
-    )
-});
+/// A bare domain with any top-level domain of letters, such as `plans.xyz`. Single letters after a dot,
+/// as in "e.g." or "a.m.", are not one.
+static DOMAIN: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}\b"));
+/// A phone number: ten digits with or without a leading 1, seven digits with a separator, or a toll-free
+/// number spelled in letters such as 1-800-MEDICARE.
 static PHONE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?:\+?\b1[-. ]?)?(?:\(\d{3}\)\s?|\b\d{3}[-. ]?)\d{3}[-. ]?\d{4}\b|(?i)\b1[-. ]8\d\d[-. ][a-z]{7}\b")
+    re(
+        r"(?:\+?\b1[-. ]?)?(?:\(\d{3}\)\s?|\b\d{3}[-. ]?)\d{3}[-. ]?\d{4}\b|\b\d{3}[-. ]\d{4}\b|(?i)\b1[-. ]?8\d\d[-. ]?[a-z]{4,10}\b",
+    )
 });
 static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -574,11 +576,11 @@ pub fn lint(text: &str, channel: Channel, purpose: Purpose, today: NaiveDate, fa
     for m in PHONE.find_iter(text) {
         let found = m.as_str();
         let lower = found.to_ascii_lowercase();
+        let letters: String = lower.chars().rev().take_while(char::is_ascii_alphabetic).collect();
         let d = digits(found);
-        let ok = lower.ends_with("medicare")
-            || d == "8006334227"
-            || d == "8774862048"
-            || own_phone.as_deref() == Some(d.as_str());
+        // A seven-digit number is the agent's when it is the end of theirs.
+        let own = own_phone.as_deref().is_some_and(|own| own == d || (d.len() == 7 && own.ends_with(&d)));
+        let ok = letters == "eracidem" || d == "8006334227" || d == "8774862048" || own;
         if !ok {
             out.add(Rule::Phone, Some(found));
         }

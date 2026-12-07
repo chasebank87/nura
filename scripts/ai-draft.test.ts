@@ -51,6 +51,9 @@ test("a blocked draft can't be copied, and flags can be dismissed", () => {
   const flag = { rule: "superlative", quote: "best", note: "Words like best, lowest or #1 need a source.", citation: "x" };
   const d = draft({ flags: [flag] });
   expect(canCopy(d)).toBe(true);
+  // An edit the lint hasn't checked yet keeps Copy off, even when the old text had no block.
+  expect(canCopy(d, new Set(["c1"]))).toBe(false);
+  expect(canCopy(d, new Set(["c2"]))).toBe(true);
   expect(openFlags(d, new Set())).toHaveLength(1);
   expect(openFlags(d, new Set([flagKey(d, flag)]))).toHaveLength(0);
 });
