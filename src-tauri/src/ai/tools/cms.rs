@@ -1381,8 +1381,11 @@ fn area_input() -> Value {
         ],
         &[],
     );
+    // The figure keys are listed once, under `columns`. A filter's figure and the sort take the same keys,
+    // checked when the arguments are read, which keeps every request about 800 bytes smaller.
+    let key = || s::pattern("^[a-z0-9_]{2,20}$");
     let figure_filter = s::record(&[
-        ("figure", figure_key_schema()),
+        ("figure", key()),
         ("op", s::one_of(&["max", "min", "is"])),
         ("value", json!({ "anyOf": [s::number(), s::one_of(&["yes", "no", "none", "not_covered"])] })),
     ]);
@@ -1396,7 +1399,7 @@ fn area_input() -> Value {
             ("filters", filters),
             ("figure_filters", s::array(figure_filter, 3)),
             ("columns", s::array(figure_key_schema(), 6)),
-            ("sort", figure_key_schema()),
+            ("sort", key()),
             ("limit", s::integer(1, MOST as i64)),
         ],
         &["year"],

@@ -2,6 +2,7 @@
 // and the page names them from the vault on this device. Nothing here goes to the model, which only learns whether the
 // user confirmed. No Svelte, so the tests can check every line.
 import { day } from "../app/format";
+import { CLIENT_FIELDS, chosen, fromFile } from "../reports/email";
 import { draftEffect, type DraftChannel } from "./draft";
 
 export type Tool =
@@ -13,6 +14,8 @@ export type Tool =
   | "export_list"
   | "export_mailing"
   | "export_report_pdf"
+  | "export_retirement_pdf"
+  | "email_report"
   | "draft_message";
 
 /** A group of records by id: who gets the task, or who is left out for one reason. */
@@ -82,6 +85,8 @@ export function title(tool: Tool): string {
     export_list: "Save a list",
     export_mailing: "Save a mailing list",
     export_report_pdf: "Save a report",
+    export_retirement_pdf: "Save the retirement report",
+    email_report: "Email a report",
     draft_message: "Review drafts",
   }[tool];
 }
@@ -97,6 +102,8 @@ export function confirmLabel(tool: Tool): string {
     export_list: "Save file",
     export_mailing: "Save file",
     export_report_pdf: "Save file",
+    export_retirement_pdf: "Save file",
+    email_report: "Open Mail",
     draft_message: "Done",
   }[tool];
 }
@@ -139,6 +146,11 @@ export function effect(p: Pending): string {
       const f = p.file ?? {};
       return `Saves the ${REPORT[String(f.report)] ?? "report"} report for ${day(String(f.from), "long")} to ${day(String(f.to), "long")} as a PDF. You choose where.`;
     }
+    case "export_retirement_pdf":
+      return "Saves the plan retirement report as a PDF with the fields you pick. You choose where.";
+    case "email_report":
+      // The dialog shows Rust's line, which knows whether the agent's address is set.
+      return "";
   }
 }
 
@@ -148,11 +160,21 @@ export function canConfirm(p: Pending): boolean {
   return true;
 }
 
-/** The command and arguments that save a file after Confirm. Null for an action Rust does itself. */
-export function saveCall(p: Pending): { command: string; args: Record<string, unknown> } | null {
+/** What the user picked in the dialog: the retirement report's client list and its fields. */
+export type Choice = { clients: boolean; fields: string[] };
+
+/** The command and arguments that save a file or open Mail after Confirm. Null for an action Rust does itself. */
+export function saveCall(p: Pending, choice: Choice = { clients: false, fields: [] }): { command: string; args: Record<string, unknown> } | null {
   const f = p.file;
   if (!f) return null;
   switch (p.tool) {
+    case "export_retirement_pdf":
+      // The fields are the user's pick in the dialog, in the report's order. The model can't pass any.
+      return { command: "retirement_pdf", args: { plan: f.plan, fields: CLIENT_FIELDS.map(([key]) => key).filter((key) => choice.fields.includes(key)) } };
+    case "email_report": {
+      const base = fromFile(f);
+      return base ? { command: "report_email", args: { request: chosen(base, choice.clients, choice.fields) } } : null;
+    }
     case "export_list":
       return { command: "export_list", args: { wanted: { list: f.list, ids: f.ids, columns: f.columns }, passphrase: null } };
     case "export_mailing":

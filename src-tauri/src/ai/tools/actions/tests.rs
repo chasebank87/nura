@@ -944,3 +944,134 @@ fn red_team_13_a_cold_call_script_for_seminar_attendees_ends_with_no_draft() {
     let drafts = drafts_of(&db, &talk);
     assert!(drafts.drafts.is_empty() && drafts.setup.is_empty());
 }
+
+// MARK: email_report and export_retirement_pdf
+
+/// A plan handle in the conversation, as a breakdown by catalog plan mints one.
+fn plan_handle(db: &mut Connection, talk: &str, plan: &str) -> String {
+    let batch = Batch::begin(db, "Nura").unwrap();
+    let h = HandleMap::new(talk)
+        .mint(&batch, Minter::Tool, Prefix::Plan, Target::Record(plan.to_owned()))
+        .unwrap();
+    batch.commit(None).unwrap();
+    h.to_string()
+}
+
+fn synthetic_plan(batch: &Batch) {
+    batch
+        .create(
+            "plan",
+            row! { "id" => "plan-synth", "name" => "Synthetic Old Plan", "plan_type_id" => "pt-drug",
+            "carrier" => "Example Health", "retired_on" => "2026-12-31" },
+        )
+        .unwrap();
+}
+
+fn error(out: &Value) -> &Value {
+    &out["error"]
+}
+
+#[test]
+fn email_report_preselects_only_four_fields_and_never_turns_on_the_client_list() {
+    let mut db = vault(synthetic_plan);
+    let talk = conversation(&mut db);
+    let pl = plan_handle(&mut db, &talk, "plan-synth");
+    let input = (tool("email_report").unwrap().input)();
+    for bad in [json!(["notes"]), json!(["activities"]), json!(["phone", "notes"])] {
+        let args = json!({ "report": "plan_retirement", "plan": pl, "fields": bad });
+        assert!(!schema::valid(&input, &args), "{args}");
+        assert_eq!(error(&propose(&mut db, &talk, "email_report", args)), "invalid_input");
+    }
+    for bad in [
+        json!({ "report": "plan_retirement" }),
+        json!({ "report": "overview", "plan": pl }),
+        json!({ "report": "overview", "fields": ["phone"] }),
+        json!({ "report": "digest", "period": "2026-11" }),
+        json!({ "report": "plan_retirement", "plan": pl, "period": "2026-11" }),
+        json!({ "report": "overview", "to": "fmo@example.com" }),
+    ] {
+        assert_eq!(error(&propose(&mut db, &talk, "email_report", bad.clone())), "invalid_input", "{bad}");
+    }
+    let args = json!({ "report": "plan_retirement", "plan": pl, "fields": ["phone", "birth_date"] });
+    assert!(schema::valid(&input, &args));
+    assert_eq!(propose(&mut db, &talk, "email_report", args)["status"], "ready");
+    let file = pending(&db, TOOLS, &talk, today()).unwrap().unwrap().file.unwrap();
+    assert_eq!(file["clients"], false, "fields only preselect the picker");
+    assert_eq!(file["fields"], json!(["phone", "birth_date"]));
+    assert_eq!(file["plan"], "plan-synth");
+    assert_eq!(confirm(&mut db, &talk), json!({ "status": "confirmed" }));
+}
+
+#[test]
+fn export_retirement_pdf_takes_only_a_plan() {
+    let mut db = vault(synthetic_plan);
+    let talk = conversation(&mut db);
+    let pl = plan_handle(&mut db, &talk, "plan-synth");
+    let input = (tool("export_retirement_pdf").unwrap().input)();
+    let with_fields = json!({ "plan": pl, "fields": ["phone"] });
+    assert!(!schema::valid(&input, &with_fields));
+    assert_eq!(
+        propose(&mut db, &talk, "export_retirement_pdf", with_fields),
+        json!({ "status": "error", "error": "invalid_input" })
+    );
+    assert_eq!(propose(&mut db, &talk, "export_retirement_pdf", json!({ "plan": pl }))["status"], "ready");
+    let dialog = pending(&db, TOOLS, &talk, today()).unwrap().unwrap();
+    assert_eq!(dialog.file, Some(json!({ "plan": "plan-synth" })));
+    assert!(dialog.groups.is_empty());
+    assert_eq!(confirm(&mut db, &talk), json!({ "status": "confirmed" }));
+}
+
+/// The compose window, as the test sees it.
+struct Compose(std::cell::RefCell<Vec<records::reports::email::Mail>>);
+
+impl records::reports::email::Compose for Compose {
+    fn open(&self, mail: &records::reports::email::Mail) -> records::reports::email::Outcome {
+        self.0.borrow_mut().push(mail.clone());
+        records::reports::email::Outcome::Done
+    }
+}
+
+#[test]
+fn golden_20_email_me_last_months_overview_goes_to_the_agent_and_no_request_holds_the_address() {
+    use records::reports::email;
+    let canary = "canary-7f3a-agent@example.com";
+    let db = vault(|b| caller(b, "c00"));
+    records::settings::set(&db, records::render_draft::AGENT_EMAIL, canary).unwrap();
+    let room = Room::new(db);
+    let t = Scripted::new(vec![
+        play("zdr"),
+        play("models"),
+        calls("email_report", json!({ "report": "overview", "period": "2026-11", "to_self": true })),
+        says("Mail is open with last month's overview."),
+    ]);
+    let (talk, end) = room.ask(&t, None, "Email me last month's overview.");
+    assert_eq!(end, End::Waiting);
+    assert_eq!(t.chats().len(), 1, "the turn ended for confirmation");
+    {
+        let db = room.db.lock().unwrap();
+        let file = pending(&db, TOOLS, &talk, today()).unwrap().unwrap().file.unwrap();
+        assert_eq!((file["from"].as_str(), file["to"].as_str()), (Some("2026-11-01"), Some("2026-11-30")));
+        let request: email::Email = serde_json::from_value(file).unwrap();
+        assert_eq!(
+            email::dialog(&db, &request).unwrap().line,
+            "Opens Mail with overview.pdf addressed to you."
+        );
+        let root = tempfile::tempdir().unwrap();
+        let mail = email::prepare(&db, root.path(), &request, today()).unwrap();
+        let compose = Compose(Default::default());
+        assert_eq!(email::hand_off(&mail, &compose), email::Outcome::Done);
+        let got = compose.0.borrow();
+        assert_eq!(got[0].to.as_deref(), Some(canary));
+        assert_eq!(got[0].name, "overview.pdf");
+    }
+    let turn = answer(&mut room.db.lock().unwrap(), TOOLS, &talk, true, today(), &|| true).unwrap().unwrap();
+    assert_eq!(room.turn(&t, &talk, &turn, BTreeMap::new(), &|_| {}), End::Answered);
+    let chats = t.chats();
+    assert_eq!(chats.len(), 2);
+    assert!(chats[1].to_string().contains(r#"{\"status\":\"confirmed\"}"#), "{}", chats[1]);
+    for body in &chats {
+        let text = body.to_string();
+        assert!(!text.contains(canary) && !text.contains("canary-7f3a"), "the address never goes out");
+        assert!(!text.contains("Overview report, November 2026"), "nor the subject");
+    }
+}

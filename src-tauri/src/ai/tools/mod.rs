@@ -108,6 +108,8 @@ pub const TOOLS: &[Tool] = &[
     actions::EXPORT_LIST,
     actions::EXPORT_MAILING,
     actions::EXPORT_REPORT_PDF,
+    actions::EXPORT_RETIREMENT_PDF,
+    actions::EMAIL_REPORT,
     super::plan::PLAN_TASKS,
 ];
 
@@ -138,7 +140,10 @@ pub const AREA_TOOLS: &[&str] = &["plans_in_area", "rank_plans", "market_summary
 /// What the model reads about each tool. Plain, and about the tool only: no book data.
 pub fn description(name: &str) -> &'static str {
     match name {
-        "plans_in_area" => "Public CMS Medicare plans offered in one county for a plan year.",
+        "plans_in_area" => {
+            "Public CMS Medicare plans offered in one county for a plan year. Filter figures and sort take a \
+             columns key."
+        }
         "plan_details" => "Public CMS details of up to a few plans by contract and plan ID.",
         "star_ratings" => "Public CMS Star Ratings for plans or contracts.",
         "market_summary" => "Public CMS counts of plans and carriers in a state or county.",
@@ -166,8 +171,7 @@ pub fn description(name: &str) -> &'static str {
         }
         "find" => {
             "A set of records of one kind and its released count. Periods: 2026-11, 2026-q4, py2026, ytd, \
-             today, last_7_days. App kinds: trash, backup, snapshot, replaced, sync_issue, egress, saved_view, \
-             recent."
+             today, last_7_days."
         }
         "describe" => "Coarse facts about one record the user introduced.",
         "rows" => "Coarse fields of a set's records: agent-own ones, or one client's own.",
@@ -187,6 +191,8 @@ pub fn description(name: &str) -> &'static str {
         "export_list" => "Saves a set's records as a CSV file.",
         "export_mailing" => "Saves a mailing list of the people in a set who allow mail.",
         "export_report_pdf" => "Saves a report for a period as a PDF.",
+        "export_retirement_pdf" => "Saves a plan's retirement report PDF.",
+        "email_report" => "Opens Mail with a report PDF. Default period: last month.",
         "plan_tasks" => "Counts of this week's sales plan by playbook. show(pr_) opens it for review.",
         _ => "",
     }

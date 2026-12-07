@@ -94,6 +94,8 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("export_list", "opens a save panel; reads only"),
     ("report_pdf", "opens a save panel; reads only"),
     ("retirement_pdf", "opens a save panel; reads only"),
+    ("report_email", "opens the mail app's compose window; reads only"),
+    ("report_email_fallback", "opens a save panel and a new email; reads only"),
     ("reminder_allow", "asks the system for notification permission; no vault write"),
     ("cms_download_check", "downloads from cms.gov; writes device-only CMS tables"),
     ("cms_download_accept", "downloads from cms.gov; writes device-only CMS tables"),
@@ -888,6 +890,13 @@ fn every_command_stamps_every_synced_column_it_changes() {
     };
     run.ok("report_run", reports::report_run(st(), request()));
     run.ok("export_columns", reports::export::export_columns(st(), de(json!("customers"))));
+    run.ok(
+        "report_email_dialog",
+        reports::email::report_email_dialog(
+            st(),
+            de(json!({ "report": "overview", "from": "2026-01-01", "to": "2026-12-31" })),
+        ),
+    );
 
     // Merge, undo, Trash.
     let preview = js(&run.ok("merge_preview", merge::merge_preview(st(), ann.clone(), bea.clone())));

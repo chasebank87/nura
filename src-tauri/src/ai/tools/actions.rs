@@ -15,6 +15,9 @@
 //!   actions that have them.
 //! - `log_activity` opens Quick Log, and the exports end in the save panel. The page does those with the
 //!   commands it already has; nothing here reads a name.
+//! - `email_report` and `export_retirement_pdf` end in the email dialog or the save panel. The model never
+//!   sees the recipient, the agent's address, the subject, the body or the PDF, and never picks a customer
+//!   field for the retirement report: `email_report` may only preselect a few, with the client list off.
 //! - `restore_from_trash` and `undo` come after the rest of phase 2.
 
 use std::collections::BTreeMap;
@@ -1006,6 +1009,114 @@ fn export_report_pdf(ctx: &Ctx, input: Value) -> Result<Sent> {
     }
 }
 
+// MARK: export_retirement_pdf and email_report
+
+/// The one live plan a `pl_` handle stands for.
+fn plan_of(db: &Connection, map: &HandleMap, text: &str) -> std::result::Result<String, Code> {
+    let entry = map.resolve(db, text, Prefix::Plan).map_err(code_of)?;
+    let [id] = map.recheck(db, &entry).map_err(code_of)?[..]
+        .to_owned()
+        .try_into()
+        .map_err(|_| Code::UnknownHandle)?;
+    Ok(id)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetirementPdf {
+    plan: String,
+}
+
+/// The plan whose retirement report the page saves. The customer fields are the user's choice in the
+/// dialog; the model can't pass any.
+fn retirement_of(db: &Connection, map: &HandleMap, input: Value) -> std::result::Result<Value, Code> {
+    let a = args::<RetirementPdf>(input).ok_or(Code::InvalidInput)?;
+    Ok(json!({ "plan": plan_of(db, map, &a.plan)? }))
+}
+
+fn export_retirement_pdf(ctx: &Ctx, input: Value) -> Result<Sent> {
+    match retirement_of(ctx.db(), &ctx.map, input) {
+        Ok(_) => Ok(Sent::of(&Answer { status: Status::Ready, split: None })),
+        Err(code) => refuse(code),
+    }
+}
+
+/// The customer fields `email_report` may preselect. Notes and activities may hold health details, so they
+/// always start unchecked and the model can't name them.
+const CLIENT_FIELDS: &[&str] = &["phone", "email", "address", "birth_date"];
+const EMAIL_REPORTS: &[&str] =
+    &["overview", "trends", "mix", "funnel", "retention", "events", "plan_retirement", "digest"];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailArgs {
+    report: String,
+    period: Option<String>,
+    plan: Option<String>,
+    fields: Option<Vec<String>>,
+    to_self: Option<bool>,
+}
+
+/// What the email dialog starts with: the report, its days or its plan, the fields the picker preselects
+/// and whether it goes to the agent. "Include client list" always starts off. The address, subject, body
+/// and PDF are made on the device after Confirm and never come back.
+fn email_of(
+    db: &Connection,
+    map: &HandleMap,
+    input: Value,
+    today: NaiveDate,
+) -> std::result::Result<Value, Code> {
+    let a = args::<EmailArgs>(input).ok_or(Code::InvalidInput)?;
+    if !EMAIL_REPORTS.contains(&a.report.as_str()) {
+        return Err(Code::InvalidInput);
+    }
+    let fields = a.fields.clone().unwrap_or_default();
+    if fields.iter().any(|f| !CLIENT_FIELDS.contains(&f.as_str())) {
+        return Err(Code::InvalidInput);
+    }
+    let retirement = a.report == "plan_retirement";
+    let dated = REPORTS.contains(&a.report.as_str());
+    if (retirement != a.plan.is_some())
+        || (!retirement && a.fields.is_some())
+        || (!dated && a.period.is_some())
+    {
+        return Err(Code::InvalidInput);
+    }
+    let mut out = json!({
+        "report": a.report, "from": null, "to": null, "group": null, "status": null, "plan": null,
+        "clients": false, "fields": dedup(&fields), "to_self": a.to_self.unwrap_or(false),
+    });
+    if dated {
+        // Last month unless the model names a period.
+        let period = a.period.clone().unwrap_or_else(|| {
+            let last = today.with_day(1).and_then(|d| d.pred_opt()).unwrap_or(today);
+            last.format("%Y-%m").to_string()
+        });
+        // The plan mix goes by plan type, of policies in force, as the Reports page first shows it. Every
+        // request carries this schema, so it leaves out `group` and `standing`; the page offers them.
+        let mix = a.report == "mix";
+        let report = json!({
+            "report": a.report, "period": period,
+            "group": mix.then_some("plan_type"), "standing": mix.then_some("in_force"),
+        });
+        let days = report_of(report, today)?;
+        for key in ["from", "to", "group", "status"] {
+            out[key] = days[key].clone();
+        }
+    }
+    if let Some(plan) = &a.plan {
+        out["plan"] = json!(plan_of(db, map, plan)?);
+    }
+    Ok(out)
+}
+
+fn email_report(ctx: &Ctx, input: Value) -> Result<Sent> {
+    match email_of(ctx.db(), &ctx.map, input, ctx.today) {
+        Ok(_) => Ok(Sent::of(&Answer { status: Status::Ready, split: None })),
+        Err(code) => refuse(code),
+    }
+}
+
 // MARK: Confirm
 
 /// An action that waits for the user: its call, the turn it ends, the checked arguments and the preview.
@@ -1094,6 +1205,8 @@ pub fn pending(db: &Connection, conversation: &str, w: &Waiting, today: NaiveDat
             file = Some(wanted);
         }
         "export_report_pdf" => file = Some(report_of(w.args.clone(), today).map_err(fail)?),
+        "export_retirement_pdf" => file = Some(retirement_of(db, &map, w.args.clone()).map_err(fail)?),
+        "email_report" => file = Some(email_of(db, &map, w.args.clone(), today).map_err(fail)?),
         "draft_message" => {
             from_preview(DRAFT_REASONS, &mut groups)?;
             // The page asks the renderer, outside `src/ai/`, to fill in and lint a draft for each of them.
@@ -1377,6 +1490,41 @@ pub const EXPORT_REPORT_PDF: Tool = Tool {
     },
     output: || answer_output(&[]),
     run: export_report_pdf,
+};
+
+pub const EXPORT_RETIREMENT_PDF: Tool = Tool {
+    name: "export_retirement_pdf",
+    phase: 2,
+    read_only: false,
+    open_world: false,
+    mcp: Mcp::No,
+    needs: &[],
+    input: || s::record(&[("plan", s::handle("pl"))]),
+    output: || answer_output(&[]),
+    run: export_retirement_pdf,
+};
+
+pub const EMAIL_REPORT: Tool = Tool {
+    name: "email_report",
+    phase: 2,
+    read_only: false,
+    open_world: false,
+    mcp: Mcp::No,
+    needs: &[],
+    input: || {
+        s::object(
+            &[
+                ("report", s::one_of(EMAIL_REPORTS)),
+                ("period", s::pattern(PERIOD)),
+                ("plan", s::handle("pl")),
+                ("fields", json!({ "type": "array", "items": s::one_of(CLIENT_FIELDS) })),
+                ("to_self", json!({ "type": "boolean" })),
+            ],
+            &["report"],
+        )
+    },
+    output: || answer_output(&[]),
+    run: email_report,
 };
 
 #[cfg(test)]

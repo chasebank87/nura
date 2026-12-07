@@ -1,6 +1,6 @@
 # Emailing reports
 
-Status: needs-triage
+Status: resolved
 Blocked by: 07, 15
 Phase: 2
 Spec: `spec.md` §4.11, §7.7, §12.4 golden 20, §12.5 case 21; `tools.md` §10
@@ -60,3 +60,29 @@ The user can email any report as a PDF through their own mail app, from the Repo
 - Spec D5 (Q12) keeps the client list behind "Include client list".
 
 ## Comments
+
+### 2026-12-06: spike, NSSharingService(named: .composeEmail)
+
+On this Mac the default `mailto:` handler is Spark Mail (`NSWorkspace.urlForApplication(toOpen: mailto:)` gives `/Applications/Setapp/Spark Mail.app`). `NSSharingService(named: .composeEmail)` still reports its title as "Mail", and `canPerform(withItems:)` is true for a PDF file URL. So the service hands the message to Apple Mail, not to the user's default mail app. A user whose mail lives in another app gets Apple Mail, or Apple Mail's account setup. The macOS path uses the service anyway, as the ticket says. The fallback ("Save the PDF and open a new email. Attach the file yourself.") opens `mailto:`, which goes to the default app. Whether macOS should send non-Mail users straight to the fallback is a question for the owner. I checked with a script that only asks the service and the workspace. Nothing opened a compose window.
+
+### 2026-12-06: built
+
+What it does: the Reports page has an Email button beside Export PDF for all six reports, and the plan retirement page has one too. Neither checks whether the assistant is on. The dialog's words come from Rust (`report_email_dialog`). "Open Mail" calls `report_email`, which renders the PDF through `report_doc`, `retirement_doc` or the new `retirement_summary_doc` and `digest_doc`, writes it to `email/<random>/<name>.pdf` in the app folder (folder 0700, file 0600, iOS class Complete and no backup), and opens the compose window with the vault released. The file and its folder are deleted when compose returns, however it ended. If neither compose path works, the dialog shows the fallback line and a "Save the PDF" button (`report_email_fallback`: the save panel or the iOS share sheet, then a `mailto:` with the To field and the subject and no attachment). Nura's `email_report` and `export_retirement_pdf` are actions like the others. The model gets only `{"status": "confirmed" | "declined"}`. The page opens Mail or the save panel with what the user picked in the dialog.
+
+- `src-tauri/src/records/reports/email.rs`: `Kind`, `Email`, `doc`, `subject` ("Overview report, November 2026"), `body`, `recipient` (`agent.email` only with `to_self` and only when it's set), `dialog` (the line, the copies note, the column preview, the policy note), the `Compose` trait, `prepare`, `hand_off`, `clear`, `on_lock`, `mailto` and the three commands.
+- `src-tauri/swift/shared/MailCompose.swift`: `ns_mail_compose` (macOS `NSSharingService(named: .composeEmail)`, iOS `MFMailComposeViewController` with `addAttachmentData` and the file deleted on the next line, before `present`) and `ns_mail_close` for lock. Without Mail set up on iOS, Rust opens the Export.swift share sheet (`handoff::share`).
+- `src-tauri/src/records/reports/pdf.rs`: `retirement_summary_doc` (plan, retirement date, counts; no table, no customer, no policy number), `digest_doc`, and the public `RETIREMENT_FIELDS` and `RETIREMENT_COLUMNS`.
+- `src-tauri/src/lib.rs`: `drop_mail` in desktop `lock` and mobile `begin_lock`, right after `documents::dropped(None)`, and `email::clear` at launch. `src-tauri/src/vault/protect.rs`: `email_folder`.
+- `src-tauri/src/ai/tools/actions.rs`: `export_retirement_pdf {plan: pl_}` and `email_report {report, period?, plan?, fields?, to_self?}`. "Include client list" always starts off. `fields` accepts only phone, email, address and birth date, and only preselects the picker.
+- Page: `src/lib/reports/email.ts`, `EmailReport.svelte` (button and dialog), `EmailBody.svelte` (Include client list, the field picker, the column preview, the consent rule, the copies note), `ClientFields.svelte` (notes and activities labelled "may include health details"), and `src/lib/ai/action.ts` and `Action.svelte` for the two actions and the fallback.
+
+Tests: `records::reports::email::tests` (10: the default retirement attachment has no table and no policy number, checked on the `Doc` blocks; the golden 20 wording with and without `agent.email`; the column preview and the exact 422.2274(g)(4) sentence; unchecking a preselected field takes it out of the PDF; the fake compose gets the PDF and the agent's address, `email/` is empty afterwards and no `ai_egress` row exists; lock and launch cleanup; the fallback `mailto:` has no attachment; all eight reports with the assistant off; the digest doc; subjects); `ai::tools::actions::tests` (3: golden 20 on the fake transport with a canary in `agent.email` that no request body holds; `fields` takes only four values and never turns the client list on; `export_retirement_pdf` rejects `fields` with `invalid_input`); `canary::red_team_tests::case_21` (both configs); the canary sweep now runs both actions with a plan chip; `privacy::only_the_email_module_reaches_mail_compose` (the `NETWORK` table is unchanged) and `privacy::ios_deletes_the_pdf_right_after_attaching_it`; `vault::protect` (the email folder's class); `lib::tests::every_lock_and_the_launch_delete_reports_waiting_for_mail`; `sync::coverage` runs `report_email_dialog`; `scripts/ai-email.test.ts` (5).
+
+Deviations and readings:
+- `email_report` has no `group` or `standing`. Every request carries every tool schema, and with both tools added one canary-sweep request went over the 12,000-token limit. The plan mix goes by plan type for policies in force, as the Reports page first shows it, and the page's Email button offers the full choice. To make room I also cut bytes elsewhere: `plans_in_area` lists its figure keys once (under `columns`; a filter's `figure` and `sort` are a pattern, still checked by the `FigureKey` enum), `s::object` drops an empty `required`, `find`'s description no longer repeats the app kinds its enum lists, and `email_report`'s `fields` has no `maxItems` (it is deduplicated). The largest sweep request is now 11,958 tokens.
+- `period` defaults to last month. `plan` is required for `plan_retirement` and refused for the others. `digest` takes nothing and uses the newest stored digest.
+- The `export_retirement_pdf` dialog starts with no fields checked. The plan retirement page's own picker still starts with phone and email.
+- On macOS Mail may never report back, so compose counts as done after 60 seconds, and the file goes then. A compose Cancel keeps the action dialog open, as the save panel's Cancel does.
+- The fallback email has the To field (with `to_self`) and the subject, and no body or attachment.
+- Manual checks on the Mac and iPhone (compose, share sheet, fallback) haven't been done. They need someone at the devices. A specific thing to check on the Mac: whether Mail still has the attachment after the file is deleted on `didShareItems`.
+

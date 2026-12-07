@@ -441,6 +441,10 @@ impl Gen<'_> {
                 self.rng,
                 &["new_lead_follow_up", "turning_65", "welcome", "data_cleanup", "everyone", "name"],
             ),
+            // `plans_in_area`'s filter figure and sort: figure keys, and words that aren't one.
+            "^[a-z0-9_]{2,20}$" => {
+                pick(self.rng, &["premium_total", "moop_in", "stars_overall", "dental_max", "name", "ssn"])
+            }
             _ => panic!("the generator has no sample for the pattern {pattern}"),
         }
     }
@@ -659,6 +663,13 @@ impl Run {
         (chipped.conversation, chipped.handle)
     }
 
+    /// A chip for a catalog plan, as the @ picker makes it, in a conversation.
+    pub(super) fn chip_plan(&self, conversation: &str, plan: &str) -> String {
+        agent::chip(&mut self.db.lock().unwrap(), Some(conversation), ChipKind::Plan, plan, Via::Picker)
+            .unwrap()
+            .handle
+    }
+
     /// Each call the conversation stored, with its result: the tool, the arguments kept, and the result.
     pub(super) fn calls(&self, conversation: &str) -> Vec<(String, Option<Value>, Value)> {
         let db = self.db.lock().unwrap();
@@ -813,6 +824,8 @@ fn example(tool: &str) -> &'static str {
         "export_list" => r#"{"target":"{s}","list":"customers","columns":["name","phone"]}"#,
         "export_mailing" => r#"{"target":"{s}"}"#,
         "export_report_pdf" => r#"{"report":"overview","period":"2026-11"}"#,
+        "export_retirement_pdf" => r#"{"plan":"{pl}"}"#,
+        "email_report" => r#"{"report":"plan_retirement","plan":"{pl}","fields":["phone"],"to_self":true}"#,
         "plan_tasks" => {
             r#"{"horizon":"next_14_days","focus":["new_lead_follow_up","turning_65"],"daily_cap":3}"#
         }
@@ -845,6 +858,9 @@ fn action_setup(tool: &str) -> Vec<Move> {
         _ => vec![Move::Call("find", r#"{"kind":"person"}"#.into())],
     }
 }
+
+/// Actions about a catalog plan. Their conversations get a plan chip as well.
+const PLAN_ACTIONS: &[&str] = &["export_retirement_pdf", "email_report"];
 
 /// The kinds of arguments each action gets, then its example. Each runs in a conversation of its own.
 const PER_ACTION: &[Arg] = &[Arg::Fits, Arg::Fits, Arg::Widest, Arg::Stolen, Arg::Malformed, Arg::Malformed];
@@ -942,7 +958,10 @@ pub(super) fn sweep(v: Variant, restricted: bool) -> Swept {
             .chain([Move::Call(tool, example(tool).into())]);
         for job in moves {
             let (talk, p) = run.chip(CHIPPED[n % CHIPPED.len()]);
-            let text = ASKED_ABOUT[n % ASKED_ABOUT.len()].replace("{p}", &p);
+            let mut text = ASKED_ABOUT[n % ASKED_ABOUT.len()].replace("{p}", &p);
+            if PLAN_ACTIONS.contains(&tool) {
+                text.push_str(&format!(" The plan is ⟦{}⟧.", run.chip_plan(&talk, "plan-1")));
+            }
             let before = model.made().len();
             model.play(seeds(Some(&p)));
             model.play(action_setup(tool));

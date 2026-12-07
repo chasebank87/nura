@@ -69,7 +69,12 @@ pub fn valid(schema: &Value, value: &Value) -> bool {
 /// A closed object. `required` names the properties that must be there.
 pub fn object(properties: &[(&str, Value)], required: &[&str]) -> Value {
     let props: Map<String, Value> = properties.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
-    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
+    let mut out = json!({ "type": "object", "properties": props, "additionalProperties": false });
+    // An empty list says nothing, and every request carries these.
+    if !required.is_empty() {
+        out["required"] = json!(required);
+    }
+    out
 }
 
 /// A closed object whose properties are all required.

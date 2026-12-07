@@ -48,6 +48,8 @@ pub const SWEPT: &[&str] = &[
     "export_list",
     "export_mailing",
     "export_report_pdf",
+    "export_retirement_pdf",
+    "email_report",
     "draft_message",
     "create_tasks",
 ];
@@ -59,7 +61,6 @@ pub const LATER: &[(u8, &str)] = &[
     (17, "16 and 19: draft lint and web research"),
     (18, "21: the MCP relay"),
     (19, "25: plan comparison"),
-    (21, "26: emailing reports"),
     (23, "25: plan comparison"),
 ];
 

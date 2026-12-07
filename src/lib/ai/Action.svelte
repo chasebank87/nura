@@ -6,9 +6,12 @@
   import { asError, call, explain } from "$lib/app/call";
   import { Button } from "$lib/components/ui/button";
   import * as Dialog from "$lib/components/ui/dialog";
+  import ClientFields from "$lib/reports/ClientFields.svelte";
+  import EmailBody from "$lib/reports/EmailBody.svelte";
+  import { fromFile, type Email, type EmailDialog } from "$lib/reports/email";
   import Drafts from "./Drafts.svelte";
   import { draftRequest } from "./draft";
-  import { CHECK_FIRST, NOT_SENT, canConfirm, confirmLabel, effect as effectLine, group, leftOut, leftOutLine, quickLog, reasonLabel, saveCall, title, type Pending } from "./action";
+  import { CHECK_FIRST, NOT_SENT, type Choice, canConfirm, confirmLabel, effect as effectLine, group, leftOut, leftOutLine, quickLog, reasonLabel, saveCall, title, type Pending } from "./action";
 
   type Member = { id: string; label: string };
   let { conversation, onanswered }: { conversation: string; onanswered: (turn: string | null) => void } = $props();
@@ -20,6 +23,12 @@
   let problem = $state("");
   // Quick Log saved the activity itself; closing it after that is not a "no".
   let saved = false;
+  // The email dialog and the retirement report's picker: what the user chose, and what Rust says about it.
+  let email = $state<Email>();
+  let emailShown = $state<EmailDialog | null>(null);
+  let retirementFields = $state<string[]>([]);
+  // Neither compose path works here: offer to save the PDF and open a new email.
+  let fallback = $state(false);
 
   $effect(() => void open(conversation));
 
@@ -27,6 +36,10 @@
     pending = null;
     names = {};
     problem = "";
+    email = undefined;
+    emailShown = null;
+    retirementFields = [];
+    fallback = false;
     try {
       const found = await call<Pending | null>("ai_pending", { conversation: talk });
       if (talk !== conversation) return;
@@ -42,17 +55,48 @@
     }
   }
 
+  function choice(p: Pending): Choice {
+    if (p.tool === "export_retirement_pdf") return { clients: true, fields: $state.snapshot(retirementFields) };
+    return { clients: email?.clients ?? false, fields: [...(email?.fields ?? [])] };
+  }
+
   async function answer(confirmed: boolean) {
     if (!pending || busy) return;
     busy = true;
     problem = "";
     try {
-      const save = confirmed ? saveCall(pending) : null;
-      // The save panel's Cancel keeps the dialog open, so the user can try again or decline.
-      if (save && !(await call<unknown>(save.command, save.args))) return;
-      const turn = await call<string | null>("ai_confirm", { conversation, confirmed, epoch: pending.epoch });
-      pending = null;
-      onanswered(turn);
+      const save = confirmed ? saveCall(pending, choice(pending)) : null;
+      if (save) {
+        const result = await call<unknown>(save.command, save.args);
+        // The save panel's or the email's Cancel keeps the dialog open, so the user can try again or decline.
+        if (result === false || result === "cancelled") return;
+        if (result === "unavailable") {
+          fallback = true;
+          return;
+        }
+      }
+      await done(confirmed);
+    } catch (error) {
+      problem = explain(asError(error));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function done(confirmed: boolean) {
+    if (!pending) return;
+    const turn = await call<string | null>("ai_confirm", { conversation, confirmed, epoch: pending.epoch });
+    pending = null;
+    onanswered(turn);
+  }
+
+  /** Saves the PDF where the user picks, then opens a new email without it. */
+  async function saveInstead() {
+    if (!pending || !email || busy) return;
+    busy = true;
+    problem = "";
+    try {
+      if (await call<boolean>("report_email_fallback", { request: $state.snapshot(email) })) await done(true);
     } catch (error) {
       problem = explain(asError(error));
     } finally {
@@ -74,7 +118,7 @@
     <Dialog.Content class="action {p.tool === 'draft_message' ? 'sm:max-w-2xl' : 'sm:max-w-lg'}" aria-describedby="{uid}-effect">
       <Dialog.Header>
         <Dialog.Title>{title(p.tool)}</Dialog.Title>
-        <Dialog.Description id="{uid}-effect">{effectLine(p)}</Dialog.Description>
+        <Dialog.Description id="{uid}-effect">{p.tool === "email_report" ? (emailShown?.line ?? "") : effectLine(p)}</Dialog.Description>
       </Dialog.Header>
       {#if included.length}
         <details class="group" open={included.length <= 5}>
@@ -102,11 +146,24 @@
         {@const request = draftRequest(p.file)}
         {#if request && request.ids.length}<Drafts {request} />{/if}
       {/if}
+      {#if p.tool === "email_report"}
+        {@const base = fromFile(p.file)}
+        {#if base}<EmailBody {base} bind:request={email} bind:shown={emailShown} />{/if}
+        {#if fallback && emailShown}
+          <section class="check" aria-labelledby="{uid}-fallback">
+            <p id="{uid}-fallback">{emailShown.fallback}</p>
+            <Button class="justify-self-start" disabled={busy} onclick={saveInstead}>Save the PDF</Button>
+          </section>
+        {/if}
+      {:else if p.tool === "export_retirement_pdf"}
+        <ClientFields bind:fields={retirementFields} />
+        <p class="text-muted-foreground text-sm">Social Security numbers and Medicare IDs are never in this file.</p>
+      {/if}
       {#if p.groups.length}<p class="text-muted-foreground text-xs">{NOT_SENT}</p>{/if}
       {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
       <Dialog.Footer>
         <Button variant="secondary" disabled={busy} onclick={() => answer(false)}>Cancel</Button>
-        <Button disabled={busy || !canConfirm(p)} onclick={() => answer(true)}>{busy ? "Working" : confirmLabel(p.tool)}</Button>
+        {#if !fallback}<Button disabled={busy || !canConfirm(p) || (p.tool === "email_report" && !emailShown)} onclick={() => answer(true)}>{busy ? "Working" : confirmLabel(p.tool)}</Button>{/if}
       </Dialog.Footer>
     </Dialog.Content>
   </Dialog.Root>

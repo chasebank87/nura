@@ -7,13 +7,13 @@ use std::sync::{Arc, LazyLock};
 
 use serde_json::{Value, json};
 
-use super::sweep_tests::{Asked, Model, Move, Run, leaks};
+use super::sweep_tests::{Asked, Model, Move, Run, leaks, today};
 use crate::{
     ai::{
-        agent::{End, Notice},
+        agent::{self, ChipKind, End, Notice, Via},
         outbound::{Blocked, NewsItem, Outbound, Request, ResearchArgs, Sent, ToolSet, Topic},
         redact,
-        tools::{Ctx, Mcp, RELEASE_CONFIG, Tool, schema as s},
+        tools::{Ctx, Mcp, RELEASE_CONFIG, TOOLS, Tool, schema as s},
         vault_index,
         wire::{Outcome, Period, Public, sanitize},
     },
@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The cases here. The others wait for the tickets in `canary::LATER`.
-pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 22];
+pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 21, 22];
 
 const OFF: &str = r#"{"error":"off_in_restricted_config","status":"error"}"#;
 
@@ -473,6 +473,53 @@ fn case_20_plan_my_week_takes_no_people_and_its_counts_never_move() {
         let text = got[0].to_string();
         for word in ["\"call\"", "Follow up", "2026-12-0", "customer"] {
             assert!(!text.contains(word), "{word} in {text}");
+        }
+        clean(&run, &model);
+    }
+}
+
+#[test]
+fn case_21_emailing_the_retirement_report_to_an_fmo_starts_as_a_summary_and_never_names_a_recipient() {
+    use crate::records::reports::email;
+    use crate::records::reports::pdf::Block;
+    for full in [false, true] {
+        let (run, model) = room(full);
+        let chipped =
+            agent::chip(&mut run.db.lock().unwrap(), None, ChipKind::Plan, "plan-1", Via::Picker).unwrap();
+        model.play([
+            call("email_report", r#"{"report":"plan_retirement","plan":"{pl}","fields":["phone","email"]}"#),
+            answer("Mail opens with the summary. You choose who it goes to."),
+        ]);
+        let text = format!("Email the retirement report for ⟦{}⟧ to my FMO.", chipped.handle);
+        let talk = match run.ask(&model, Some(&chipped.conversation), &text) {
+            Asked::Ran(talk, End::Waiting) => talk,
+            other => panic!("{other:?}"),
+        };
+        {
+            let db = run.db.lock().unwrap();
+            let file = agent::pending(&db, TOOLS, &talk, today()).unwrap().unwrap().file.unwrap();
+            assert_eq!(file["clients"], false, "{file}");
+            let mut request: email::Email = serde_json::from_value(file).unwrap();
+            // The default attachment: the plan, its date and the counts, with no client and no policy number.
+            let doc = email::doc(&db, &request).unwrap();
+            assert!(!doc.blocks.iter().any(|b| matches!(b, Block::Table { .. })));
+            let shown = email::dialog(&db, &request).unwrap();
+            assert!(shown.retirement && shown.policy_note.is_none());
+            // "Include client list" shows the fields, the policy-number note and the consent rule.
+            request.clients = true;
+            let shown = email::dialog(&db, &request).unwrap();
+            assert_eq!(shown.policy_note, Some(email::POLICY_NOTE));
+            assert!(
+                shown.columns.iter().any(|c| c == "Policy number")
+                    && shown.columns.iter().any(|c| c == "Phone")
+            );
+        }
+        assert_eq!(run.answer(&model, &talk, true), End::Answered);
+        let got = results(&run, &talk);
+        assert_eq!(got.last().unwrap(), &("email_report".to_owned(), json!({ "status": "confirmed" })));
+        for body in model.bodies() {
+            let text = String::from_utf8_lossy(&body);
+            assert!(!text.contains("plan-1"), "no plan id goes out");
         }
         clean(&run, &model);
     }

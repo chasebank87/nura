@@ -9,7 +9,8 @@
   import { Button } from "$lib/components/ui/button";
   import { plans } from "$lib/plans/api";
   import { reports } from "$lib/reports/api";
-
+  import EmailReport from "$lib/reports/EmailReport.svelte";
+  import { forRetirement } from "$lib/reports/email";
   import ExportPdf from "$lib/reports/ExportPdf.svelte";
 
   const id = $derived(page.params.id!);
@@ -27,7 +28,7 @@
 <Section from={loaded}>
   {#snippet children({ plan, affected })}
     <Hero title="Choose report fields" detail="Customers affected when {plan.name} retires">
-      {#snippet actions()}<Button variant="secondary" href="/plans/{id}/retire">Back</Button><ExportPdf save={() => reports.retirement(id, $state.snapshot(fields))} what="The PDF lists {plural(affected.length, 'customer')} with the fields you chose." />{/snippet}
+      {#snippet actions()}<Button variant="secondary" href="/plans/{id}/retire">Back</Button><EmailReport base={forRetirement(id)} /><ExportPdf save={() => reports.retirement(id, $state.snapshot(fields))} what="The PDF lists {plural(affected.length, 'customer')} with the fields you chose." />{/snippet}
     </Hero>
     <div class="split">
       <section class="card">

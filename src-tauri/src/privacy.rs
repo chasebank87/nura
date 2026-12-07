@@ -153,6 +153,55 @@ fn nothing_connects_but_the_network_files_and_sync() {
     assert_eq!(hosts(sync), BTreeSet::new(), "sync names no host; CloudKit picks its own");
 }
 
+/// The Rust file that hands a report to the mail app, and its Swift file (spec §7.7). Only they name the
+/// compose bridge. Mail compose isn't network code, so neither is in `NETWORK`.
+const MAIL_RUST: &str = "src/records/reports/email.rs";
+const MAIL_SWIFT: &str = "swift/shared/MailCompose.swift";
+
+/// Each file other than the email module and its Swift file that names the compose bridge.
+fn reaches_mail_compose(files: &[(String, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, _)| path != MAIL_RUST && path != MAIL_SWIFT)
+        .filter(|(_, text)| text.contains("ns_mail_"))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+#[test]
+fn only_the_email_module_reaches_mail_compose() {
+    let all = all();
+    assert!(all.iter().any(|(path, text)| path == MAIL_RUST && text.contains("fn ns_mail_compose(")));
+    assert!(
+        all.iter().any(|(path, text)| path == MAIL_SWIFT && text.contains("@_cdecl(\"ns_mail_compose\")"))
+    );
+    assert_eq!(reaches_mail_compose(&all), Vec::<String>::new());
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file(MAIL_RUST, "fn ns_mail_compose(json: *const u8, len: isize) -> i32;"),
+        file("src/ai/tools/actions.rs", "unsafe { ns_mail_compose(j, n) }"),
+        file("src/lib.rs", "records::reports::email::on_lock(&dir);"),
+    ];
+    assert_eq!(reaches_mail_compose(&files), ["src/ai/tools/actions.rs"]);
+    // Mail compose gains no host and no network word, and the network table stays as it was.
+    let (_, swift) = all.iter().find(|(path, _)| path == MAIL_SWIFT).unwrap();
+    assert_eq!(hosts(swift), BTreeSet::new());
+    assert!(!is_network_file(MAIL_SWIFT) && !is_network_file(MAIL_RUST));
+    let files: Vec<&str> = NETWORK.iter().map(|(file, _)| *file).collect();
+    assert_eq!(files, ["swift/shared/CmsDownload.swift", "swift/shared/AiRequest.swift"]);
+}
+
+#[test]
+fn ios_deletes_the_pdf_right_after_attaching_it() {
+    let swift = fs::read_to_string(MAIL_SWIFT).unwrap();
+    let attach = swift.find("sheet.addAttachmentData(").unwrap();
+    let rest = &swift[attach..];
+    let remove = rest.find("removeItem(at: file)").unwrap();
+    let present = rest.find("top.present(sheet").unwrap();
+    assert!(remove < present, "the file is gone before the sheet shows");
+    assert!(!rest[..remove].contains("present("), "nothing shows in between");
+}
+
 /// The Rust file that decides what the download asks for. Only it may reach the Swift request.
 const DOWNLOAD_RUST: &str = "src/records/cms/download.rs";
 
