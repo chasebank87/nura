@@ -860,7 +860,13 @@ fn score(db: &mut Connection, row: &assistant::Comparison, fips: &str) -> Result
     let order: Vec<&str> = ranked.plans.iter().map(|p| p.plan.id.as_str()).collect();
     let batch = Batch::begin(db, "Nura")?;
     let map = HandleMap::new(&row.conversation);
-    let mint = |key: String| -> Result<String> {
+    // A comparison ranked again, with a county picked or special needs plans switched, keeps its source
+    // handles rather than minting two more each time.
+    let before: Stored = row.reasons.clone().and_then(|r| serde_json::from_value(r).ok()).unwrap_or_default();
+    let mint = |kept: &str, key: String| -> Result<String> {
+        if !kept.is_empty() {
+            return Ok(kept.to_owned());
+        }
         map.mint(&batch, Minter::Tool, Prefix::Source, Target::Source(key)).map(|h| h.to_string()).map_err(
             |e| match e {
                 HandleError::Vault(error) => error,
@@ -870,8 +876,8 @@ fn score(db: &mut Connection, row: &assistant::Comparison, fips: &str) -> Result
     };
     let stored = Stored {
         plans: reasons(&ranked, &criteria),
-        landscape: mint(format!("cms_landscape:{}", row.year))?,
-        pbp: mint(format!("cms_pbp:{}", row.year))?,
+        landscape: mint(&before.landscape, format!("cms_landscape:{}", row.year))?,
+        pbp: mint(&before.pbp, format!("cms_pbp:{}", row.year))?,
         considered: ranked.considered,
         hidden_snp: ranked.hidden_snp,
     };
@@ -1197,11 +1203,11 @@ fn view(db: &Connection, row: &assistant::Comparison, today: NaiveDate) -> Resul
         out.message = Some(format!("No plans found for {county} in {}.", row.year));
         return Ok(out);
     }
-    let source = |key: &str| -> String {
-        let pbp = plans.iter().any(|p| p.figure(key).pbp);
-        if pbp { stored.pbp.clone() } else { stored.landscape.clone() }
-    };
     for plan in &plans {
+        // A reason cites this plan's own figure, so its chip names the file that figure came from.
+        let source = |key: &str| -> String {
+            if plan.figure(key).pbp { stored.pbp.clone() } else { stored.landscape.clone() }
+        };
         let mut keys: Vec<&str> = vec!["premium_total", "moop_in", "stars_overall"];
         for c in criteria.wanted() {
             if let Some(k) = c.figure().filter(|k| !keys.contains(k)) {

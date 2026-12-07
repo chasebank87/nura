@@ -735,6 +735,52 @@ fn deleting_the_conversation_trashes_its_comparisons_on_every_device_and_a_saved
 }
 
 #[test]
+fn a_comparison_made_on_one_device_while_another_deletes_its_conversation_goes_to_trash_with_it() {
+    let cloud = FakeCloud::new();
+    let identity = shared_keys();
+    let mut a = Replica::new("Mac", &cloud, &identity);
+    let mut b = Replica::new("iPhone", &cloud, &identity);
+    let batch = Batch::begin(&mut a.db, "Add").unwrap();
+    batch
+        .create(
+            "customer",
+            row! { "id" => "john", "first_name" => "John", "last_name" => "Doe", "county_fips" => HAMILTON },
+        )
+        .unwrap();
+    batch.commit(None).unwrap();
+    let (talk, _) = compared(&mut a.db, &["low_moop"]);
+    settle(&mut [&mut a, &mut b]);
+    // The iPhone stores a new comparison in the conversation the Mac deletes at the same time.
+    let late = queued(&mut b.db, &talk, "john");
+    assistant::delete_conversation(&mut a.db, &talk).unwrap();
+    settle(&mut [&mut a, &mut b]);
+    for replica in [&a, &b] {
+        let row = records::image(&replica.db, "ai_comparison", &late).unwrap();
+        assert!(
+            !row["deleted_at"].is_null(),
+            "{}: a comparison can't outlive its conversation",
+            replica.name
+        );
+    }
+}
+
+#[test]
+fn ranking_again_keeps_the_source_handles_instead_of_minting_more() {
+    let mut db = vault(IN_HAMILTON);
+    let (talk, id) = compared(&mut db, &["low_moop"]);
+    let handles =
+        |db: &Connection| records::ids_any(db, "ai_handle", "conversation_id", &talk).unwrap().len();
+    let first = the_card(&mut db, &id);
+    let after_first = handles(&db);
+    let on = include_snp(&mut db, &id, true, sat()).unwrap();
+    let off = include_snp(&mut db, &id, false, sat()).unwrap();
+    assert_eq!(handles(&db), after_first, "toggling special needs plans mints no handle");
+    let sources = |c: &Card| c.plans[0].figures.iter().map(|f| f.source.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(sources(&on), sources(&first));
+    assert_eq!(sources(&off), sources(&first));
+}
+
+#[test]
 fn the_strip_says_a_scope_of_appointment_is_on_file_only_for_an_ma_soa_within_12_months() {
     let mut db = vault(IN_HAMILTON);
     let (_, id) = compared(&mut db, &["low_moop"]);

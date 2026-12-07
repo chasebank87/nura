@@ -86,3 +86,13 @@ Deviations and readings:
 - `cargo clippy --all-targets -D warnings` fails only on `ai/plan/tests.rs` lines 914-943 (`cloned_ref_to_slice_refs`), in another session's uncommitted ticket 24 review fixes, which this commit leaves out.
 
 - Results: the whole lib suite gave 1265 passed, 2 failed and 9 ignored. One failure was this ticket's delay test, which timed the turn with the wall clock and ran over 2 seconds under full-suite load. It now checks that the row has no ranking when the tool answers, and passes. The other failure, `reminders::tests::the_weekly_insights_notice_has_fixed_text_and_only_comes_with_reminders_on`, reads the real clock. It fails on Monday 2026-12-07 shortly after midnight, when an hour earlier is in last week. This ticket doesn't touch that code. `cargo fmt --check`, `bun run check` and `bun test scripts` (175) pass.
+
+### 2026-12-07: review fixes
+
+An OCR review covered the commit's 30 code files, and the ticket and the spec's privacy and compliance rules. No outbound body carries anything person-level, and no new host or network file was added. Fixed:
+
+- Medium: `ai_comparison` wasn't in Trash's `PARENTS`. If one device stored a comparison while another deleted its conversation, the comparison stayed live after sync. It also had no tombstone when the conversation was purged. It is now listed with its conversation, like `ai_message` and `ai_handle`. Test: `a_comparison_made_on_one_device_while_another_deletes_its_conversation_goes_to_trash_with_it`.
+- Low: each re-rank (a picked county, or the special needs switch) minted two more `src_` handles. A re-rank now keeps the stored ones. Test: `ranking_again_keeps_the_source_handles_instead_of_minting_more`.
+- Nit: a reason's source chip now reads the plan's own figure, not any ranked plan's.
+
+Left as is: the SOA strip counts MA and MAPD as one product line, as the first comment says. That matches CMS's SOA product types. Ticket 24's `covered` keeps them apart.
