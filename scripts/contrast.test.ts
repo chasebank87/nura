@@ -49,7 +49,7 @@ function check(where: string, text: string, under: string, least = 4.5) {
 test("the formula matches known values", () => {
   expect(contrast("#000000", "#ffffff")).toBeCloseTo(21, 5);
   expect(contrast("#767676", "#ffffff")).toBeCloseTo(4.54, 2);
-  expect(half).toBe(8);
+  expect(half).toBe(9);
 });
 
 for (const [theme, base] of [["light", light], ["dark", dark]] as const) {

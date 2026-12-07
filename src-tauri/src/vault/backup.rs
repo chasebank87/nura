@@ -788,6 +788,13 @@ pub mod tests {
         make(&vault.backup_source(kind, now).unwrap(), &folder, &quiet()).unwrap()
     }
 
+    /// The files a backup holds besides its database, by their name in it, with the database's own name.
+    pub fn held(made: &Made) -> Vec<String> {
+        let mut out: Vec<String> = made.manifest.files.keys().cloned().collect();
+        out.push(DATABASE.to_owned());
+        out
+    }
+
     fn names(folder: &Path) -> Vec<String> {
         fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
     }

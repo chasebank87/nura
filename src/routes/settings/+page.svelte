@@ -18,7 +18,7 @@
 <p class="version text-muted-foreground">Nura {shownVersion}</p>
 
 <style>
-  /* The places sit in even rows of three, so no tile is left alone on the last row. Ten, with Sync, sit in rows of two, or five when there is room. */
+  /* The places sit in rows of three, so no tile is left alone on the last row. Eleven, with Sync, end on a row of two. Ten, without it, sit in rows of two, or five when there is room. */
   .places { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
   @container page (width >= 34rem) { .places { grid-template-columns: repeat(3, minmax(0, 1fr)); } .places.pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @container page (width >= 64rem) { .places.pairs { grid-template-columns: repeat(5, minmax(0, 1fr)); } }

@@ -1,0 +1,23 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`the consent dialog says exactly what spec §10.6 says 1`] = `
+{
+  "action": "Turn on",
+  "cancel": "Not now",
+  "lines": [
+    "Nura will send requests to openrouter.ai, which passes them to an AI model.",
+    "What's sent: your questions, with the client names Nura recognizes swapped for codes. Totals about your book, with groups under 11 hidden. A few general facts about a client you pick, like status, plan type and carrier. Public plan data and news.",
+    "Never sent: names, phone numbers, emails, street addresses, full ZIP codes, birth dates, member IDs, Social Security or Medicare numbers, notes, documents or scans. Health details are never sent alongside a client.",
+    "Use @ to mention a client. Names typed any other way are sent as you typed them. Nura blocks text it recognizes from your notes, but a note retyped in your own words is sent as you typed it.",
+    "You can see every request under What Nura sent, and turn this off at any time.",
+  ],
+  "title": "Let Nura use OpenRouter?",
+}
+`;
+
+exports[`About holds the §10.6 line and the §4.3 threat-model sentence 1`] = `
+[
+  "Nura is for your own work. It isn't approved marketing material, legal advice or a plan recommendation.",
+  "Groups under 11 are hidden in each conversation. Comparing many conversations could still narrow a group down.",
+]
+`;

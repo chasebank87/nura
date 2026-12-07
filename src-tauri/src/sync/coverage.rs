@@ -19,6 +19,7 @@ use tauri::{Manager, test::MockRuntime};
 
 use super::classes::{self, Class, Key, PURGED, register};
 use crate::{
+    ai::{self, insights, sent, transport},
     app::Shared,
     error::Result,
     records::{
@@ -94,6 +95,8 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("export_list", "opens a save panel; reads only"),
     ("report_pdf", "opens a save panel; reads only"),
     ("retirement_pdf", "opens a save panel; reads only"),
+    ("report_email", "opens the mail app's compose window; reads only"),
+    ("report_email_fallback", "opens a save panel and a new email; reads only"),
     ("reminder_allow", "asks the system for notification permission; no vault write"),
     ("cms_download_check", "downloads from cms.gov; writes device-only CMS tables"),
     ("cms_download_accept", "downloads from cms.gov; writes device-only CMS tables"),
@@ -101,6 +104,35 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("scan_devices_close", "needs scanner hardware; no vault write"),
     ("scan_scanner_start", "needs scanner hardware; writes device-only scan tables"),
     ("scan_camera", "needs a camera; writes device-only scan tables"),
+    ("ai_key_connect", "opens the system browser; keeps a verifier in Swift's memory only; no vault access"),
+    (
+        "ai_key_save",
+        "asks openrouter.ai and writes this device's Keychain; ai::key::tests run `key::save` on a fake; no \
+         vault write",
+    ),
+    ("ai_key_status", "asks openrouter.ai; reads the Keychain only; no vault access"),
+    ("ai_key_remove", "deletes a Keychain item; no vault access"),
+    (
+        "ai_send",
+        "starts a turn that asks openrouter.ai on its own thread; the test runs `agent::submit`, which stores \
+         the message, and ai::agent::tests run the turn on a fake transport",
+    ),
+    (
+        "ai_confirm",
+        "carries a turn on to openrouter.ai on its own thread; the test runs `agent::decide`, which runs the \
+         confirmed action and stores the answer; ai::tools::actions::tests run each action",
+    ),
+    (
+        "ai_research",
+        "sends a confirmed web search to openrouter.ai on its own thread; ai::agent::tests run `agent::search` \
+         and `agent::research` on a fake transport, which store the search's cited results as the call's answer",
+    ),
+    ("ai_models", "asks openrouter.ai for the model and ZDR lists; no vault access"),
+    (
+        "insights_narrate",
+        "asks openrouter.ai for the week's narration; ai::insights::narrate::tests run `narrate` on a fake \
+         transport, which writes the digest row's narration and narrated_by",
+    ),
 ];
 
 const PHRASE: &str = "orchard teacup sunday";
@@ -668,6 +700,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
             row! { "type_id" => "at-call", "date" => "2026-12-01", "notes" => "Called", "customer_id" => ann },
             None,
             Some(row! { "title" => "Call back", "due_date" => "2026-12-08" }),
+            None,
         ),
     ));
     run.ok("activity_list", activities::activity_list(st(), de(json!({ "text": "" }))));
@@ -696,6 +729,123 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.ok("customer_related", timeline::customer_related(st(), ann.clone()));
     run.ok("customer_timeline", timeline::customer_timeline(st(), ann.clone()));
     run.ok("today_get", today::today_get(st()));
+    let week = run.ok("insights_get", insights::insights_get(st()));
+    run.write("insights_set", insights::insights_set(st(), false));
+    run.write("insights_set", insights::insights_set(st(), true));
+    run.ok("ai_turn", transport::ai_turn(st(), "no-turn".into()));
+    run.ok("ai_enabled_set", ai::ai_enabled_set(st(), false));
+    run.ok("ai_budget_get", ai::budget::ai_budget_get(st()));
+    run.ok("ai_budget_set", ai::budget::ai_budget_set(st(), 7.5));
+    run.ok("ai_sent_list", sent::ai_sent_list(st(), false, None));
+    run.ok("ai_sent_answer", sent::ai_sent_answer(st(), "no-turn".into()));
+    run.any("ai_sent_body", sent::ai_sent_body(st(), 1));
+    run.ok("ai_sent_months_set", sent::ai_sent_months_set(st(), 13));
+    run.ok("ai_sent_delete_all", sent::ai_sent_delete_all(st()));
+    let message =
+        ai::agent::Message { text: "How many clients turn 65 next month?".into(), ..Default::default() };
+    let started = run.instead("ai_send", Expect::Write, |db| ai::agent::submit(db, &message).map(|(s, _)| s));
+    let ai::agent::Submitted::Started { conversation: talk, .. } = started else { panic!("{started:?}") };
+    run.ok("ai_pending", ai::agent::ai_pending(st(), talk.clone()));
+    run.instead("ai_confirm", Expect::Ok, |db| ai::agent::decide(db, ai::tools::TOOLS, &talk, true));
+    run.ok("ai_messages", ai::agent::ai_messages(st(), talk.clone()));
+    run.ok(
+        "ai_render_token",
+        records::render_token::ai_render_token(st(), talk.clone(), "p_abcdef.phone".into(), None),
+    );
+    run.ok("ai_show", records::render_show::ai_show(st(), talk.clone(), "no-call".into(), None));
+    run.ok("ai_show_set", records::render_token::ai_show_set(st(), talk.clone(), "s_abcdef".into()));
+    run.ok("ai_show_chart", records::render_token::ai_show_chart(st(), talk.clone(), "ch_abcdef".into()));
+    run.any("ai_insight_charts", records::render_token::ai_insight_charts(st(), "no-insight".into()));
+    run.ok("ai_labels", records::render_token::ai_labels(st(), "customer".into(), vec![ann.clone()]));
+    {
+        use crate::ai::plan;
+        let ask = || plan::SheetAsk { spec: plan::Spec::default(), asked: vec![] };
+        run.ok("ai_plan_card", plan::ai_plan_card(st()));
+        let sheet = run.ok("ai_plan_sheet", plan::ai_plan_sheet(st(), ask()));
+        let keys = sheet.rows.iter().map(|r| r.key.clone()).collect();
+        run.ok("ai_plan_apply", plan::ai_plan_apply(st(), ask(), keys));
+        run.write("ai_plan_dismiss", plan::ai_plan_dismiss(st()));
+        let mut settings = run.ok("ai_plan_settings", plan::ai_plan_settings(st()));
+        settings.daily_cap = 6;
+        run.write("ai_plan_settings_set", plan::ai_plan_settings_set(st(), settings));
+    }
+    {
+        use crate::ai::compare;
+        let public = run.write("ai_comparison_public", compare::ai_comparison_public(st()));
+        // A comparison as `compare_plans_for` stores it, in a conversation about Ann.
+        let cmp = run.db(|db| compare::tests::queued(db, &talk, &ann));
+        run.ok("ai_comparison_card", compare::ai_comparison_card(st(), cmp.clone()));
+        run.write("ai_comparison_county", compare::ai_comparison_county(st(), cmp.clone(), "39061".into()));
+        run.write("ai_comparison_snp", compare::ai_comparison_snp(st(), cmp, true));
+        assert!(!public.is_empty());
+    }
+    {
+        use crate::ai::lint::{Channel, Purpose};
+        use records::render_draft as drafts;
+        run.ok("ai_draft_details", drafts::ai_draft_details(st()));
+        let agent =
+            drafts::Agent { name: "Pat Agent".into(), phone: "513-555-0142".into(), ..Default::default() };
+        run.write("ai_draft_agent_set", drafts::ai_draft_agent_set(st(), agent));
+        run.write("ai_tpmo_set", drafts::ai_tpmo_set(st(), "39061".into(), 3, 12, false));
+        let request = drafts::Request {
+            ids: vec![ann.clone()],
+            channel: Channel::Letter,
+            purpose: Purpose::Service,
+            template: "Hi {first_name}.".into(),
+            comparison: None,
+        };
+        run.ok("ai_draft_render", drafts::ai_draft_render(st(), request));
+        run.any(
+            "ai_draft_check",
+            drafts::ai_draft_check(
+                st(),
+                ann.clone(),
+                Channel::Letter,
+                Purpose::Service,
+                "Hi.".into(),
+                None,
+                None,
+            ),
+        );
+        run.write("ai_tpmo_remove", drafts::ai_tpmo_remove(st(), "39061".into()));
+    }
+    run.ok("ai_prefs_get", ai::prefs::ai_prefs_get(st()));
+    // Market news settings stay on this device. With the switch off, the check asks nothing.
+    run.ok("market_news_status", ai::news::market_news_status(st()));
+    run.ok("market_news_states", ai::news::market_news_states(st(), vec!["OH".into()]));
+    run.ok("market_news_turn", ai::news::market_news_turn(st(), false));
+    run.ok("market_news_check", ai::news::market_news_check(st()));
+    // So does the web research switch.
+    run.ok("web_research_status", ai::research::web_research_status(st()));
+    run.ok("web_research_turn", ai::research::web_research_turn(st(), false));
+    // So do the switch and the pairings of other AI apps (spec §9.2).
+    run.ok("ai_mcp_status", ai::mcp::ai_mcp_status(st()));
+    run.ok("ai_mcp_turn", ai::mcp::ai_mcp_turn(st(), false));
+    run.ok("ai_mcp_forget", ai::mcp::ai_mcp_forget(st(), "TEAM1:com.example.chat".into()));
+    run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));
+    run.ok("ai_checklist_set", ai::prefs::ai_checklist_set(st(), vec!["zdr_only".into()]));
+    run.write("ai_narrator_set", ai::prefs::ai_narrator_set(st(), "00000000000000ab".into()));
+    run.write("ai_commission_set", ai::prefs::ai_commission_set(st(), false));
+    run.write("ai_retention_set", ai::prefs::ai_retention_set(st(), "365".into()));
+    run.write("ai_release_set", ai::prefs::ai_release_set(st(), ai::prefs::Release::Restricted, None));
+    run.ok("ai_enabled_set", ai::ai_enabled_set(st(), true));
+    let customer = ai::agent::ChipKind::Customer;
+    let chipped = run.write(
+        "ai_chip",
+        ai::agent::ai_chip(st(), Some(talk.clone()), customer, ann.clone(), ai::agent::Via::Picker),
+    );
+    assert_eq!(chipped.conversation, talk);
+    run.ok("ai_stop", ai::agent::ai_stop(talk.clone()));
+    run.ok("ai_conversations", ai::agent::ai_conversations(st(), String::new()));
+    run.write("ai_conversation_pin", ai::agent::ai_conversation_pin(st(), talk.clone(), true));
+    run.write("ai_conversation_delete", records::assistant::ai_conversation_delete(st(), talk));
+    let fresh =
+        run.write("ai_chip", ai::agent::ai_chip(st(), None, customer, ann.clone(), ai::agent::Via::AskAbout));
+    assert_ne!(fresh.handle, chipped.handle);
+    run.write("ai_conversations_delete_all", records::assistant::ai_conversations_delete_all(st()));
+    run.ok("ai_enabled_set", ai::ai_enabled_set(st(), false));
+    let week = week.current.map(|w| w.week).unwrap_or_default();
+    run.any("insights_members", insights::insights_members(st(), week, "turning_sixty_five".into()));
     run.ok("search", commands::search(st(), "Ann".into()));
 
     // Documents.
@@ -788,6 +938,13 @@ fn every_command_stamps_every_synced_column_it_changes() {
     };
     run.ok("report_run", reports::report_run(st(), request()));
     run.ok("export_columns", reports::export::export_columns(st(), de(json!("customers"))));
+    run.ok(
+        "report_email_dialog",
+        reports::email::report_email_dialog(
+            st(),
+            de(json!({ "report": "overview", "from": "2026-01-01", "to": "2026-12-31" })),
+        ),
+    );
 
     // Merge, undo, Trash.
     let preview = js(&run.ok("merge_preview", merge::merge_preview(st(), ann.clone(), bea.clone())));

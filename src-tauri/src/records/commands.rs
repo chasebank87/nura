@@ -204,6 +204,14 @@ pub async fn record_reviewed(shared: App<'_>, table: String, id: String) -> Resu
     write(&shared, move |db| reviewed(db, &table, &id)).await
 }
 
+/// Drafts for tests outside this module, written as `draft_save` writes them.
+#[cfg(test)]
+pub mod testing {
+    pub fn draft(db: &rusqlite::Connection, key: &str, body: &str) {
+        db.execute("INSERT OR REPLACE INTO draft VALUES (?1, ?2, unixepoch())", [key, body]).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

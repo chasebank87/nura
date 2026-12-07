@@ -1,0 +1,6 @@
+County,State,Contract Number,Organization Type,Plan Type,SSA Code,FIPS Code,Organization Name,Organization Marketing Name,Parent Organization,Enrolled
+Warren,OH,H0001,Local CCP,HMO/HMOPOS,36820,39165,Example Health Plan Inc,Example Health,Example Holdings,"1,240"
+Warren,OH,H0002,Local CCP,Local PPO,36820,39165,Sample Care Co,Sample Care,Sample Group,
+Warren,OH,R0003,Regional CCP,Regional PPO,36820,39165,Regional Example,Regional Example,Example Holdings,*
+Autauga,AL,H0001,Local CCP,HMO/HMOPOS,01000,1001,Example Health Plan Inc,Example Health,Example Holdings,57
+Pending State/County,XX,H0001,Local CCP,HMO/HMOPOS,99999,,Example Health Plan Inc,Example Health,Example Holdings,12

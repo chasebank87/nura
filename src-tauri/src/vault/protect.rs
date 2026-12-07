@@ -89,6 +89,21 @@ pub fn sync_folder(dir: &Path) -> bool {
     }
 }
 
+/// `email/`, where a report waits for the mail app: Complete, and left out of device backups.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const EMAIL: (Class, bool) = (Class::Complete, true);
+
+/// Gives the folder a report waits in for the mail app its class, before any file goes in.
+pub fn email_folder(dir: &Path) -> bool {
+    #[cfg(target_os = "ios")]
+    return native::protect(dir, EMAIL.0, &[], EMAIL.1);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = dir;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +119,14 @@ mod tests {
         let names: Vec<_> = open.iter().map(|(p, _)| p.to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["sync", ".lock", "attempts.json"]);
         assert!(!names.iter().any(|n| n.starts_with("vault")), "the vault itself is always complete");
+    }
+
+    #[test]
+    fn a_report_waiting_for_mail_is_complete_and_never_backed_up() {
+        assert_eq!(EMAIL, (Class::Complete, true));
+        assert!(
+            !plan(Path::new("/data")).iter().any(|(p, _)| p.ends_with("email")),
+            "it keeps the root's class"
+        );
     }
 }

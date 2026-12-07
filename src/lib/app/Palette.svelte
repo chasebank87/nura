@@ -4,6 +4,7 @@
   import * as Dialog from "$lib/components/ui/dialog";
   import { Input } from "$lib/components/ui/input";
   import { Pin, PinOff } from "@lucide/svelte";
+  import { panel } from "$lib/ai/chat.svelte";
   import { call, undo, undos } from "./call";
   import { actionsFor, ago, hitRecord, hrefOf, isPinned, kindNames, type Visit } from "./recents";
   import { memory } from "./recents.svelte";
@@ -29,6 +30,8 @@
   $effect(() => { if (open) { now = Date.now(); active = 0; } });
 
   const query = $derived(text.trim().toLowerCase());
+  /** Opens Ask Nura with the text as it was when the list was made: picking clears the field first. */
+  const askWith = (typed: string) => () => panel.fromPalette(typed);
   const matches = (title: string) => title.toLowerCase().includes(query);
   // The record on screen offers its own commands first.
   const here = $derived(memory.here);
@@ -50,6 +53,8 @@
     ...visited.map((v) => opener(v, "Recent", `${kindNames[v.kind]}, ${ago(v.at, now)}`)),
     ...hits.map((h) => ({ group: places[h.kind][0], title: h.title, detail: h.detail ?? "", key: h.kind + h.id, record: hitRecord(h, now) ?? undefined, run: () => goto(places[h.kind][1] + h.id) })),
     ...offered.map(([title, to]) => ({ group: "Actions", title, detail: "", key: to, run: () => goto(to) })),
+    // The typed text goes into the composer, where it is redacted and waits for Send. Nothing is sent from here.
+    { group: "Actions", title: "Ask Nura…", detail: text.trim() ? "Opens the panel with this text" : "", key: "ask-nura", run: askWith(text) },
     ...(clearable ? [{ group: "Actions", title: "Clear recent", detail: "Pins stay", key: "clear-recent", run: () => memory.clearRecent() }] : []),
     ...recent.map((c) => ({ group: "Undo a change", title: `Undo: ${c.label}`, detail: "", key: c.batch, run: () => undo(c.batch) })),
   ]);

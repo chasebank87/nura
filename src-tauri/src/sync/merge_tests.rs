@@ -738,3 +738,27 @@ fn two_devices_agree_on_history_through_delete_and_restore_of_a_policy() {
     }
     assert_same(&a, &b);
 }
+
+#[test]
+fn commission_figures_and_the_release_config_set_on_one_device_hold_on_the_other() {
+    use crate::ai::{prefs, tools::Config};
+    let cloud = FakeCloud::new();
+    let (mut a, mut b) = pair(&cloud);
+    assert!(Config::read(&b.db).unwrap().commission);
+    prefs::set_commission(&a.db, false).unwrap();
+    let answer = || prefs::Answer {
+        by: prefs::Answered::OwnerAccepts,
+        text: "Invented acceptance for a test.".into(),
+        on: "2026-12-01".into(),
+    };
+    let record = prefs::Record { q1: answer(), q2: answer(), q10: answer() };
+    prefs::set_release(&a.db, prefs::Release::Full, Some(record.clone())).unwrap();
+    // The model and the checklist stay on the device that set them.
+    prefs::set_model(&a.db, "deepseek/deepseek-v4.1-flash").unwrap();
+    settle(&mut [&mut a, &mut b]);
+    let config = Config::read(&b.db).unwrap();
+    assert!(!config.commission, "the second device reads the same value");
+    assert!(!config.restricted);
+    assert_eq!(prefs::record(&b.db).unwrap(), Some(record));
+    assert_eq!(prefs::model(&b.db).unwrap(), crate::ai::outbound::MODEL);
+}

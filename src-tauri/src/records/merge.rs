@@ -122,6 +122,49 @@ impl Index {
     }
 }
 
+/// Every likely duplicate pair in the book, for the assistant's counts (`tools.md` §6.12): the two customer
+/// ids, lower first, and how they match. It runs `Index::load` and `Index::find` over the book, and folds
+/// SSN and Medicare number matches into `id`, so which protected field matched never leaves this module.
+/// No name, value or `last4` comes back.
+pub fn pairs_for_ai(db: &Connection) -> Result<Vec<(String, String, &'static str)>> {
+    let index = Index::load(db)?;
+    let kind = |why: Match| match why {
+        Match::Email => "email",
+        Match::Phone => "phone",
+        Match::NameAndBirth => "name_and_birth",
+        Match::MemberId => "member_id",
+        Match::Ssn | Match::MedicareId => "id",
+    };
+    let mut out = std::collections::BTreeSet::new();
+    let people = rows(
+        db,
+        "SELECT id, name, email, phone, birth_date, member_id FROM customer WHERE deleted_at IS NULL",
+        [],
+    )?;
+    for row in &people {
+        let id = row["id"].as_str().unwrap_or_default();
+        for likely in index.find(row, Some(id)) {
+            let (a, b) =
+                if id < likely.id.as_str() { (id, likely.id.as_str()) } else { (likely.id.as_str(), id) };
+            for why in likely.why {
+                out.insert((a.to_owned(), b.to_owned(), kind(why)));
+            }
+        }
+    }
+    for twin in rows(
+        db,
+        "SELECT mine.customer_id AS a, o.customer_id AS b FROM protected mine JOIN protected o
+            ON o.field = mine.field AND o.match_tag = mine.match_tag AND o.customer_id > mine.customer_id
+         JOIN customer x ON x.id = mine.customer_id AND x.deleted_at IS NULL
+         JOIN customer y ON y.id = o.customer_id AND y.deleted_at IS NULL",
+        [],
+    )? {
+        let text = |k: &str| twin[k].as_str().unwrap_or_default().to_owned();
+        out.insert((text("a"), text("b"), "id"));
+    }
+    Ok(out.into_iter().collect())
+}
+
 /// Likely duplicates of a saved customer, or of a form that isn't saved yet.
 pub fn duplicates(db: &Connection, id: Option<&str>, draft: &Row) -> Result<Vec<Likely>> {
     let mut row = match id {

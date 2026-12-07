@@ -216,6 +216,13 @@ impl List {
     }
 }
 
+/// The keys of a list's columns, in order. The assistant's `export_list` offers the same, and its test
+/// checks them against these.
+#[cfg(test)]
+pub fn column_keys(list: List) -> Vec<&'static str> {
+    list.columns().iter().map(|(key, ..)| *key).collect()
+}
+
 /// Exactly the chosen records, in the given order, with only the chosen columns.
 #[derive(Deserialize, Clone, Debug)]
 pub struct Wanted {

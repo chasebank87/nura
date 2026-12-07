@@ -12,8 +12,9 @@ export type Found = { rows: Activity[]; total: number; types: { id: string; name
 export const activities = {
   list: (search: Search) => call<Found>("activity_list", { search }),
   get: (id: string) => call<Activity>("activity_get", { id }),
-  save: (id: string | null, patch: Row, expected: number | null, followUp: Row | null = null) =>
-    call<Receipt>("activity_save", { id, patch, expected, followUp }),
+  /** `nura` marks an activity Nura prefilled, such as a plan comparison: one "Nura" step, which makes its type if needed. */
+  save: (id: string | null, patch: Row, expected: number | null, followUp: Row | null = null, nura = false) =>
+    call<Receipt>("activity_save", { id, patch, expected, followUp, nura }),
   remove: (id: string) => call<Receipt>("activity_delete", { id }),
   followUps: (id: string) => call<{ id: string; title: string; due_date: string; due_time: string | null; state: string }[]>("activity_follow_ups", { id }),
 };

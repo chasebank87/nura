@@ -1,0 +1,6 @@
+PREVIOUS_CONTRACT_ID,PREVIOUS_PLAN_ID,PREVIOUS_SEGMENT_ID,PREVIOUS_PLAN_NAME,CURRENT_CONTRACT_ID,CURRENT_PLAN_ID,CURRENT_SEGMENT_ID,CURRENT_PLAN_NAME,STATUS
+H0001,1,0,Example Gold (HMO),H0001,1,0,Example Gold (HMO),Renewal Plan
+H0001,2,0,Example Silver (HMO),,,,,Terminated/Non-renewed Plan
+H0002,3,0,Sample Basic (PPO),H0002,4,0,Sample Plus (PPO),Consolidated Renewal Plan
+H0002,5,0,Sample Area (PPO),H0002,5,0,Sample Area (PPO),Renewal Plan with SAR
+,,,,H0009,1,0,Brand New (HMO),New Plan

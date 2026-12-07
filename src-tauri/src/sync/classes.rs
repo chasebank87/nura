@@ -243,6 +243,44 @@ pub const SYNCED: &[Table] = &[
     record!("folder", ["name", "parent_id"]),
     record!("document", ["name", "category", "description", "folder_id", "current_version_id"]),
     record!("document_link", ["document_id", "kind", "record_id"]),
+    // The assistant's conversations, read the same on every device (Nura assistant spec, "Storage and sync
+    // classes"). Messages are never edited; a trigger refuses it. Handles hold record ids, never values.
+    record!(
+        "ai_conversation",
+        ["title", "pinned", "has_person", "public_only", "snapshot_id", "week_cut", "day_cut", "watermark"]
+    ),
+    record!("ai_message", ["conversation_id", "role", "parts", "cost"]),
+    record!(
+        "ai_handle",
+        [
+            "conversation_id",
+            "handle",
+            "kind",
+            "origin",
+            "records",
+            "figure",
+            "lineage",
+            "member_kind",
+            "sort",
+            "withheld",
+            "person_scoped",
+            "scope",
+            "spec",
+            "former",
+        ]
+    ),
+    record!("ai_chart", ["handle_id", "figures", "as_of"]),
+    record!("ai_release", ["conversation_id", "digest_week", "cell_key", "value"]),
+    record!("ai_insight", ["title", "body", "refs", "charts"]),
+    record!("ai_digest", ["week", "findings", "narration", "narrated_by"]),
+    record!("ai_tpmo_count", ["county_fips", "organizations", "plans", "represents_all"]),
+    // The sales plan's state per ISO week. No person ids: each device rebuilds the rows from the playbooks.
+    record!("ai_plan", ["week", "snapshot_id", "state", "applied_batch"]),
+    // Plan comparison cards, display only. Each goes to Trash with its conversation.
+    record!(
+        "ai_comparison",
+        ["handle", "conversation_id", "customer_id", "county_fips", "year", "criteria", "ranked", "reasons"]
+    ),
     // The sealed value and its match tag. They stay sealed to the field key inside the record.
     Table {
         name: "protected",
@@ -265,11 +303,33 @@ pub const SYNCED: &[Table] = &[
             ("added_at", Sync),
         ],
     },
-    // `idle_minutes` and the CMS download setting stay per device (owner decision 5).
+    // `idle_minutes` and the CMS download setting stay per device (owner decision 5). The assistant's
+    // listed keys hold one value for the whole vault; its other `ai.*` keys stay on each device.
     Table {
         name: "setting",
         key: Key::Column("name"),
-        rows: Rows::Keys(&["theme", "show_nura", "celebrations", "motion", "cards", "reminders"]),
+        rows: Rows::Keys(&[
+            "theme",
+            "show_nura",
+            "celebrations",
+            "motion",
+            "cards",
+            "reminders",
+            "ai.retention",
+            "ai.narrator_device",
+            "ai.insights",
+            "ai.release_config",
+            "ai.release_record",
+            "ai.commission",
+            "ai.plan",
+            "ai.plan_daily_cap",
+            "ai.plan_days",
+            "ai.playbook.*",
+            "agent.name",
+            "agent.phone",
+            "agent.email",
+            "agent.website",
+        ]),
         columns: &[("value", Sync)],
     },
     // Pins and saved views sync (owner decision 5). Form drafts and the last view stay.
@@ -316,6 +376,11 @@ pub const DEVICE_ONLY: &[&str] = &[
     "sync_restore",
     "sync_restore_seen",
     "sync_unknown",
+    // What left this device, its own spend, its copies of the projections, and the Mac's MCP pairings.
+    "ai_egress",
+    "ai_usage",
+    "ai_snapshot",
+    "ai_mcp_client",
 ];
 
 /// The clock that a column's changes go under. The two trash columns form one register.
@@ -417,5 +482,44 @@ mod tests {
             !draft.syncs_key("view:last") && !draft.syncs_key("recent:v1") && !draft.syncs_key("pins:v2")
         );
         assert!(table("customer").unwrap().syncs_key("anything"));
+    }
+
+    #[test]
+    fn the_assistants_vault_wide_settings_sync_and_its_device_switches_stay() {
+        let setting = table("setting").unwrap();
+        for key in [
+            "ai.retention",
+            "ai.narrator_device",
+            "ai.insights",
+            "ai.release_config",
+            "ai.release_record",
+            "ai.commission",
+            "ai.plan",
+            "ai.plan_daily_cap",
+            "ai.plan_days",
+            "ai.playbook.welcome",
+            "ai.playbook.turning_65",
+            "agent.name",
+            "agent.phone",
+            "agent.email",
+            "agent.website",
+        ] {
+            assert!(setting.syncs_key(key), "{key}");
+        }
+        for key in [
+            "ai.enabled",
+            "ai.model",
+            "ai.checklist",
+            "ai.budget",
+            "ai.news",
+            "ai.web_research",
+            "ai.mcp_enabled",
+        ] {
+            assert!(!setting.syncs_key(key), "{key}");
+        }
+        for name in ["ai_egress", "ai_usage", "ai_snapshot", "ai_mcp_client"] {
+            assert!(DEVICE_ONLY.contains(&name) && table(name).is_none(), "{name}");
+        }
+        assert_eq!(table("ai_message").map(|t| t.rows), Some(Rows::All), "trashing a message syncs");
     }
 }

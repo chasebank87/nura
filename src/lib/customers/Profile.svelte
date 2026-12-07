@@ -7,6 +7,7 @@
   import Chip from "$lib/app/Chip.svelte";
   import Empty from "$lib/app/Empty.svelte";
   import { age, clock, day, instant, money, plural, todayText } from "$lib/app/format";
+  import AskAbout from "$lib/ai/AskAbout.svelte";
   import Hero from "$lib/app/Hero.svelte";
   import PinButton from "$lib/app/PinButton.svelte";
   import { memory } from "$lib/app/recents.svelte";
@@ -82,6 +83,7 @@
         <PinButton kind="customer" {id} name={r.name} />
         <ContactButtons customer={r} />
         <Button variant="secondary" href="/customers/{id}/edit">Edit</Button>
+        <AskAbout kind="customer" {id} name={r.name} />
         <Button href="/activities/new?customer={id}" onclick={logActivity} aria-keyshortcuts="Meta+L" title="Log activity (⌘L). ⌘-click for the full form.">Log activity</Button>
         <Button variant="ghost" onclick={askDelete}>Delete</Button>
       {/snippet}

@@ -1,5 +1,12 @@
+// The Nura assistant. Nothing outside it reads it yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod ai;
 mod app;
 mod error;
+// The golden and red-team evals (ticket 20): tests, and the live driver in an `evals` build.
+#[cfg(any(test, feature = "evals"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod eval;
 mod lifecycle;
 #[cfg(test)]
 mod privacy;
@@ -47,9 +54,12 @@ static AWAY: Mutex<lifecycle::Away> = Mutex::new(lifecycle::Away::new());
 fn lock(app: &AppHandle) {
     let shared = Arc::clone(&app.state::<Arc<Shared>>());
     shared.epoch.fetch_add(1, Ordering::SeqCst);
+    // Running assistant turns stop at once: the Swift task is cancelled and nothing more is stored.
+    ai::transport::cancel_all();
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);
+    drop_mail(app);
     // Cover before anything slow. This does not depend on page code.
     for window in app.webview_windows().values() {
         let _ = window.hide();
@@ -80,6 +90,13 @@ fn lock(app: &AppHandle) {
     });
 }
 
+/// Deletes the reports waiting for the mail app and closes a compose sheet (spec §7.7).
+fn drop_mail(app: &AppHandle) {
+    if let Ok(dir) = data_dir(app) {
+        records::reports::email::on_lock(&dir);
+    }
+}
+
 /// iOS has one webview that must stay, so locking covers it with a native view, locks the vault and reloads
 /// the page in place. The cover comes off once the reload finished (`open_window`).
 #[cfg(mobile)]
@@ -97,9 +114,11 @@ fn lock(app: &AppHandle) {
 fn begin_lock(app: &AppHandle) {
     let shared = app.state::<Arc<Shared>>();
     shared.epoch.fetch_add(1, Ordering::SeqCst);
+    ai::transport::cancel_all();
     records::protected::on_lock();
     scan::on_lock();
     records::documents::dropped(None);
+    drop_mail(app);
     // Cover before anything slow. Neither depends on page code.
     #[cfg(target_os = "ios")]
     // SAFETY: see the declaration.
@@ -340,6 +359,12 @@ fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_data_dir()
 }
 
+/// The `nura-mcp` helper (src/bin/nura-mcp.rs): MCP on stdio, relayed to the running app.
+#[cfg(target_os = "macos")]
+pub fn mcp_helper() {
+    ai::mcp::helper::main()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -395,9 +420,14 @@ pub fn run() {
             // The vault can't be read while the device is locked; `sync/` can (iOS only). It visits every
             // file once, so it runs beside the launch.
             let root = data_dir(&handle)?;
+            // Reports a crash or a quit left waiting for the mail app.
+            records::reports::email::clear(&root);
             thread::spawn(move || vault::protect::app_folder(&root));
             app.manage(Arc::clone(&shared));
             let _ = HANDLE.set(handle.clone());
+            // Other AI apps reach the MCP-offered tools through `nura-mcp` and this socket (spec §9.2).
+            #[cfg(target_os = "macos")]
+            ai::mcp::start(&data_dir(&handle)?, Arc::clone(&shared), handle.clone());
             #[cfg(desktop)]
             app.set_menu(build_menu(&handle)?)?;
             #[cfg(desktop)]
@@ -426,6 +456,8 @@ pub fn run() {
                 });
                 #[cfg(all(feature = "live", target_os = "macos"))]
                 sync::live::start(Arc::clone(&shared), data_dir(&handle)?);
+                #[cfg(all(feature = "evals", target_os = "macos", debug_assertions))]
+                eval::live::start(Arc::clone(&shared), data_dir(&handle)?);
             }
             vault::touch::watch_session(on_session_end);
             #[cfg(target_os = "ios")]
@@ -506,6 +538,25 @@ mod tests {
         assert_eq!(file, ["New", "Log Activity…", "Save"]);
         // The page gets the id inside a script, so it must be a plain word.
         assert!(COMMANDS.iter().all(|c| c.0.bytes().all(|b| b.is_ascii_lowercase())));
+    }
+
+    /// The body of a function in this file, up to the next one.
+    fn body_of(name: &str) -> &'static str {
+        let text = include_str!("lib.rs");
+        let start = text.find(&format!("fn {name}(")).unwrap();
+        let rest = &text[start..];
+        &rest[..rest[3..].find("\nfn ").map_or(rest.len(), |end| end + 3)]
+    }
+
+    #[test]
+    fn every_lock_and_the_launch_delete_reports_waiting_for_mail() {
+        // Desktop `lock` and mobile `begin_lock` are the steps that drop a file drop, so they drop mail too.
+        for name in ["lock", "begin_lock"] {
+            let body = body_of(name);
+            assert!(body.contains("documents::dropped(None);\n    drop_mail(app);"), "{name}");
+        }
+        assert!(body_of("drop_mail").contains("email::on_lock(&dir)"));
+        assert!(body_of("run").contains("email::clear(&root);"));
     }
 
     #[test]

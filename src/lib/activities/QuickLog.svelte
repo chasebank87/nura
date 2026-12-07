@@ -18,13 +18,18 @@
   import TypeIcon from "./TypeIcon.svelte";
 
   // Logs an activity over the page that is open. Shell mounts it while it shows, so each opening starts a new form.
-  let { to, onclose }: { to: LogFor; onclose: () => void } = $props();
+  // Nura's log_activity opens it with the type, day and follow-up filled in; the user still types the notes and saves.
+  // A plan comparison card also fills in template notes, which the user edits; its type is made on Save when missing.
+  type Given = { type_id: string; date: string; follow_date: string; notes?: string; type_name?: string; nura?: boolean };
+  let { to, given, onsaved, onclose }: { to: LogFor; given?: Given; onsaved?: () => void; onclose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
   const start = to;
+  // svelte-ignore state_referenced_locally
+  const first = given;
   const form = new Form(quickDraft(start), {
-    type_id: "", date: todayText(), time: nowTime(), notes: "",
-    customer_id: start.customer, policy_id: start.policy, event_id: start.event, follow_date: "",
+    type_id: first?.type_id ?? "", date: first?.date || todayText(), time: nowTime(), notes: first?.notes ?? "",
+    customer_id: start.customer, policy_id: start.policy, event_id: start.event, follow_date: first?.follow_date ?? "",
   });
   const links = new Loaded(tasks.links);
   const kinds = new Loaded(types.list);
@@ -39,7 +44,9 @@
   $effect.pre(() => {
     if (asking) before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   });
-  const typeName = $derived(kinds.data?.find((t) => t.id === form.values.type_id)?.name);
+  const typeName = $derived(kinds.data?.find((t) => t.id === form.values.type_id)?.name ?? (form.values.type_id === first?.type_id ? first?.type_name : undefined));
+  // A type Nura asked for that the vault doesn't have yet, such as Plan comparison: Save makes it.
+  const coming = $derived(first?.type_name && kinds.data && !kinds.data.some((t) => t.id === first.type_id) ? first : null);
   const linked = $derived({ customer: form.values.customer_id as string, policy: form.values.policy_id as string, event: form.values.event_id as string });
 
   async function save(event: SubmitEvent) {
@@ -47,8 +54,10 @@
     if (asking || moving) return;
     const { follow_date, ...v } = form.values;
     const follow = follow_date ? { title: followTitle(typeName), due_date: follow_date as string, due_time: null } : null;
-    const receipt = await form.submit(() => activities.save(null, filled(v), null, follow), follow ? "Activity and follow-up saved" : "Activity saved");
-    if (receipt) onclose();
+    const receipt = await form.submit(() => activities.save(null, filled(v), null, follow, first?.nura ?? false), follow ? "Activity and follow-up saved" : "Activity saved");
+    if (!receipt) return;
+    onsaved?.();
+    onclose();
   }
 
   function dismiss() {
@@ -112,6 +121,9 @@
           <fieldset role="radiogroup" tabindex="-1" aria-invalid={!!form.errors.type_id} aria-describedby={form.errors.type_id ? "quick-type-error" : undefined}>
             <legend class="mb-2 text-sm font-medium">Type <span class="text-muted-foreground font-normal">(required)</span></legend>
             <div class="flex flex-wrap gap-2">
+              {#if coming}
+                <label class="kind"><input type="radio" name="quick-type" value={coming.type_id} bind:group={form.values.type_id} /><TypeIcon icon="star" color="mauve" />{coming.type_name}</label>
+              {/if}
               {#each all.filter((t) => t.active) as t (t.id)}
                 <label class="kind"><input type="radio" name="quick-type" value={t.id} bind:group={form.values.type_id} /><TypeIcon icon={t.icon} color={t.color} />{t.name}</label>
               {:else}<p>Every type is inactive. <a class="underline" href="/settings/activity-types" onclick={() => !form.dirty && onclose()}>Turn one on</a> to log an activity.</p>{/each}

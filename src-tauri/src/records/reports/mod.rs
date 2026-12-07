@@ -1,5 +1,6 @@
 //! Reports. Every figure names its formula and period, and lists the records it counted and left out.
 
+pub mod email;
 mod enrollment;
 pub mod export;
 mod figures;

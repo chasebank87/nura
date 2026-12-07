@@ -6,6 +6,8 @@
   import Section from "$lib/app/Section.svelte";
   import Book from "$lib/reports/Book.svelte";
   import Birthdays from "$lib/today/Birthdays.svelte";
+  import WeekCard from "$lib/insights/WeekCard.svelte";
+  import PlanCard from "$lib/plan/PlanCard.svelte";
   import { Button } from "$lib/components/ui/button";
   import type { Mood } from "$lib/nura/Nura.svelte";
   import { prefs } from "$lib/settings/prefs.svelte";
@@ -99,6 +101,8 @@
         <Birthdays />
       </div>
       <div class="grid gap-3.5">
+        <WeekCard />
+        <PlanCard />
         {#if t.events.length}
           <section class="card" aria-labelledby="coming">
             <h2 id="coming">Coming up</h2>

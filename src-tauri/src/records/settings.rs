@@ -23,7 +23,7 @@ const DEFAULT_IDLE: u64 = 5;
 /// It stays on this device. iOS suspends the app after about 30 seconds, and the vault locks then anyway.
 const GRACES: &[u64] = &[0, 30, 60];
 const DEFAULT_GRACE: u64 = 60;
-const CONFIRM_DAYS: u64 = 30;
+pub const CONFIRM_DAYS: u64 = 30;
 
 /// The idle limit of the open vault. The lock timer reads it every second.
 static IDLE_MINUTES: AtomicU64 = AtomicU64::new(DEFAULT_IDLE);
@@ -79,15 +79,15 @@ pub fn passphrase_confirmed(db: &Connection) -> Result<()> {
 
 #[derive(Serialize, PartialEq, Debug)]
 pub struct Prefs {
-    show_nura: bool,
-    celebrations: bool,
-    motion: bool,
-    cards: bool,
-    theme: String,
-    idle_minutes: u64,
-    lock_grace: u64,
-    passphrase_confirmed: Option<u64>,
-    passphrase_due: bool,
+    pub show_nura: bool,
+    pub celebrations: bool,
+    pub motion: bool,
+    pub cards: bool,
+    pub theme: String,
+    pub idle_minutes: u64,
+    pub lock_grace: u64,
+    pub passphrase_confirmed: Option<u64>,
+    pub passphrase_due: bool,
 }
 
 pub fn prefs(db: &Connection, now: u64) -> Result<Prefs> {

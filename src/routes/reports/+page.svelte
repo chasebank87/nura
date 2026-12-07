@@ -7,6 +7,8 @@
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
   import { groups, names, reports, standings, type Name, type Request } from "$lib/reports/api";
+  import EmailReport from "$lib/reports/EmailReport.svelte";
+  import { fromReport } from "$lib/reports/email";
   import ExportPdf from "$lib/reports/ExportPdf.svelte";
   import { chosenYear, isSeason, latest, seasonDays } from "$lib/reports/seasons";
   import View from "$lib/reports/View.svelte";
@@ -49,7 +51,7 @@
 </script>
 
 <Hero title="Reports" detail={season === "aep" ? `AEP ${chosen}. Sold ${day(request.from, "long")} to ${day(request.to, "long")}, starting ${day(`${chosen + 1}-01-01`, "long")}.` : season === "oep" ? `OEP ${chosen}. Sold ${day(request.from, "long")} to ${day(request.to, "long")}.` : `${day(request.from, "long")} to ${day(request.to, "long")}`} mood="think" prop="glass">
-  {#snippet actions()}<ExportPdf save={() => reports.pdf(request)} what="The PDF has this report's figures and how each is calculated." />{/snippet}
+  {#snippet actions()}<EmailReport base={fromReport(request)} /><ExportPdf save={() => reports.pdf(request)} what="The PDF has this report's figures and how each is calculated." />{/snippet}
 </Hero>
 
 <nav class="flex flex-wrap gap-1.5" aria-label="Reports">

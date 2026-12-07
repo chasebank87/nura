@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use chrono::{Days, Duration, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,7 @@ unsafe extern "C" {
 const TITLE: &str = "Nura";
 const TIMED: &str = "Something on your list is coming up.";
 const DAILY: &str = "Your list for today is ready.";
+const INSIGHTS: &str = crate::ai::insights::READY;
 /// macOS and iOS keep at most 64 for each app. The rest leaves room for snoozed ones.
 const MAX_TIMED: usize = 44;
 const DAILY_DAYS: u64 = 14;
@@ -91,34 +92,47 @@ fn stamp(at: NaiveDateTime) -> String {
     at.format("%Y-%m-%dT%H:%M").to_string()
 }
 
+/// Timed open tasks and planned events, each with its date and time.
+const TIMED_TASKS: &str = "SELECT id, due_date AS date, due_time AS time FROM task
+    WHERE state = 'open' AND due_time IS NOT NULL AND deleted_at IS NULL";
+const TIMED_EVENTS: &str = "SELECT id, date, start_time AS time FROM event
+    WHERE status = 'planned' AND start_time IS NOT NULL AND deleted_at IS NULL";
+
+/// When a notice for this row goes: its day and time less the lead.
+fn notice_at(row: &crate::records::Row, lead: i64) -> Option<NaiveDateTime> {
+    let day = row["date"].as_str().and_then(parse_date)?;
+    let time = row["time"].as_str().and_then(clock)?;
+    Duration::try_minutes(lead).and_then(|l| day.and_time(time).checked_sub_signed(l))
+}
+
+/// When the reminder for one task or event goes, as the schedule plans it, or `None` when reminders of
+/// its kind are off or it has no time. `kind` is `task` or `event`. The record pages and the assistant's
+/// display path show it; nothing about it is sent.
+pub fn next_for(db: &Connection, kind: &str, id: &str) -> Result<Option<NaiveDateTime>> {
+    let prefs = load(db)?;
+    let (on, sql, lead) = match kind {
+        "task" => (prefs.tasks, TIMED_TASKS, prefs.task_lead),
+        "event" => (prefs.events, TIMED_EVENTS, prefs.event_lead),
+        _ => return invalid("kind", Reason::NotAllowed),
+    };
+    if !on {
+        return Ok(None);
+    }
+    let found = rows(db, &format!("SELECT * FROM ({sql}) WHERE id = ?1"), [id])?;
+    Ok(found.first().and_then(|row| notice_at(row, lead)))
+}
+
 fn plan(db: &Connection, prefs: &Prefs, now: NaiveDateTime) -> Result<Plan> {
     let mut times = BTreeSet::new();
     let mut add = |sql: &str, lead: i64| -> Result<()> {
-        for row in rows(db, sql, [])? {
-            let day = row["date"].as_str().and_then(parse_date);
-            let time = row["time"].as_str().and_then(clock);
-            if let (Some(day), Some(time)) = (day, time)
-                && let Some(at) =
-                    Duration::try_minutes(lead).and_then(|l| day.and_time(time).checked_sub_signed(l))
-            {
-                times.insert(at);
-            }
-        }
+        times.extend(rows(db, sql, [])?.iter().filter_map(|row| notice_at(row, lead)));
         Ok(())
     };
     if prefs.tasks {
-        add(
-            "SELECT due_date AS date, due_time AS time FROM task
-             WHERE state = 'open' AND due_time IS NOT NULL AND deleted_at IS NULL",
-            prefs.task_lead,
-        )?;
+        add(TIMED_TASKS, prefs.task_lead)?;
     }
     if prefs.events {
-        add(
-            "SELECT date, start_time AS time FROM event
-             WHERE status = 'planned' AND start_time IS NOT NULL AND deleted_at IS NULL",
-            prefs.event_lead,
-        )?;
+        add(TIMED_EVENTS, prefs.event_lead)?;
     }
     let mut out = Plan { title: TITLE, notices: vec![], valid: BTreeSet::new() };
     // A notice that already appeared may be snoozed, so recent ones stay valid for a week.
@@ -144,6 +158,23 @@ fn plan(db: &Connection, prefs: &Prefs, now: NaiveDateTime) -> Result<Plan> {
             out.valid.insert(id);
         }
     }
+    // The week's insights, once, when the user has reminders on: at the minute after next from when the
+    // digest was written, so the notice is always at least a minute ahead while the unlock that wrote it
+    // goes on to purge Trash and plan the reminders.
+    if (prefs.tasks || prefs.events || prefs.daily)
+        && let Some((week, made)) = crate::ai::insights::ready(db, now.date())?
+        && let Some(made) = DateTime::from_timestamp(made, 0)
+    {
+        let made = made.with_timezone(&Local).naive_local();
+        let at = made.with_second(0).unwrap_or(made) + Duration::minutes(2);
+        let id = format!("insights-{week}");
+        if at > now {
+            out.notices.push(Notice { id: id.clone(), at: stamp(at), body: INSIGHTS });
+        }
+        if at > now - Duration::days(7) {
+            out.valid.insert(id);
+        }
+    }
     Ok(out)
 }
 
@@ -155,6 +186,24 @@ fn anything_due(db: &Connection, day: NaiveDate) -> Result<bool> {
         [day.to_string()],
         |r| r.get(0),
     )?)
+}
+
+/// The saved reminder settings, for `app_status(reminders)`.
+pub fn prefs(db: &Connection) -> Result<Prefs> {
+    load(db)
+}
+
+/// Whether the plan for now leaves timed reminders out, because more are due than the system keeps.
+pub fn capped(db: &Connection, now: NaiveDateTime) -> Result<bool> {
+    let prefs = load(db)?;
+    let plan = plan(db, &prefs, now)?;
+    Ok(plan.notices.iter().filter(|n| n.body == TIMED).count() >= MAX_TIMED)
+}
+
+/// What the system allows: `unavailable`, `ask`, `denied` or `allowed`. Asks Swift, which answers at once
+/// for a state already known.
+pub fn permission() -> &'static str {
+    state(unsafe { ns_notify_state() })
 }
 
 fn load(db: &Connection) -> Result<Prefs> {
@@ -311,9 +360,49 @@ mod tests {
         let id = timed(&mut db, "2026-12-03", Some("14:00"));
         let text = serde_json::to_string(&plan(&db, &all(), at(NOW)).unwrap()).unwrap();
         assert!(!text.contains("Wilhelmina") && !text.contains(&id));
-        for body in [TITLE, TIMED, DAILY] {
+        for body in [TITLE, TIMED, DAILY, INSIGHTS] {
             assert!(!body.chars().any(|c| c.is_ascii_digit()));
         }
+    }
+
+    #[test]
+    fn the_weekly_insights_notice_has_fixed_text_and_only_comes_with_reminders_on() {
+        assert_eq!(INSIGHTS, "Nura's weekly insights are ready.");
+        let mut db = memory();
+        let today = tasks::local_now().date();
+        let week = crate::ai::insights::week_of(crate::ai::agg::week_cut(today));
+        let before = tasks::local_now() - Duration::hours(1);
+        let insights = |db: &Connection, prefs: &Prefs| -> Vec<String> {
+            let plan = plan(db, prefs, before).unwrap();
+            plan.notices.iter().filter(|n| n.body == INSIGHTS).map(|n| n.id.clone()).collect()
+        };
+        let finding = serde_json::json!([{ "id": "turning_sixty_five", "text": "Wilhelmina Quill" }]);
+        let batch = Batch::begin(&mut db, "Nura's week").unwrap();
+        crate::records::assistant::add_digest(&batch, &week, &finding).unwrap();
+        batch.commit(None).unwrap();
+        assert_eq!(insights(&db, &all()), [format!("insights-{week}")]);
+        let text = serde_json::to_string(&plan(&db, &all(), before).unwrap()).unwrap();
+        assert!(!text.contains("Wilhelmina"));
+        assert!(insights(&db, &Prefs::default()).is_empty(), "reminders off");
+        crate::ai::insights::set_on(&db, false).unwrap();
+        assert!(insights(&db, &all()).is_empty(), "insights off");
+    }
+
+    #[test]
+    fn the_weekly_insights_notice_is_still_ahead_a_minute_after_the_digest() {
+        let mut db = memory();
+        let week = crate::ai::insights::week_of(crate::ai::agg::week_cut(tasks::local_now().date()));
+        let batch = Batch::begin(&mut db, "Nura's week").unwrap();
+        let finding = serde_json::json!([{ "id": "calendar" }]);
+        crate::records::assistant::add_digest(&batch, &week, &finding).unwrap();
+        batch.commit(None).unwrap();
+        // An unlock that takes 59 seconds between writing the digest and planning still schedules it.
+        let later = tasks::local_now() + Duration::seconds(59);
+        let plan = plan(&db, &all(), later).unwrap();
+        let at: Vec<&str> =
+            plan.notices.iter().filter(|n| n.body == INSIGHTS).map(|n| n.at.as_str()).collect();
+        assert_eq!(at.len(), 1, "{:?}", plan.notices);
+        assert!(at[0] > stamp(later).as_str());
     }
 
     #[test]

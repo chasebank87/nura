@@ -72,6 +72,11 @@ const PARENTS: &[(&str, &str, &str, bool)] = &[
     ("folder", "parent_id", "folder", false),
     ("document", "folder_id", "folder", false),
     ("document_link", "document_id", "document", true),
+    ("ai_message", "conversation_id", "ai_conversation", true),
+    ("ai_handle", "conversation_id", "ai_conversation", true),
+    ("ai_chart", "handle_id", "ai_handle", true),
+    ("ai_release", "conversation_id", "ai_conversation", true),
+    ("ai_comparison", "conversation_id", "ai_conversation", true),
 ];
 
 fn parent_of(table: &str, column: &str) -> Option<&'static str> {
@@ -112,6 +117,8 @@ pub enum Unique {
     Residual,
     /// One open task per customer, source and purpose. The later task goes to Trash.
     OpenTask,
+    /// One live handle per conversation and name. The row made first keeps the name; the other gets a new one.
+    Handle,
 }
 
 /// One partial unique index of the schema: live rows of `table` with equal `columns`, among the rows
@@ -175,6 +182,13 @@ pub const UNIQUE: &[Rule] = &[
         table: "event_attendee",
         kind: Unique::Pair,
         columns: &["event_id", "customer_id"],
+        when: "",
+        applies: |_| true,
+    },
+    Rule {
+        table: "ai_handle",
+        kind: Unique::Handle,
+        columns: &["conversation_id", "handle"],
         when: "",
         applies: |_| true,
     },
@@ -295,6 +309,8 @@ pub fn forget_row(db: &Connection, table: &str, id: &str, batch: &str) -> Result
         [id],
     )?;
     forget_visits(db, table, id)?;
+    // The assistant's copies hold projected columns of customers, policies and the rest by id.
+    super::assistant::drop_snapshots_holding(db, id)?;
     // A saved view can hold a customer's name as its search text.
     if table == "customer" {
         let name = image(db, table, id)?["name"].as_str().unwrap_or_default().to_lowercase();
@@ -614,6 +630,80 @@ pub fn list(db: &Connection, now: i64) -> Result<Vec<Item>> {
     Ok(out)
 }
 
+/// The kind word a record of `table` counts as in a Trash batch. An event of kind `meeting` is `meeting`,
+/// since a meeting is with a client.
+fn kind_word(table: &str, meeting: bool) -> &'static str {
+    match table {
+        "customer" | "customer_interest" | "status_history" | "consent_history" => "customer",
+        "policy" | "policy_residual" | "policy_history" | "event_policy" => "policy",
+        "plan" => "plan",
+        "event" | "event_outcome" if meeting => "meeting",
+        "event" | "event_outcome" => "event",
+        "event_attendee" => "attendee",
+        "appointment_proof" => "soa",
+        "document" | "document_link" => "document",
+        "folder" => "folder",
+        "task" => "task",
+        "activity" => "activity",
+        "plan_type" => "plan_type",
+        "activity_type" => "activity_type",
+        _ => "conversation",
+    }
+}
+
+/// One Trash batch as the assistant counts it: every kind of record it holds, so a batch is classed by
+/// all it holds and not by its main record (`tools.md` §5.2). No title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub batch: String,
+    /// The main record's kind, as Trash shows it.
+    pub main_kind: &'static str,
+    pub main: u64,
+    /// Every kind word in the batch, sorted, each once.
+    pub kinds: Vec<&'static str>,
+    pub at: i64,
+    pub days_left: i64,
+}
+
+pub fn held(db: &Connection, now: i64) -> Result<Vec<Held>> {
+    let mut kinds: std::collections::HashMap<String, std::collections::BTreeSet<&'static str>> =
+        Default::default();
+    for table in TABLES {
+        let meeting = if *table == "event" {
+            "kind = 'meeting'"
+        } else if *table == "event_outcome" {
+            "EXISTS (SELECT 1 FROM event e WHERE e.id = event_outcome.event_id AND e.kind = 'meeting')"
+        } else {
+            "0"
+        };
+        let sql =
+            format!("SELECT DISTINCT deleted_batch, {meeting} FROM {table} WHERE deleted_batch IS NOT NULL");
+        let mut query = db.prepare(&sql)?;
+        let found = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
+        for row in found {
+            let (batch, meeting) = row?;
+            kinds.entry(batch).or_default().insert(kind_word(table, meeting));
+        }
+    }
+    Ok(list(db, now)?
+        .into_iter()
+        .map(|item| Held {
+            kinds: kinds.remove(&item.id).map(|k| k.into_iter().collect()).unwrap_or_default(),
+            main_kind: if item.kind == "event_attendee" {
+                "attendee"
+            } else if item.kind == "appointment_proof" {
+                "soa"
+            } else {
+                item.kind
+            },
+            main: item.main,
+            at: item.at,
+            days_left: item.days_left,
+            batch: item.id,
+        })
+        .collect())
+}
+
 /// Purges what has been in Trash for 30 days and returns the files to delete.
 /// A batch that something still depends on waits for a later run.
 pub fn purge_expired(db: &mut Connection, now: i64) -> Result<Vec<String>> {
@@ -686,9 +776,25 @@ impl crate::vault::Vault {
     /// Removes expired Trash, old snapshots and old replaced vaults. Problems here never stop an unlock.
     pub fn clean_up(&mut self) {
         let dir = self.dir();
+        let folder = self.root().to_path_buf();
         let Ok((db, store, _)) = self.workspace() else { return };
         vault_db::drop_old_snapshots(&dir, now());
         // Replaced records may still use a document that is in Trash here, so Trash waits for them.
+        // Old assistant conversations go to Trash first, so their rows leave with the rest of it later.
+        let _ = super::assistant::expire(db, now() as i64);
+        // Ends what a lock or a quit left of the assistant's requests, and drops rows past their retention.
+        let _ = crate::ai::sent::recover(db, now() as i64);
+        // The names and notes the assistant's redactor and tripwire look for, while the vault is open.
+        let _ = crate::ai::unlocked(db);
+        // The assistant's snapshot copies for this week and this day, on a device that turned it on.
+        // With both the assistant and the weekly insights off, nothing reads them, so none are kept.
+        if crate::ai::enabled(db).unwrap_or(false) {
+            let _ = crate::ai::agg::keep_copies(db, super::today());
+        } else if !crate::ai::insights::on(db).unwrap_or(true) {
+            let _ = super::assistant::drop_all_snapshots(db);
+        }
+        // This week's insights, with the assistant on or off. Another device may have built them already.
+        let _ = crate::ai::insights::ensure(db, Some(&folder), super::today());
         if !vault_db::snapshots(&dir).iter().any(|s| s.replaced) {
             // Purges that fail now stay recorded, so the next unlock finishes them.
             let _ = purge_expired(db, now() as i64);
@@ -1040,6 +1146,47 @@ mod tests {
         assert!(recent.contains(&kept), "{recent}");
         assert_eq!(count(&db, "SELECT count(*) FROM draft WHERE key = 'pins:v1'", []).unwrap(), 0);
         assert!(live(&db, "customer", &gone).is_err(), "{batch}");
+    }
+
+    #[test]
+    fn purging_a_customer_drops_the_assistants_copies_that_hold_them() {
+        let mut db = memory();
+        let gone = add(&mut db, "customer", row! { "name" => "Synthetic Gone", "county_fips" => "39049" });
+        add(&mut db, "customer", row! { "name" => "Synthetic Kept", "county_fips" => "39061" });
+        crate::ai::agg::keep_copies(&db, crate::records::parse_date("2026-11-30").unwrap()).unwrap();
+        crate::records::assistant::keep_snapshot(&db, "2026-11-23", "week", "", "{\"customer\":[]}").unwrap();
+        let copies = |db: &Connection| count(db, "SELECT count(*) FROM ai_snapshot", []).unwrap();
+        assert_eq!(copies(&db), 3);
+        trash(&mut db, "customer", &gone);
+        assert_eq!(copies(&db), 3, "Trash can still be undone");
+        age(&db, "customer", DAYS + 1);
+        purge_expired(&mut db, now() as i64).unwrap();
+        let left: Vec<String> = db
+            .prepare("SELECT cut || ':' || cut_kind FROM ai_snapshot ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // The day copy holds the book's projections too, so it goes with the Monday one.
+        assert_eq!(left, ["2026-11-23:week"], "only copies without them are left");
+    }
+
+    #[test]
+    fn with_the_assistant_and_insights_off_an_unlock_keeps_no_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::new(dir.path().to_owned()).unwrap();
+        vault.create("orchard teacup sunday").unwrap();
+        let copies = |vault: &mut Vault| {
+            let (db, _, _) = vault.workspace().unwrap();
+            count(db, "SELECT count(*) FROM ai_snapshot", []).unwrap()
+        };
+        vault.clean_up();
+        assert_eq!(copies(&mut vault), 2, "insights are on by default, so the week has copies");
+        let (db, _, _) = vault.workspace().unwrap();
+        crate::ai::insights::set_on(db, false).unwrap();
+        vault.clean_up();
+        assert_eq!(copies(&mut vault), 0);
     }
 
     #[test]

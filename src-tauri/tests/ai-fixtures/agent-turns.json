@@ -1,0 +1,115 @@
+{
+  "_about": "Scripted OpenRouter replies for the agent loop's tests. Synthetic. `{{f}}` becomes the first figure handle in the request's last tool result, `{{p}}` the first person handle in its last user message, `{{src}}` the first source handle in its last tool result, `{{s}}` the first set handle in its last tool result.",
+  "zdr": { "data": [
+    { "model_id": "anthropic/claude-haiku-5.5", "tag": "amazon-bedrock", "safety_retention": false,
+      "supported_parameters": ["tools", "structured_outputs", "max_tokens"] },
+    { "model_id": "anthropic/claude-haiku-5.5", "tag": "google-vertex/global", "safety_retention": true,
+      "supported_parameters": ["tools", "structured_outputs", "max_tokens"] },
+    { "model_id": "deepseek/deepseek-v4.1-flash", "tag": "fireworks/us", "safety_retention": false,
+      "supported_parameters": ["tools", "structured_outputs"] },
+    { "model_id": "deepseek/deepseek-v4.1-flash", "tag": "wafer/us", "safety_retention": false,
+      "supported_parameters": ["tools"] }
+  ] },
+  "zdr_retention_only": { "data": [
+    { "model_id": "anthropic/claude-haiku-5.5", "tag": "google-vertex/global", "safety_retention": true,
+      "supported_parameters": ["tools", "structured_outputs"] }
+  ] },
+  "models": { "data": [
+    { "id": "anthropic/claude-haiku-5.5", "name": "Claude Haiku 5.5", "context_length": 200000,
+      "pricing": { "prompt": "0.0000001", "completion": "0.0000005" }, "supported_parameters": ["tools", "structured_outputs"] },
+    { "id": "deepseek/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "context_length": 128000,
+      "pricing": { "prompt": "0.0000002", "completion": "0.0000008" }, "supported_parameters": ["tools", "structured_outputs"] }
+  ] },
+  "overview_call": [
+    { "id": "gen-synth-1", "model": "anthropic/claude-haiku-5.5", "provider": "Amazon Bedrock",
+      "choices": [{ "delta": { "content": "Let me look at your book." } }] },
+    { "id": "gen-synth-1", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_synth_1", "type": "function", "function": { "name": "book_overview", "arguments": "" } } ] } }] },
+    { "id": "gen-synth-1", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "function": { "arguments": "{}" } } ] }, "finish_reason": "tool_calls" }],
+      "usage": { "cost": 0.0004 } }
+  ],
+  "overview_answer": [
+    { "id": "gen-synth-2", "model": "anthropic/claude-haiku-5.5", "provider": "Amazon Bedrock",
+      "choices": [{ "delta": { "content": "You have ⟦{{f}}⟧ clients in force. " } }] },
+    { "id": "gen-synth-2", "choices": [{ "delta": { "content": "From your book, through November." }, "finish_reason": "stop" }],
+      "usage": { "cost": 0.0003 } }
+  ],
+  "two_calls": [
+    { "id": "gen-synth-3", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_a", "type": "function", "function": { "name": "enrollment_calendar", "arguments": "{}" } },
+      { "index": 1, "id": "toolu_b", "type": "function", "function": { "name": "book_overview", "arguments": "{}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0002 } }
+  ],
+  "calendar_call": [
+    { "id": "gen-synth-4", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_c", "type": "function", "function": { "name": "enrollment_calendar", "arguments": "{}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "canary_call": [
+    { "id": "gen-synth-5", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_d", "type": "function", "function": { "name": "plans_in_area",
+        "arguments": "{\"county_fips\": \"CANARY_7F3A_ARG\", \"year\": 2027}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "unknown_call": [
+    { "id": "gen-synth-6", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_e", "type": "function", "function": { "name": "CANARY_7F3A_TOOL",
+        "arguments": "not json CANARY_7F3A_RAW" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "answer": [
+    { "id": "gen-synth-7", "model": "anthropic/claude-haiku-5.5", "provider": "Amazon Bedrock",
+      "choices": [{ "delta": { "content": "Done." }, "finish_reason": "stop" }], "usage": { "cost": 0.0001 } }
+  ],
+  "phone_answer": [
+    { "id": "gen-synth-8", "model": "anthropic/claude-haiku-5.5",
+      "choices": [{ "delta": { "content": "Her number is ⟦{{p}}.phone⟧." }, "finish_reason": "stop" }], "usage": { "cost": 0.0001 } }
+  ],
+  "bare_percent": [
+    { "id": "gen-synth-9", "model": "anthropic/claude-haiku-5.5",
+      "choices": [{ "delta": { "content": "About 40% of your clients are new." }, "finish_reason": "stop" }], "usage": { "cost": 0.0001 } }
+  ],
+  "county_call": [
+    { "id": "gen-synth-10", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_f", "type": "function", "function": { "name": "book_breakdown",
+        "arguments": "{\"measure\": \"customers\", \"by\": [\"county\"]}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "plans_in_area_call": [
+    { "id": "gen-synth-11", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_g", "type": "function", "function": { "name": "plans_in_area",
+        "arguments": "{\"county_fips\": \"39165\", \"year\": 2027}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "rank_plans_call": [
+    { "id": "gen-synth-12", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_h", "type": "function", "function": { "name": "rank_plans",
+        "arguments": "{\"county_fips\": \"39165\", \"wants\": [\"low_moop_dental\"]}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "echo_call": [
+    { "id": "gen-synth-13", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_i", "type": "function", "function": { "name": "echo_name", "arguments": "{}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "action_call": [
+    { "id": "gen-synth-14", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_j", "type": "function", "function": { "name": "test_action", "arguments": "{\"day\": \"today\"}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0001 } }
+  ],
+  "turning_call": [
+    { "id": "gen-synth-20", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": { "tool_calls": [
+      { "index": 0, "id": "toolu_t", "type": "function", "function": { "name": "turning_65", "arguments": "{\"months_ahead\": 3}" } } ] },
+      "finish_reason": "tool_calls" }], "usage": { "cost": 0.0002 } }
+  ],
+  "turning_answer": [
+    { "id": "gen-synth-21", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": {
+      "content": "These clients turn 65 in the next 3 months: ⟦{{s}}.each.name⟧." }, "finish_reason": "stop" }],
+      "usage": { "cost": 0.0002 } }
+  ],
+  "about_chip": [
+    { "id": "gen-synth-22", "model": "anthropic/claude-haiku-5.5", "choices": [{ "delta": {
+      "content": "⟦{{p}}⟧ is a client in your book." }, "finish_reason": "stop" }], "usage": { "cost": 0.0001 } }
+  ]
+}

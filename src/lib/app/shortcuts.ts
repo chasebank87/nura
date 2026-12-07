@@ -1,10 +1,10 @@
 import { recordAt, type Here } from "./recents";
 
-/** "lock" comes only from the iPad keyboard bridge (src-tauri/swift/ios/KeyCommands.swift). */
-export type Command = "palette" | "new" | "save" | "find" | "settings" | "undo" | "close" | "log" | "lock";
+/** "lock" comes only from the iPad keyboard bridge (src-tauri/swift/ios/KeyCommands.swift). "ask" opens and closes Ask Nura. */
+export type Command = "palette" | "new" | "save" | "find" | "settings" | "undo" | "close" | "log" | "lock" | "ask";
 type Keys = { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };
 
-const keys: Record<string, Command> = { k: "palette", n: "new", s: "save", f: "find", ",": "settings", z: "undo", l: "log" };
+const keys: Record<string, Command> = { k: "palette", n: "new", s: "save", f: "find", ",": "settings", z: "undo", l: "log", j: "ask" };
 
 /** The command for a key press, if it is one. While text is edited, Command-Z belongs to the text. */
 export function shortcut(event: Keys, editing: boolean): Command | null {

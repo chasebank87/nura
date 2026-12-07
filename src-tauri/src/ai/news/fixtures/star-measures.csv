@@ -1,0 +1,6 @@
+"2027 Star Ratings Data Table - Measure Stars (Synthetic fixture, invented contracts)"
+,,,"HD1: Staying Healthy: Screenings, Tests and Vaccines",,"HD2: Managing Chronic (Long Term) Conditions"
+CONTRACT_ID,Organization Type,Contract Name,Organization Marketing Name,Parent Organization,C01: Breast Cancer Screening,C02: Colorectal Cancer Screening,D01: Call Center - Foreign Language Interpreter and TTY Availability
+H0001,Local CCP,EXAMPLE HEALTH PLAN INC,Example Health,Example Holdings,4,5,3
+H0002,Local CCP,SAMPLE CARE CO,Sample Care,Sample Group,Plan too new to be measured,Not enough data available,
+H0003,Local CCP,LOW EXAMPLE,Low Example,Low Group,1,2,No data available

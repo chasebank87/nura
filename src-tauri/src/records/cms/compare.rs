@@ -19,8 +19,9 @@ use crate::{
 
 /// The most plans shown side by side.
 pub const MOST: usize = 4;
-const ACTIVITY_TYPE: &str = "at-plan-comparison";
-const ACTIVITY_NAME: &str = "Plan comparison";
+/// The activity type comparisons are logged with, here and from Nura's comparison card.
+pub const ACTIVITY_TYPE: &str = "at-plan-comparison";
+pub const ACTIVITY_NAME: &str = "Plan comparison";
 
 /// The groups of the comparison, in order, each with its figures.
 const GROUPS: &[(&str, &str, &[&str])] = &[
@@ -725,8 +726,21 @@ fn summary(grid: &Grid, chosen: &Id, county: &str) -> String {
     out
 }
 
+/// The live Plan comparison activity type, by its id or its name, without making one.
+pub fn activity_type_id(db: &Connection) -> Result<Option<String>> {
+    if live(db, "activity_type", ACTIVITY_TYPE).is_ok() {
+        return Ok(Some(ACTIVITY_TYPE.into()));
+    }
+    let named = rows(
+        db,
+        "SELECT id FROM activity_type WHERE name = ?1 COLLATE NOCASE AND deleted_at IS NULL",
+        [ACTIVITY_NAME],
+    )?;
+    Ok(named.first().and_then(|r| r["id"].as_str()).map(str::to_owned))
+}
+
 /// The activity type comparisons are logged with. It is made the first time, as part of the same step.
-fn activity_type(batch: &Batch) -> Result<String> {
+pub fn activity_type(batch: &Batch) -> Result<String> {
     if live(&batch.tx, "activity_type", ACTIVITY_TYPE).is_ok() {
         return Ok(ACTIVITY_TYPE.into());
     }

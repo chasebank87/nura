@@ -10,6 +10,7 @@ export const places = [
   ["Activity types", "/settings/activity-types", "The kinds of activities you log"],
   ["Reminders", "/settings/reminders", `When ${here} reminds you`],
   ["Plan data", "/settings/plan-data", "CMS plan files you import"],
+  ["Nura assistant", "/settings/nura", "Ask questions about your book and the Medicare market"],
   ["Trash", "/settings/trash", "Restore or remove deleted records"],
   ["Storage", "/settings/storage", `What takes space on ${here}`],
 ] as const;

@@ -1,0 +1,213 @@
+<script lang="ts">
+  // Ask Nura: a non-modal drawer on the right, a full-height sheet on a phone. Answers stream in, and VoiceOver hears each
+  // one once, when it is complete. Names and figures are filled in on the device; the request never carries them.
+  import { listen } from "@tauri-apps/api/event";
+  import { History as HistoryIcon, Plus, X } from "@lucide/svelte";
+  import { onMount, tick } from "svelte";
+  import { asError, call, explain } from "$lib/app/call";
+  import { Button } from "$lib/components/ui/button";
+  import Nura from "$lib/nura/Nura.svelte";
+  import Action from "./Action.svelte";
+  import { waits } from "./action";
+  import Composer from "./Composer.svelte";
+  import Consent from "./Consent.svelte";
+  import { ANSWERING, Announcer, IS_OFF, LOCKED, PUBLIC_ONLY, plainOf, type Mode, type View } from "./copy";
+  import History from "./History.svelte";
+  import Message from "./Message.svelte";
+  import { panel } from "./chat.svelte";
+  import { encode, fromAttrs, MARKER, type Marked } from "./provenance";
+  import SetList from "./SetList.svelte";
+
+  type Delta = { conversation: string; seq: number; text: string; done: boolean; failure: string | null };
+  let { mode }: { mode: Mode } = $props();
+  const uid = $props.id();
+
+  let view = $state.raw<View | null>(null);
+  let live = $state("");
+  let seq = 0;
+  let turn = "";
+  let announced = $state("");
+  let problem = $state("");
+  let consenting = $state(false);
+  let showing = $state<string | null>(null);
+  let scroller = $state<HTMLElement>();
+  const announcer = new Announcer();
+
+  /** Copying values Nura filled in puts a marker beside the plain text, so a paste into the composer knows where they came from. */
+  function copied(event: ClipboardEvent) {
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed || !event.clipboardData || !scroller) return;
+    const marked: Marked[] = [];
+    for (const el of scroller.querySelectorAll<HTMLElement>("[data-nura-record]")) {
+      if (!selection.containsNode(el, true)) continue;
+      const found = fromAttrs((name) => el.getAttribute(name), el.textContent ?? "");
+      if (found) marked.push(found);
+    }
+    if (!marked.length) return;
+    event.clipboardData.setData("text/plain", selection.toString());
+    event.clipboardData.setData(MARKER, encode(marked));
+    event.preventDefault();
+  }
+
+  async function load(conversation: string | null) {
+    if (!conversation) return void (view = null);
+    try {
+      const got = await call<View>("ai_messages", { conversation });
+      if (panel.conversation === conversation) view = got;
+      await tick();
+      scroller?.scrollTo({ top: scroller.scrollHeight });
+    } catch (error) {
+      problem = explain(asError(error));
+    }
+  }
+  $effect(() => void load(panel.conversation));
+
+  function started(conversation: string, at: string) {
+    panel.streaming = conversation;
+    panel.stopped = null;
+    live = "";
+    seq = 0;
+    turn = at;
+    void load(conversation);
+    // Deltas from before this point were missed; a turn that already ended sends no more.
+    void catchUp(conversation);
+  }
+
+  /** Reads the turn so far, for deltas this panel missed: before Send returned, or while it was closed. */
+  async function catchUp(conversation: string) {
+    const whole = await call<{ seq: number; text: string; done: boolean } | null>("ai_turn", { conversation }).catch(() => null);
+    if (panel.streaming !== conversation) return;
+    // The turn's thread may not have started yet; its deltas will come.
+    if (!whole) return;
+    if (whole.seq > seq) { seq = whole.seq; live = whole.text; }
+    if (whole.done) void finished(conversation);
+  }
+
+  async function finished(conversation: string) {
+    panel.streaming = null;
+    live = "";
+    await load(conversation);
+    const last = view?.messages.findLast((m) => m.role === "assistant");
+    const text = last ? announcer.done(turn || last.turn, [plainOf(last.blocks), last.notice?.copy ?? ""].filter(Boolean).join(" ")) : null;
+    // A changed string is what the live region reads, once.
+    if (text) announced = text.replace(/⟦[^⟧]*⟧/g, "");
+  }
+
+  onMount(() => {
+    const stop = listen<Delta>("nura-ai", async ({ payload }) => {
+      if (payload.conversation !== panel.streaming) return;
+      if (payload.seq <= seq) return;
+      if (payload.seq !== seq + 1) return void catchUp(payload.conversation);
+      seq = payload.seq;
+      live += payload.text;
+      if (payload.done) void finished(payload.conversation);
+    });
+    // An answer may have streamed on while the panel was closed.
+    if (panel.streaming) void catchUp(panel.streaming);
+    return () => void stop.then((off) => off());
+  });
+
+  async function again() {
+    const conversation = panel.stopped;
+    panel.stopped = null;
+    if (!conversation) return;
+    panel.conversation = conversation;
+    await load(conversation);
+    const asked = view?.messages.findLast((m) => m.role === "user");
+    if (!asked) return;
+    try {
+      const done = await call<{ outcome: string; conversation?: string; turn?: string; copy?: string }>("ai_send", { message: { conversation, text: plainOf(asked.blocks), picks: [], confirm: true, public_only: false } });
+      if (done.outcome === "started" && done.conversation && done.turn) started(done.conversation, done.turn);
+      else if (done.copy) problem = done.copy;
+    } catch (error) {
+      problem = explain(asError(error));
+    }
+  }
+
+  /** An action waits for the user: its dialog opens, with the effect and the names read here. */
+  const asking = $derived(!panel.streaming && waits(view?.messages.at(-1)?.notice));
+  const failed = $derived(!!problem || (!!view?.messages.at(-1)?.notice && !asking));
+  const mood = $derived(panel.streaming ? "think" : failed ? "worry" : "happy");
+  const status = $derived(panel.streaming ? ANSWERING : failed ? "Nura hit a problem" : "Nura is ready");
+  const shownText = $derived(live.replace(/⟦[^⟧]*⟧?/g, "…"));
+
+  function keys(event: KeyboardEvent) {
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      panel.close();
+    }
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<aside class="panel {mode}" aria-labelledby="{uid}-title" onkeydown={keys}>
+  <header>
+    <span class="mascot" aria-hidden="true"><Nura {mood} size={30} /></span>
+    <div class="grow">
+      <h2 id="{uid}-title">Ask Nura</h2>
+      <p class="text-muted-foreground text-xs">{view?.public_only ? PUBLIC_ONLY : status}</p>
+    </div>
+    <button type="button" class="round p2" aria-label="Conversations" aria-pressed={panel.history} onclick={() => (panel.history = !panel.history)}><HistoryIcon size={18} aria-hidden="true" /></button>
+    <button type="button" class="round p3" aria-label="New conversation" onclick={() => panel.fresh()}><Plus size={18} aria-hidden="true" /></button>
+    <button type="button" class="round p1" aria-label="Close Ask Nura" aria-keyshortcuts="Meta+J" onclick={() => panel.close()}><X size={18} aria-hidden="true" /></button>
+  </header>
+
+  {#if panel.enabled === false}
+    <div class="body off">
+      <p>{IS_OFF}</p>
+      <div><Button onclick={() => (consenting = true)}>Turn on</Button></div>
+    </div>
+    <Consent bind:open={consenting} onturned={(on) => (panel.enabled = on)} />
+  {:else if panel.history}
+    <div class="body"><History /></div>
+  {:else}
+    <div class="body" bind:this={scroller} oncopy={copied}>
+      {#if panel.stopped && panel.stopped === panel.conversation}
+        <div class="note" role="status"><p>{LOCKED}</p><Button size="sm" variant="secondary" onclick={again}>Ask again</Button></div>
+      {/if}
+      {#if view && panel.conversation}
+        {@const conversation = panel.conversation}
+        {#each view.messages as m, i (m.id)}
+          <Message {conversation} said={m} last={m.role === "assistant" && (i === view.messages.length - 1 || view.messages[i + 1].role === "user")} onset={(h) => (showing = h)} />
+        {/each}
+        <SetList {conversation} bind:handle={showing} />
+        {#if asking}
+          <Action {conversation} onanswered={(turn) => (turn ? started(conversation, turn) : void load(conversation))} />
+        {/if}
+      {/if}
+      {#if panel.streaming && panel.streaming === panel.conversation}
+        <p class="streaming" aria-hidden="true">{shownText}<span class="caret"></span></p>
+      {/if}
+      {#if problem}<p class="note bad" role="alert">{problem}</p>{/if}
+      {#if panel.problem}<p class="note bad" role="alert">{panel.problem}</p>{/if}
+    </div>
+    <div class="foot">
+      <Composer publicOnly={view?.public_only ?? false} empty={!view?.messages.length} onstarted={started} />
+    </div>
+  {/if}
+  <div class="sr-only" aria-live="polite">{announced}</div>
+</aside>
+
+<style>
+  .panel { z-index: 15; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: 380px; background: var(--popover); box-shadow: var(--shadow-float); }
+  .drawer, .push { position: fixed; top: max(12px, env(safe-area-inset-top)); bottom: max(12px, env(safe-area-inset-bottom)); right: max(12px, env(safe-area-inset-right)); border-radius: 28px; }
+  /* A phone, or a page narrower than 700 px: a full-height sheet that keeps the composer above the keyboard. */
+  .sheet { position: fixed; z-index: 30; left: 0; right: 0; top: calc(var(--vv-top, 0px) + env(safe-area-inset-top) + 8px); height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - 8px); width: auto; border-radius: 28px 28px 0 0; }
+  header { display: flex; align-items: center; gap: 8px; padding: 14px 14px 10px 16px; }
+  .grow { flex: 1; min-width: 0; }
+  h2 { font-size: 17px; font-weight: 800; }
+  .mascot { display: grid; flex: none; }
+  .round { display: grid; flex: none; place-items: center; width: 40px; height: 40px; background: var(--card); color: var(--foreground); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
+  .round[aria-pressed="true"] { background: var(--section-soft); }
+  .p1 { border-radius: var(--pebble-1); } .p2 { border-radius: var(--pebble-2); } .p3 { border-radius: var(--pebble-3); }
+  .body { display: grid; gap: 16px; align-content: start; padding: 4px 16px 12px; overflow: auto; overscroll-behavior: contain; }
+  .off { gap: 12px; }
+  .foot { padding: 8px 16px max(14px, calc(env(safe-area-inset-bottom) + 8px)); border-top: 1px solid var(--border); }
+  .streaming { white-space: pre-wrap; line-height: 1.5; }
+  .caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: text-bottom; border-radius: 2px; background: currentColor; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  /* Reduce Motion and "Little animations" off stop the caret, as they stop the mascot. */
+  @media (prefers-reduced-motion: reduce) { .caret { animation: none; } .round { transition: none; } }
+  :global(:root[data-motion="off"]) .caret { animation: none; }
+  @media (pointer: coarse) { .round { width: 44px; height: 44px; } }
+</style>
