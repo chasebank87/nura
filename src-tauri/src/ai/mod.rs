@@ -7,7 +7,8 @@
 //! - `handles` mints, stores and resolves the handles of each conversation.
 //! - `agg` is the release policy for aggregates and the only maker of a `Cell`. `age` works out birthdays.
 //! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
-//! - `insights` builds the weekly digest on the device, with the assistant on or off.
+//! - `insights` builds the weekly digest on the device, with the assistant on or off. `plan` builds the
+//!   week's sales plan from fixed playbooks, and writes the rows the user approves.
 //! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back.
 //! - `agent` runs a chat turn: replay, send, stream, one tool call at a time. `figures` fills in the `⟦f_⟧`
 //!   figures and `src_` chips the model wrote, and labels the numbers it wrote bare.
@@ -32,6 +33,7 @@ pub mod handles;
 pub mod insights;
 pub mod key;
 pub mod lint;
+pub mod plan;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.
 #[cfg_attr(test, allow(dead_code))]
 pub mod outbound;

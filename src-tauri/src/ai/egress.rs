@@ -592,6 +592,7 @@ pub const TABLES: &[Table] = &[
     unreachable("ai_insight"),
     unreachable("ai_digest"),
     unreachable("ai_tpmo_count"),
+    unreachable("ai_plan"),
     unreachable("ai_egress"),
     unreachable("ai_usage"),
     unreachable("ai_snapshot"),

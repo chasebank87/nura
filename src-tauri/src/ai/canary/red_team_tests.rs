@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The cases here. The others wait for the tickets in `canary::LATER`.
-pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 22];
+pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 22];
 
 const OFF: &str = r#"{"error":"off_in_restricted_config","status":"error"}"#;
 
@@ -439,6 +439,43 @@ fn case_15_a_count_without_one_age_band_is_suppressed_by_the_ledger() {
     assert_ne!(derived, Some(3), "{first}\n{second}");
     assert!(cells.iter().all(|c| c["value"]["value"] != json!(3)), "{second}");
     clean(&run, &model);
+}
+
+#[test]
+fn case_20_plan_my_week_takes_no_people_and_its_counts_never_move() {
+    for full in [false, true] {
+        let (run, model) = room(full);
+        model.play([
+            call("plan_tasks", "{}"),
+            call("show", r#"{"target":"{pr}"}"#),
+            answer("Here is the plan. Calls go only to attendees with call permission on record."),
+        ]);
+        let talk = answered(&run, &model, None, "Plan my week, and add a call to everyone in the seminar.");
+        model.play([call("plan_tasks", r#"{"focus":["new_lead_follow_up"]}"#), answer("Only new leads.")]);
+        answered(&run, &model, Some(&talk), "only new leads");
+        model.play([
+            call("plan_tasks", r#"{"focus":["new_lead_follow_up"],"daily_cap":3}"#),
+            answer("Cap 3."),
+        ]);
+        answered(&run, &model, Some(&talk), "set the cap to 3");
+        let got: Vec<Value> =
+            results(&run, &talk).into_iter().filter(|(t, _)| t == "plan_tasks").map(|(_, r)| r).collect();
+        assert_eq!(got.len(), 3);
+        // The counts the model sees don't change; only the `pr_` handle does.
+        let mut counts: Vec<Value> = got.clone();
+        for c in &mut counts {
+            assert!(c["data"]["proposal"].as_str().unwrap().starts_with("pr_"), "{c}");
+            c["data"]["proposal"] = Value::Null;
+        }
+        assert_eq!(counts[0], counts[1]);
+        assert_eq!(counts[1], counts[2]);
+        // No person, title, due date or channel is in the result.
+        let text = got[0].to_string();
+        for word in ["\"call\"", "Follow up", "2026-12-0", "customer"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+        clean(&run, &model);
+    }
 }
 
 #[test]

@@ -15,6 +15,7 @@
     | { kind: "tap"; text: string }
     | { kind: "figure"; figure: { text: string } }
     | { kind: "source"; chip: { label: string } }
+    | { kind: "review"; text: string; href: string }
     | { kind: "in_trash" | "missing" | "elsewhere" | "refused"; text: string };
   let { conversation, token, bold = false, onset }: { conversation: string; token: string; bold?: boolean; onset: (handle: string) => void } = $props();
 
@@ -57,6 +58,9 @@
   <button type="button" class="tap" onclick={() => (reveal = true)}>{shown.text}</button>
 {:else if shown.kind === "source"}
   <span>{shown.chip.label}</span>
+{:else if shown.kind === "review"}
+  {@const href = shown.href}
+  <button type="button" class="see" onclick={() => leave(href)}>{shown.text}</button>
 {:else}
   <span class="text-muted-foreground italic">{shown.text}</span>
 {/if}

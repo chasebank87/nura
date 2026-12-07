@@ -76,6 +76,20 @@ pub const ON_DEVICE: &[(&str, &str, &str)] = &[
         "permission_refused",
         "an unverified refusal leaves a person out of every contact an action proposes",
     ),
+    (
+        "customer",
+        "permission_date",
+        "whether permission was given after a policy ended, before the plan calls a former member",
+    ),
+    (
+        "customer",
+        "permission_source",
+        "whether call permission rests on a sign-in sheet or raffle slip, which isn't permission",
+    ),
+    ("customer", "created_at", "when a lead was added, for the plan's new-lead playbooks"),
+    ("customer", "address", "whether a mailing address is on file, for the permission card"),
+    ("appointment_proof", "plan_type_ids", "which plan categories a Scope of Appointment covers"),
+    ("appointment_proof", "document_id", "whether a Scope of Appointment has its signed document"),
 ];
 
 /// Whether a `Local` column may be read for use on the device: a record id, a link to one, or a column in
@@ -248,7 +262,7 @@ pub const PROOFS: Projection = Projection {
     table: "appointment_proof",
     columns: &[],
     use_: Purpose::Aggregate,
-    local: &["customer_id", "date"],
+    local: &["customer_id", "date", "plan_type_ids", "document_id"],
 };
 
 /// One person's contact rules, read live when an action proposes contact and again on Confirm
@@ -257,7 +271,17 @@ pub const CONTACTS: Projection = Projection {
     table: "customer",
     columns: &["status", "was_client", "do_not_contact", "permission", "permission_channels"],
     use_: Purpose::Aggregate,
-    local: &["id", "permission_refused"],
+    local: &["id", "permission_refused", "permission_date", "permission_source"],
+};
+
+/// What the sales plan's playbooks read about each customer beyond the book's copy, live and on the device
+/// only (spec §7.5): when the record was added and whether a mailing address is on file. Snapshot copies
+/// hold no free text, so this is never copied.
+pub const PLAN_PEOPLE: Projection = Projection {
+    table: "customer",
+    columns: &[],
+    use_: Purpose::Aggregate,
+    local: &["id", "created_at", "address"],
 };
 
 /// What the book and record tools and the digest read, in each copy.
@@ -358,6 +382,7 @@ pub const CMS_DATASETS: Projection = Projection {
 pub const ALL: &[Projection] = &[
     CUSTOMERS,
     CONTACTS,
+    PLAN_PEOPLE,
     INTERESTS,
     ACTIVITY_TYPES,
     DOCUMENTS,

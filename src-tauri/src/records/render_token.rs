@@ -107,6 +107,11 @@ pub enum Rendered {
     Refused {
         text: &'static str,
     },
+    /// A sales-plan proposal: "Review N tasks", with N counted on the device, and where the sheet opens.
+    Review {
+        text: String,
+        href: String,
+    },
 }
 
 pub const IN_TRASH: &str = "In Trash";
@@ -953,6 +958,9 @@ pub fn render_with(db: &Connection, conversation: &str, token: &str, reveal: boo
         }
         _ => {}
     }
+    if prefix == "pr" {
+        return proposal(db, conversation, &parts);
+    }
     let untrusted = !reveal && untrusted(db, conversation)?;
     if prefix == "s" {
         return set_token(db, conversation, &parts, untrusted);
@@ -972,6 +980,24 @@ pub fn render_with(db: &Connection, conversation: &str, token: &str, reveal: boo
         _ => return Ok(refused()),
     };
     record(db, rec, &id, &parts[1..], untrusted)
+}
+
+/// `⟦pr_x⟧`: the "Review N tasks" button of a sales-plan proposal (spec §7.5). The model never sees N.
+fn proposal(db: &Connection, conversation: &str, parts: &[&str]) -> Result<Rendered> {
+    let [head] = parts else { return Ok(refused()) };
+    let map = HandleMap::new(conversation);
+    let spec = match map.resolve(db, head, Prefix::Proposal) {
+        Ok(entry) => match entry.target {
+            Target::Proposal(spec) => spec,
+            _ => return Ok(refused()),
+        },
+        Err(HandleError::Vault(e)) => return Err(e),
+        Err(_) => return Ok(refused()),
+    };
+    Ok(match crate::ai::plan::review(db, super::today(), &spec)? {
+        Some((text, href)) => Rendered::Review { text, href },
+        None => refused(),
+    })
 }
 
 /// `⟦app.topic.field⟧`: this device's state, with no handle (`tools.md` §3.5). It renders on the device

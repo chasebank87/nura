@@ -436,6 +436,11 @@ impl Gen<'_> {
                     "in_force", "policies", "ssn",
                 ],
             ),
+            // `plan_tasks`'s focus: playbook names, and names that aren't one.
+            "^[a-z0-9_]{3,24}$" => pick(
+                self.rng,
+                &["new_lead_follow_up", "turning_65", "welcome", "data_cleanup", "everyone", "name"],
+            ),
             _ => panic!("the generator has no sample for the pattern {pattern}"),
         }
     }
@@ -808,6 +813,9 @@ fn example(tool: &str) -> &'static str {
         "export_list" => r#"{"target":"{s}","list":"customers","columns":["name","phone"]}"#,
         "export_mailing" => r#"{"target":"{s}"}"#,
         "export_report_pdf" => r#"{"report":"overview","period":"2026-11"}"#,
+        "plan_tasks" => {
+            r#"{"horizon":"next_14_days","focus":["new_lead_follow_up","turning_65"],"daily_cap":3}"#
+        }
         _ => panic!("{tool} has no example in the sweep"),
     }
 }

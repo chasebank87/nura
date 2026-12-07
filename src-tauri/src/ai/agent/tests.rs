@@ -127,6 +127,7 @@ impl Transport for Scripted {
                         .replace("{{f}}", &handle_in(&request, "tool", "f"))
                         .replace("{{src}}", &handle_in(&request, "tool", "src"))
                         .replace("{{s}}", &handle_in(&request, "tool", "s"))
+                        .replace("{{pr}}", &handle_in(&request, "tool", "pr"))
                         .replace("{{p}}", &handle_in(&request, "user", "p"));
                     chunk(format!("data: {text}\n\n").as_bytes());
                 }

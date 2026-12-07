@@ -739,6 +739,18 @@ fn every_command_stamps_every_synced_column_it_changes() {
     run.any("ai_insight_charts", records::render_token::ai_insight_charts(st(), "no-insight".into()));
     run.ok("ai_labels", records::render_token::ai_labels(st(), "customer".into(), vec![ann.clone()]));
     {
+        use crate::ai::plan;
+        let ask = || plan::SheetAsk { spec: plan::Spec::default(), asked: vec![] };
+        run.ok("ai_plan_card", plan::ai_plan_card(st()));
+        let sheet = run.ok("ai_plan_sheet", plan::ai_plan_sheet(st(), ask()));
+        let keys = sheet.rows.iter().map(|r| r.key.clone()).collect();
+        run.ok("ai_plan_apply", plan::ai_plan_apply(st(), ask(), keys));
+        run.write("ai_plan_dismiss", plan::ai_plan_dismiss(st()));
+        let mut settings = run.ok("ai_plan_settings", plan::ai_plan_settings(st()));
+        settings.daily_cap = 6;
+        run.write("ai_plan_settings_set", plan::ai_plan_settings_set(st(), settings));
+    }
+    {
         use crate::ai::lint::{Channel, Purpose};
         use records::render_draft as drafts;
         run.ok("ai_draft_details", drafts::ai_draft_details(st()));

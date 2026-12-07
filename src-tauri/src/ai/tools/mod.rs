@@ -108,6 +108,7 @@ pub const TOOLS: &[Tool] = &[
     actions::EXPORT_LIST,
     actions::EXPORT_MAILING,
     actions::EXPORT_REPORT_PDF,
+    super::plan::PLAN_TASKS,
 ];
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
@@ -186,6 +187,7 @@ pub fn description(name: &str) -> &'static str {
         "export_list" => "Saves a set's records as a CSV file.",
         "export_mailing" => "Saves a mailing list of the people in a set who allow mail.",
         "export_report_pdf" => "Saves a report for a period as a PDF.",
+        "plan_tasks" => "Counts of this week's sales plan by playbook. show(pr_) opens it for review.",
         _ => "",
     }
 }

@@ -53,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     crate::sync::unknown::MIGRATION,
     AI_TABLES,
     crate::records::ai_sent::MIGRATION,
+    crate::records::assistant::PLAN_TABLE,
 ];
 
 /// The assistant's tables (Nura assistant spec, "Storage and sync classes"). The synced ones are record
@@ -689,7 +690,10 @@ mod tests {
             .unwrap()
         };
         let before = schema(&db);
-        assert_eq!(before.0, 12, "eight synced tables and four that stay on the device");
+        assert_eq!(
+            before.0, 13,
+            "nine synced tables, the plan's among them, and four that stay on the device"
+        );
         db.execute_batch(AI_TABLES).unwrap();
         db.execute_batch(AI_TABLES).unwrap();
         assert_eq!(schema(&db), before);

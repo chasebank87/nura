@@ -1,6 +1,6 @@
 # Sales plan: playbooks, contact gate and approval
 
-Status: needs-triage
+Status: resolved
 Blocked by: 03, 07, 15, 22
 Phase: 2
 Spec: `spec.md` §7.5, §10.3, §11.1, §11.3, §12.2; `tools.md` §2.2, §8.1
@@ -89,3 +89,33 @@ Due dates, with the clock at Saturday 2026-12-05:
 - `retention_check_in` is a service playbook, yet `oep_guard` checks it from January to March. Spec §11.1(4) states this exception.
 
 ## Comments
+
+### 2026-12-06: built
+
+What it does: `src-tauri/src/ai/plan.rs` holds the 14 playbooks of spec §7.5. They read the book's projections (the same copy `find` reads) plus each person's contact rules, read live. Each one picks people, then `contact_gate` runs with the playbook's `Intent` from the §11.1 table and the channels it tries in order. Rust then places each task on the earliest free working day, no later than the playbook's latest day or the end of the horizon, and runs `oep_guard` for that day. Someone with no free day is left out as "no free day in this plan". `plan_tasks` builds the plan from the pinned Monday copy with the default horizon and the synced cap, and releases two breakdowns by playbook, `tasks` and `left_out`, through `agg::release`: k = 11, the complement rule against the column total, secondary suppression and the ledger. The model's `focus`, `horizon` and `daily_cap` go only into the `pr_` spec. `show(pr_)` and `⟦pr_x⟧` render "Review N tasks", with N counted on the device. The review sheet, the Today card and approval read live data. `apply` builds the plan again, checks each checked row again, and writes the tasks in one batch, "Nura's plan". Task ids are UUID v5 of (ISO week, playbook, person), and the source is `nura`/`<playbook>:<ISO week>`. `ai_plan` keeps one row per week. Undo takes back the tasks and the approval.
+
+Files:
+- Rust: `ai/plan.rs`, `ai/compliance.rs` (`Evidence`, `Contact::sourced`/`of_row`/`permission`, the attendee call rule), `ai/project.rs` (`CONTACTS` gains `permission_date` and `permission_source`; new `PLAN_PEOPLE` with `created_at` and `address`; `PROOFS` gains `plan_type_ids` and `document_id`; all are `ON_DEVICE` with reasons), `ai/wire.rs` (`Playbook`, `Dim::Playbook`), `ai/agg.rs` (`Axis::Playbook`), `ai/tools/{mod,book}.rs`, `records/tasks.rs` (`create_as`, the `nura` source, `nura_ref`), `records/assistant.rs` (`ai_plan` table and rows, `plan_has_tasks`, `attendee` labels), `records/{render_show,render_token,trash,mod}.rs`, `sync/classes.rs`, `ai/egress.rs`, `vault/db.rs`, `privacy.rs` (plan.rs may call `assistant::labels`), `sync/coverage.rs`, the canary sweep and `.scratch/ios-companion/spec.md`.
+- Page: `src/lib/plan/{api,sheet,playbooks}.ts`, `PlanSheet.svelte` (the review sheet), `PlanCard.svelte` (the Today card), `src/lib/ai/Token.svelte` (the `review` kind), `src/routes/+page.svelte`.
+
+Tests:
+- `ai::plan::tests` (24): byte-identical results across focus, cap and horizon; 4 tasks give `{"lt": 11}`, and so does the next-smallest cell; a Wednesday change; golden 18 on the fake transport (plan_tasks, then show(pr_), in one turn, with no name, title, due day or channel in any body); the `pr_` token; OEP on 2027-02-10 and 2027-04-01 with the stand-in date under "Check before contacting"; SOA coverage; renewal_review due December 7, full on that day, and quiet on September 30 and December 8; 20 tasks over 3 days with at most 3 cleanups a day; the calendar; two devices approving offline; 10 of 14 then the other 4; last week's open task; a permission revoked before approval; a failure at the 5th row; undo; a dismissal against an approval in both orders; no person id in `ai_plan`; call notes; the opt-out reminder; synthetic red-team 20; birthday cards; settings.
+- `ai::compliance::tests::{the_sales_plans_playbooks_follow_the_contact_gate, a_beneficiary_requested_basis_is_kept_with_the_task_and_never_beats_do_not_contact}`, table-driven over vaults.
+- `ai::canary`: `plan_tasks` is swept; red-team case 20 runs on the canary vault in both configs.
+- `scripts/plan.test.ts` (4).
+
+Deviations and readings:
+- `task` has no channel column, so the task doesn't store the channel. The sheet shows it, and call tasks carry the call notes. Adding a column would change the sync format.
+- `this_week` runs through the Sunday of the first working day's week, and the plan's ISO week is that day's week. So on Saturday 2026-12-05 the plan is for 2026-W50, and renewal_review is due Monday, December 7, as the criteria want.
+- Snapshot copies hold no free text. `plan_tasks` reads people, policies, events, tasks and activities from the pinned copy, but each person's contact rules, the day they were added and whether an address is on file are read live. The ledger answers a second call in the same conversation from its stored cells.
+- After sync, applied wins. A week counts as applied when its row names an approval's batch or any task from its plan is live. When two devices each write the row offline, each inserts the whole row, so the row's columns alone can't settle it. The task rows can.
+- "Added" means the record's `created_at`. "No contact in N days" means no activity in that time. `stalled_prospect` leaves out prospects added in the last 30 days.
+- `soa_before_appointment` doesn't count the plan's own tasks as appointments, so a plan follow-up doesn't set off an SOA task.
+- `birthday_card` runs `contact_gate` as service with no channel, which is plan business, and its task goes by mail. A first version let service by mail to a client through the gate. That changed `draft_message` for letters, so it was taken back.
+- `event_follow_up` reads the call permission's source from `permission_source`. A sign-in sheet, a raffle slip or no source gives "Check before contacting". An unlinked attendee gets "Add {attendee} to Nura", linked to the event.
+- `lapse_follow_up` tries call and text only when permission is dated after the policy ended. Otherwise it tries email and mail only.
+- `basis: beneficiary_requested`: on a left-out row the user can choose "They asked me to contact them". The basis goes into the task's notes, and do-not-contact still wins.
+- `plan_tasks`'s `focus` schema is a name pattern, and Rust checks each name. The restricted sweep's largest request is now 11,947 of 12,000 estimated tokens. The next tool that adds to every request needs room first.
+- With `ai.plan` off, the card hides and the unlock writes no plan row. `plan_tasks` still answers.
+- Settings commands (`ai_plan_settings`, `ai_plan_settings_set`) exist, but no Settings page section was built.
+- `Still open from before` uses the existing `task_reschedule` command to move those tasks to the plan's first working day.

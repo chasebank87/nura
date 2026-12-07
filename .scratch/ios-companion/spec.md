@@ -135,7 +135,8 @@ Restoring a backup (`vault/backup/restore.rs:72-96`) or going back to an update 
 | `ai_conversation`, `ai_handle`, `ai_chart`, `ai_release`, `ai_insight`, `ai_tpmo_count` (Nura assistant spec §5.4) | sync |
 | `ai_message` | sync; never edited, trashed with its conversation |
 | `ai_digest` | sync; one row per week, so two builds merge field by field |
-| `setting`: `ai.retention`, `ai.narrator_device`, `ai.insights`, `ai.release_config`, `ai.commission`, `agent.name`, `agent.phone`, `agent.email`, `agent.website` | sync |
+| `ai_plan` | sync; one row per ISO week with no person ids; an approval wins over a dismissal after sync |
+| `setting`: `ai.retention`, `ai.narrator_device`, `ai.insights`, `ai.release_config`, `ai.commission`, `ai.plan`, `ai.plan_daily_cap`, `ai.plan_days`, `ai.playbook.*`, `agent.name`, `agent.phone`, `agent.email`, `agent.website` | sync |
 | `setting`: other `ai.*` keys | device-only |
 | `ai_egress`, `ai_usage`, `ai_snapshot`, `ai_mcp_client` (Mac only) | device-only |
 

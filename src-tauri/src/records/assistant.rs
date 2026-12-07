@@ -550,6 +550,69 @@ pub fn digest(db: &Connection, week: &str) -> Result<Option<Week>> {
     rows(db, sql, [digest_id(week)])?.into_iter().next().map(week_of).transpose()
 }
 
+pub const PLAN: &str = "ai_plan";
+
+/// The sales plan's weekly state (Nura assistant spec §7.5, "State"): one row per ISO week, with no person
+/// ids. A state is set by writing its own column, so after sync an applied week wins over a dismissed one
+/// whatever the clocks say: `applied_batch` holds the approval, and `state` the newest dismiss or undo.
+pub const PLAN_TABLE: &str = "
+CREATE TABLE IF NOT EXISTS ai_plan (
+    id TEXT PRIMARY KEY, week TEXT NOT NULL, snapshot_id TEXT,
+    state TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN ('proposed', 'applied', 'dismissed')), applied_batch TEXT,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;";
+
+/// The id of a week's plan row. Every device works out the same one.
+pub fn plan_id(week: &str) -> String {
+    super::automatic_id(&["ai-plan", week])
+}
+
+/// A week's plan row as stored: its snapshot, state and the batch that applied it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRow {
+    pub week: String,
+    pub snapshot_id: Option<String>,
+    pub state: String,
+    pub applied_batch: Option<String>,
+}
+
+/// The live plan row of a week. None counts as proposed.
+pub fn plan_row(db: &Connection, week: &str) -> Result<Option<PlanRow>> {
+    let sql =
+        "SELECT week, snapshot_id, state, applied_batch FROM ai_plan WHERE id = ?1 AND deleted_at IS NULL";
+    Ok(rows(db, sql, [plan_id(week)])?.into_iter().next().map(|r| {
+        let text = |c: &str| r[c].as_str().map(str::to_owned);
+        PlanRow {
+            week: text("week").unwrap_or_default(),
+            snapshot_id: text("snapshot_id"),
+            state: text("state").unwrap_or_else(|| "proposed".to_owned()),
+            applied_batch: text("applied_batch"),
+        }
+    }))
+}
+
+/// Whether any live task came from a week's plan. Two devices that write the week's row offline each insert
+/// it whole, so the row alone can't say an approval happened on the other one; the synced tasks can.
+pub fn plan_has_tasks(db: &Connection, week: &str) -> Result<bool> {
+    // A week is digits, a hyphen and a W, none of them special to LIKE.
+    let sql =
+        "SELECT count(*) FROM task WHERE source_kind = 'nura' AND source_ref LIKE ?1 AND deleted_at IS NULL";
+    Ok(count(db, sql, [format!("%:{week}")])? > 0)
+}
+
+/// Writes a week's plan row as proposed when it has none. A row in Trash comes back proposed.
+pub fn add_plan(batch: &Batch, week: &str, snapshot_id: &str) -> Result<()> {
+    let row =
+        row! { "id" => plan_id(week), "week" => week, "snapshot_id" => snapshot_id, "state" => "proposed" };
+    super::create_automatic(batch, PLAN, row)
+}
+
+/// Changes a week's plan row, adding it first when it has none.
+pub fn set_plan(batch: &Batch, week: &str, snapshot_id: &str, patch: &Row) -> Result<()> {
+    add_plan(batch, week, snapshot_id)?;
+    batch.update(PLAN, &plan_id(week), patch, None).map(drop)
+}
+
 /// The saved insights, newest first: id, title, body, refs, charts and when each was saved.
 pub fn insights(db: &Connection) -> Result<Vec<Row>> {
     rows(
@@ -573,7 +636,7 @@ pub fn stored_text(db: &Connection) -> Result<String> {
 }
 
 /// The live records of a kind among `ids`, as (id, label), in the order given. A kind is `customer`,
-/// `policy`, `task` or `event`. This is for the user's own screen: the label is the record's name.
+/// `policy`, `task`, `event` or `attendee`. This is for the user's own screen: the label is the record's name.
 pub fn labels(db: &Connection, kind: &str, ids: &[String]) -> Result<Vec<(String, String)>> {
     let sql = match kind {
         "customer" => "SELECT name AS label FROM customer WHERE id = ?1 AND deleted_at IS NULL",
@@ -583,6 +646,7 @@ pub fn labels(db: &Connection, kind: &str, ids: &[String]) -> Result<Vec<(String
         }
         "task" => "SELECT title AS label FROM task WHERE id = ?1 AND deleted_at IS NULL",
         "event" => "SELECT name AS label FROM event WHERE id = ?1 AND deleted_at IS NULL",
+        "attendee" => "SELECT name AS label FROM event_attendee WHERE id = ?1 AND deleted_at IS NULL",
         _ => return invalid("kind", Reason::NotAllowed),
     };
     let mut out = vec![];

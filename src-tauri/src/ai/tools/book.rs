@@ -243,7 +243,7 @@ pub(in crate::ai) struct Book {
 
 /// The CMS plan of a policy's id in a plan year: its public id, SNP type and drug coverage. An id without
 /// a segment matches a plan's only segment.
-fn cms_plan(
+pub(in crate::ai) fn cms_plan(
     db: &rusqlite::Connection,
     cms_id: &str,
     year: u16,

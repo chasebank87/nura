@@ -396,6 +396,22 @@ pub fn show(db: &Connection, conversation: &str, call: &str, reveal: bool) -> Re
     let prefix = target.split('_').next().and_then(Prefix::from_text);
     match prefix {
         Some(Prefix::Chart) => Ok(ShowView::Chart { handle: target.to_owned() }),
+        // A sales-plan proposal: the button that opens the review sheet with the model's focus, horizon and
+        // cap. The count is read here, on the device.
+        Some(Prefix::Proposal) => {
+            let spec = match map.resolve(db, target, Prefix::Proposal) {
+                Ok(entry) => match entry.target {
+                    Target::Proposal(spec) => spec,
+                    _ => return Ok(unavailable()),
+                },
+                Err(HandleError::Vault(e)) => return Err(e),
+                Err(_) => return Ok(unavailable()),
+            };
+            Ok(match crate::ai::plan::review(db, super::today(), &spec)? {
+                Some((label, href)) => ShowView::Button { button: Button { label, href, no_visit: true } },
+                None => unavailable(),
+            })
+        }
         Some(Prefix::Set) => {
             let Some(set) = set_of(db, &map, target)? else { return Ok(unavailable()) };
             let Some(rec) = Rec::of(set.member_kind) else { return Ok(unavailable()) };

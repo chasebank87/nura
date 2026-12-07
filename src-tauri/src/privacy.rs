@@ -861,11 +861,12 @@ const RECORD_READS: &[(&str, &str)] = &[
 ];
 
 /// The one file that may call each read above: the Insights page lists a finding's records by name on the
-/// device, and nothing it returns goes out.
+/// device, and the sales plan's review sheet names each row and fills in task titles there. Nothing either
+/// returns goes out.
 /// The redactor's and tripwire's indexes read the vault's names and notes, only to compare outgoing text
 /// with them.
 const RECORD_READERS: &[(&str, &str)] =
-    &[("src/ai/insights.rs", "labels"), ("src/ai/vault_index.rs", "entries")];
+    &[("src/ai/insights.rs", "labels"), ("src/ai/plan.rs", "labels"), ("src/ai/vault_index.rs", "entries")];
 
 /// The items named right after `records::`, with each item of a `records::{…}` group.
 fn record_items(text: &str) -> BTreeSet<String> {

@@ -744,6 +744,72 @@ pub enum Purpose {
     Other,
 }
 
+/// One of the sales plan's fixed playbooks (spec §7.5). The model may name one in `plan_tasks`'s focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playbook {
+    NewLeadFollowUp,
+    NewLeadPermission,
+    SoaBeforeAppointment,
+    #[serde(rename = "turning_65")]
+    Turning65,
+    StalledProspect,
+    EventFollowUp,
+    PendingApplication,
+    Welcome,
+    #[serde(rename = "new_client_30_days")]
+    NewClient30Days,
+    RenewalReview,
+    RetentionCheckIn,
+    LapseFollowUp,
+    BirthdayCard,
+    DataCleanup,
+}
+
+impl Playbook {
+    /// Every playbook, in the order of the spec's table.
+    pub const ALL: [Playbook; 14] = [
+        Playbook::NewLeadFollowUp,
+        Playbook::NewLeadPermission,
+        Playbook::SoaBeforeAppointment,
+        Playbook::Turning65,
+        Playbook::StalledProspect,
+        Playbook::EventFollowUp,
+        Playbook::PendingApplication,
+        Playbook::Welcome,
+        Playbook::NewClient30Days,
+        Playbook::RenewalReview,
+        Playbook::RetentionCheckIn,
+        Playbook::LapseFollowUp,
+        Playbook::BirthdayCard,
+        Playbook::DataCleanup,
+    ];
+
+    /// The name as the model and the settings write it, such as `turning_65`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Playbook::NewLeadFollowUp => "new_lead_follow_up",
+            Playbook::NewLeadPermission => "new_lead_permission",
+            Playbook::SoaBeforeAppointment => "soa_before_appointment",
+            Playbook::Turning65 => "turning_65",
+            Playbook::StalledProspect => "stalled_prospect",
+            Playbook::EventFollowUp => "event_follow_up",
+            Playbook::PendingApplication => "pending_application",
+            Playbook::Welcome => "welcome",
+            Playbook::NewClient30Days => "new_client_30_days",
+            Playbook::RenewalReview => "renewal_review",
+            Playbook::RetentionCheckIn => "retention_check_in",
+            Playbook::LapseFollowUp => "lapse_follow_up",
+            Playbook::BirthdayCard => "birthday_card",
+            Playbook::DataCleanup => "data_cleanup",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Playbook> {
+        Playbook::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
 /// A group-by key or filter in a released aggregate. The set is closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -774,6 +840,8 @@ pub enum Dim {
     Weekday(Weekday),
     /// One of the agent's catalog plans.
     CatalogPlan(Handle),
+    /// One playbook of the sales plan, in `plan_tasks` only.
+    Playbook(Playbook),
 }
 
 /// A day of the week.
@@ -874,6 +942,7 @@ wire_types!(
     Channel,
     EventKind,
     Purpose,
+    Playbook,
     Dim,
     Weekday,
     Outcome,

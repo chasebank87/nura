@@ -70,7 +70,11 @@ pub(super) fn check_links(db: &Connection, patch: &Row, before: &Row) -> Result<
 }
 
 /// Adds a task inside another change. `source` says which record asked for it.
-pub fn create(batch: &Batch, mut task: Row, source: Option<(&str, &str)>) -> Result<String> {
+pub fn create(batch: &Batch, task: Row, source: Option<(&str, &str)>) -> Result<String> {
+    batch.create("task", checked(batch, task, source)?)
+}
+
+fn checked(batch: &Batch, mut task: Row, source: Option<(&str, &str)>) -> Result<Row> {
     task.entry("title").or_insert(Value::Null);
     task.entry("due_date").or_insert(Value::Null);
     validate(&mut task)?;
@@ -79,7 +83,23 @@ pub fn create(batch: &Batch, mut task: Row, source: Option<(&str, &str)>) -> Res
         task.insert("source_kind".into(), kind.into());
         task.insert("source_ref".into(), id.into());
     }
-    batch.create("task", task)
+    Ok(task)
+}
+
+/// Adds a task under an id the caller worked out, such as one every device works out the same for the
+/// same plan row, so two devices that add it offline write one row. A row with that id that is already
+/// live stays as it is, and the answer is false. One in Trash, such as after an undo, comes back with
+/// these values.
+pub fn create_as(batch: &Batch, id: &str, task: Row, source: Option<(&str, &str)>) -> Result<bool> {
+    let mut task = checked(batch, task, source)?;
+    match live(&batch.tx, "task", id) {
+        Ok(_) => return Ok(false),
+        Err(AppError::NotFound) => {}
+        Err(e) => return Err(e),
+    }
+    task.insert("id".into(), id.into());
+    super::create_automatic(batch, "task", task)?;
+    Ok(true)
 }
 
 pub fn save(
@@ -317,8 +337,22 @@ fn source(db: &Connection, group: &Group) -> Result<(String, String)> {
             let title = group.task.get("title").and_then(Value::as_str).unwrap_or_default();
             Ok(("batch".to_owned(), title.trim().to_lowercase()))
         }
+        // Nura's plan: the playbook and the ISO week, such as `welcome:2026-W50`.
+        (Some("nura"), Some(at)) if nura_ref(at) => Ok(("nura".to_owned(), at.to_owned())),
         _ => invalid("source", Reason::NotAllowed),
     }
+}
+
+/// Whether a source ref is one Nura's plan writes: a playbook name, a colon and an ISO week.
+pub fn nura_ref(at: &str) -> bool {
+    let Some((playbook, week)) = at.split_once(':') else { return false };
+    let (year, number) = week.split_once("-W").unwrap_or_default();
+    !playbook.is_empty()
+        && playbook.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+        && number.parse::<u8>().is_ok_and(|n| (1..=53).contains(&n))
+        && number.len() == 2
 }
 
 /// An open task from the same source, for the same purpose.

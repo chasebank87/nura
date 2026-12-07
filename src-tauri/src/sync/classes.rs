@@ -274,6 +274,8 @@ pub const SYNCED: &[Table] = &[
     record!("ai_insight", ["title", "body", "refs", "charts"]),
     record!("ai_digest", ["week", "findings", "narration", "narrated_by"]),
     record!("ai_tpmo_count", ["county_fips", "organizations", "plans", "represents_all"]),
+    // The sales plan's state per ISO week. No person ids: each device rebuilds the rows from the playbooks.
+    record!("ai_plan", ["week", "snapshot_id", "state", "applied_batch"]),
     // The sealed value and its match tag. They stay sealed to the field key inside the record.
     Table {
         name: "protected",
@@ -314,6 +316,10 @@ pub const SYNCED: &[Table] = &[
             "ai.release_config",
             "ai.release_record",
             "ai.commission",
+            "ai.plan",
+            "ai.plan_daily_cap",
+            "ai.plan_days",
+            "ai.playbook.*",
             "agent.name",
             "agent.phone",
             "agent.email",
@@ -483,6 +489,11 @@ mod tests {
             "ai.release_config",
             "ai.release_record",
             "ai.commission",
+            "ai.plan",
+            "ai.plan_daily_cap",
+            "ai.plan_days",
+            "ai.playbook.welcome",
+            "ai.playbook.turning_65",
             "agent.name",
             "agent.phone",
             "agent.email",

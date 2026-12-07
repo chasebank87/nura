@@ -445,6 +445,31 @@ pub enum Gate {
     Review(Hold),
 }
 
+/// What a recorded permission rests on, read from where the agent says it came from. A raffle slip or a
+/// sign-in sheet alone isn't permission to call (42 CFR 422.2264(a)), and a permission with no source can't
+/// show it is more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evidence {
+    Recorded,
+    SignInSheet,
+    Unknown,
+}
+
+impl Evidence {
+    /// The kind of source the agent typed, such as "Phone call" or "Seminar sign-in sheet".
+    pub fn of(source: Option<&str>) -> Evidence {
+        let text = source.unwrap_or_default().trim().to_lowercase();
+        let squeezed: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        if text.is_empty() {
+            Evidence::Unknown
+        } else if squeezed.contains("signin") || squeezed.contains("raffle") {
+            Evidence::SignInSheet
+        } else {
+            Evidence::Recorded
+        }
+    }
+}
+
 /// One person's contact rules, as the vault holds them now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contact {
@@ -453,6 +478,9 @@ pub struct Contact {
     client: bool,
     /// No longer a client, but was one.
     former: bool,
+    evidence: Evidence,
+    /// The day permission was recorded.
+    pub permission_date: Option<NaiveDate>,
 }
 
 impl Contact {
@@ -470,7 +498,24 @@ impl Contact {
         consent.insert("permission".into(), permission.into());
         let names = serde_json::to_string(channels).unwrap_or_else(|_| "[]".into());
         consent.insert("permission_channels".into(), names.into());
-        Contact { consent, client: status == "client", former: status == "inactive" && was_client }
+        let evidence = if permission == "granted" { Evidence::Recorded } else { Evidence::Unknown };
+        Contact {
+            consent,
+            client: status == "client",
+            former: status == "inactive" && was_client,
+            evidence,
+            permission_date: None,
+        }
+    }
+
+    /// The same person, with where their permission came from and when.
+    pub fn sourced(self, source: Option<&str>, date: Option<NaiveDate>) -> Self {
+        Contact { evidence: Evidence::of(source), permission_date: date, ..self }
+    }
+
+    /// Their permission: `unknown`, `granted`, `denied` or `unverified`.
+    pub fn permission(&self) -> &str {
+        self.consent.get("permission").and_then(Value::as_str).unwrap_or("unknown")
     }
 
     /// A person's rules read live. `None` when they are in Trash or gone.
@@ -478,21 +523,29 @@ impl Contact {
         use rusqlite::types::Value as V;
         let p = project::CONTACTS;
         let found = p.read_where(db, &[("id", V::Text(id.to_owned()))])?;
-        let Some(row) = found.first() else { return Ok(None) };
+        Ok(found.first().map(|row| Contact::of_row(row)))
+    }
+
+    /// One person's rules from a row of `project::CONTACTS`.
+    pub fn of_row(row: &[rusqlite::types::Value]) -> Self {
+        use rusqlite::types::Value as V;
+        let p = project::CONTACTS;
         let text = |c: &str| match p.at(c).and_then(|i| row.get(i)) {
             Some(V::Text(t)) => t.clone(),
             _ => String::new(),
         };
         let flag = |c: &str| matches!(p.at(c).and_then(|i| row.get(i)), Some(V::Integer(n)) if *n != 0);
         let channels: Vec<Channel> = serde_json::from_str(&text("permission_channels")).unwrap_or_default();
-        Ok(Some(Contact::new(
+        let source = text("permission_source");
+        Contact::new(
             &text("status"),
             flag("was_client"),
             flag("do_not_contact"),
             &text("permission"),
             flag("permission_refused"),
             &channels,
-        )))
+        )
+        .sourced(Some(&source), parse_date(&text("permission_date")))
     }
 }
 
@@ -535,7 +588,12 @@ pub fn contact_gate(
         }
         // Its own rule, not `consent::mailing`: unknown and unverified permission don't stop the card.
         Intent::PermissionCard if channel == Some(Channel::Mail) => Gate::Allowed,
-        Intent::EventAttendeeFollowUp if on == Channel::Call && decided.why != Why::Granted => {
+        // A call needs call permission recorded for the attendee. A sign-in sheet or a raffle slip alone, or
+        // a permission whose source is unknown, goes to the user to check.
+        Intent::EventAttendeeFollowUp
+            if on == Channel::Call
+                && (decided.why != Why::Granted || person.evidence != Evidence::Recorded) =>
+        {
             Gate::Review(Hold::NoCallPermission)
         }
         Intent::FollowUp | Intent::Outreach if channel.is_none() => Gate::Blocked(Hold::Channel),
@@ -883,6 +941,256 @@ mod tests {
         // The first MA policy sets the month, not a later one.
         let earlier = [april[0].clone(), cover(Line::Ma, None, Some("2020-06-01"), Some("2021-01-31"), true)];
         assert_eq!(oep_guard(day(2027, 5, 15), Intent::FollowUp, None, &earlier), Oep::Pass);
+    }
+
+    /// What a playbook did for one person, read from the sales plan's review sheet.
+    #[derive(Debug, PartialEq)]
+    enum Got {
+        Task(Option<Channel>),
+        LeftOut(&'static str),
+        CheckFirst(&'static str),
+        Nothing,
+    }
+
+    fn got(sheet: &crate::ai::plan::Sheet, p: crate::ai::wire::Playbook, id: &str) -> Got {
+        use crate::ai::plan::tests::row_of;
+        if let Some(row) = row_of(sheet, p, id) {
+            return Got::Task(row.channel);
+        }
+        let of = |list: &[crate::ai::plan::SheetHeld]| {
+            list.iter().find(|h| h.playbook == p && h.customer.as_deref() == Some(id)).map(|h| h.reason)
+        };
+        match (of(&sheet.check_first), of(&sheet.left_out)) {
+            (Some(why), _) => Got::CheckFirst(why),
+            (_, Some(why)) => Got::LeftOut(why),
+            _ => Got::Nothing,
+        }
+    }
+
+    /// The playbook rules of spec §11.1, each on a vault of its own, on Saturday 2026-12-05.
+    #[test]
+    fn the_sales_plans_playbooks_follow_the_contact_gate() {
+        use crate::{
+            ai::{
+                plan::{
+                    Why,
+                    tests::{added, day, person, policy, sat, set, sheet_on, vault},
+                },
+                wire::Playbook::*,
+            },
+            records::{Batch, Row},
+            row,
+        };
+        use Channel::*;
+        type Setup = fn(&Batch);
+        let new_lead_dnc: Setup = |b| {
+            person(b, "x", "prospect", "granted", r#"["call"]"#);
+            added(b, "x", day(2026, 12, 3));
+            set(b, "x", row! { "do_not_contact" => 1 });
+        };
+        let turning_dnc: Setup = |b| {
+            person(b, "x", "lead", "granted", r#"["call"]"#);
+            set(b, "x", row! { "do_not_contact" => 1, "birth_date" => "1962-04-15" });
+        };
+        let attendee = |b: &Batch, source: Option<&str>, dnc: i64| {
+            person(b, "x", "prospect", "granted", r#"["call"]"#);
+            set(b, "x", row! { "do_not_contact" => dnc, "permission_source" => source });
+            let e = b
+                .create(
+                    "event",
+                    row! { "name" => "Synthetic Seminar", "kind" => "seminar", "date" => "2026-12-03" },
+                )
+                .unwrap();
+            b.create(
+                "event_attendee",
+                row! { "event_id" => e, "customer_id" => "x", "name" => "Invented x" },
+            )
+            .unwrap();
+        };
+        let welcome = |b: &Batch, permission: &str, dnc: i64, refused: i64| {
+            person(b, "x", "client", permission, "[]");
+            set(b, "x", row! { "do_not_contact" => dnc, "permission_refused" => refused });
+            b.create(
+                "activity",
+                row! { "type_id" => "at-call", "date" => "2026-11-20", "customer_id" => "x" },
+            )
+            .unwrap();
+            policy(b, "x", "Medicare Advantage", "2026-12-01", Row::new());
+        };
+        let card = |b: &Batch, permission: &str, dnc: i64, refused: i64| {
+            person(b, "x", "lead", permission, "[]");
+            added(b, "x", day(2026, 12, 1));
+            set(b, "x", row! { "do_not_contact" => dnc, "permission_refused" => refused });
+        };
+        let lapsed = |b: &Batch, given: &str| {
+            person(b, "x", "inactive", "granted", r#"["call"]"#);
+            set(b, "x", row! { "permission_date" => given });
+            policy(
+                b,
+                "x",
+                "Medicare Advantage",
+                "2026-01-01",
+                row! { "status" => "ended", "end_date" => "2026-11-30" },
+            );
+        };
+        type Case = (&'static str, Box<dyn Fn(&Batch)>, crate::ai::wire::Playbook, Got);
+        let cases: Vec<Case> = vec![
+            (
+                "a do-not-contact new lead",
+                Box::new(new_lead_dnc),
+                NewLeadFollowUp,
+                Got::LeftOut(Why::DoNotContact.text()),
+            ),
+            (
+                "a do-not-contact lead turning 65",
+                Box::new(turning_dnc),
+                Turning65,
+                Got::LeftOut(Why::DoNotContact.text()),
+            ),
+            (
+                "a do-not-contact attendee",
+                Box::new(move |b| attendee(b, Some("Phone call"), 1)),
+                EventFollowUp,
+                Got::LeftOut(Why::DoNotContact.text()),
+            ),
+            (
+                "a do-not-contact client's welcome",
+                Box::new(move |b| welcome(b, "granted", 1, 0)),
+                Welcome,
+                Got::LeftOut(Why::DoNotContact.text()),
+            ),
+            (
+                "plan business with unknown permission",
+                Box::new(move |b| welcome(b, "unknown", 0, 0)),
+                Welcome,
+                Got::Task(Some(Call)),
+            ),
+            (
+                "a client who refused",
+                Box::new(move |b| welcome(b, "unknown", 0, 1)),
+                Welcome,
+                Got::LeftOut(Why::Denied.text()),
+            ),
+            (
+                "a card with unknown permission",
+                Box::new(move |b| card(b, "unknown", 0, 0)),
+                NewLeadPermission,
+                Got::Task(Some(Mail)),
+            ),
+            (
+                "a card with unverified permission",
+                Box::new(move |b| card(b, "unverified", 0, 0)),
+                NewLeadPermission,
+                Got::Task(Some(Mail)),
+            ),
+            (
+                "no card after a refusal",
+                Box::new(move |b| card(b, "unknown", 0, 1)),
+                NewLeadPermission,
+                Got::LeftOut(Why::Denied.text()),
+            ),
+            (
+                "no card to do-not-contact",
+                Box::new(move |b| card(b, "unknown", 1, 0)),
+                NewLeadPermission,
+                Got::LeftOut(Why::DoNotContact.text()),
+            ),
+            (
+                "an attendee with call permission recorded",
+                Box::new(move |b| attendee(b, Some("Phone call"), 0)),
+                EventFollowUp,
+                Got::Task(Some(Call)),
+            ),
+            (
+                "an attendee from a sign-in sheet",
+                Box::new(move |b| attendee(b, Some("Seminar sign-in sheet"), 0)),
+                EventFollowUp,
+                Got::CheckFirst(Why::NoCallPermission.text()),
+            ),
+            (
+                "an attendee whose source is unknown",
+                Box::new(move |b| attendee(b, None, 0)),
+                EventFollowUp,
+                Got::CheckFirst(Why::NoCallPermission.text()),
+            ),
+            (
+                "a former member with permission before the end",
+                Box::new(move |b| lapsed(b, "2026-11-01")),
+                LapseFollowUp,
+                Got::LeftOut(Why::Channel.text()),
+            ),
+            (
+                "a former member with permission after the end",
+                Box::new(move |b| lapsed(b, "2026-12-01")),
+                LapseFollowUp,
+                Got::Task(Some(Call)),
+            ),
+        ];
+        for (name, setup, playbook, want) in cases {
+            let db = vault(|b| setup(b));
+            let sheet = sheet_on(&db, sat());
+            assert_eq!(got(&sheet, playbook, "x"), want, "{name}");
+            // The permission card is never a call or a text, and nothing reaches a do-not-contact person.
+            for row in sheet.rows.iter().filter(|r| r.customer.as_deref() == Some("x")) {
+                if row.playbook == NewLeadPermission {
+                    assert_eq!(row.channel, Some(Mail), "{name}");
+                }
+                if name.contains("do-not-contact") {
+                    panic!("{name}: {row:?}");
+                }
+            }
+        }
+        // A former member is never routed as service.
+        let former = Contact::new("inactive", true, false, "granted", false, &[Call]);
+        assert_eq!(
+            contact_gate(&former, Intent::Service, Some(Call), None),
+            Gate::Blocked(Hold::FormerMember)
+        );
+    }
+
+    #[test]
+    fn a_beneficiary_requested_basis_is_kept_with_the_task_and_never_beats_do_not_contact() {
+        use std::collections::BTreeSet;
+
+        use crate::{
+            ai::{
+                plan::{
+                    ASKED_NOTE, Spec, Why, apply, sheet,
+                    tests::{added, day, person, sat, set, vault},
+                },
+                wire::Playbook,
+            },
+            row,
+        };
+        let mut db = vault(|b| {
+            for id in ["u", "d"] {
+                person(b, id, "prospect", "unknown", "[]");
+                added(b, id, day(2026, 12, 3));
+            }
+            set(b, "d", row! { "do_not_contact" => 1 });
+        });
+        let none = BTreeSet::new();
+        let first = sheet(&db, sat(), &Spec::default(), &none).unwrap();
+        let held = |s: &crate::ai::plan::Sheet, id: &str| {
+            s.left_out
+                .iter()
+                .find(|h| h.playbook == Playbook::NewLeadFollowUp && h.customer.as_deref() == Some(id))
+                .cloned()
+        };
+        let u = held(&first, "u").unwrap();
+        assert_eq!((u.reason, u.can_ask), (Why::Unknown.text(), true));
+        let d = held(&first, "d").unwrap();
+        assert_eq!((d.reason, d.can_ask), (Why::DoNotContact.text(), false));
+        let asked: BTreeSet<String> = [u.key.clone(), d.key.clone()].into();
+        let second = sheet(&db, sat(), &Spec::default(), &asked).unwrap();
+        assert!(second.rows.iter().any(|r| r.key == u.key));
+        assert_eq!(held(&second, "d").unwrap().reason, Why::DoNotContact.text());
+        let applied =
+            apply(&mut db, sat(), &Spec::default(), &[u.key.clone(), d.key.clone()], &asked).unwrap();
+        assert_eq!(applied.created, 1);
+        assert_eq!(applied.left_out, [(d.key.clone(), Why::DoNotContact)]);
+        let task = crate::records::image(&db, "task", &u.key).unwrap();
+        assert!(task["notes"].as_str().unwrap().ends_with(ASKED_NOTE), "{task:?}");
     }
 
     #[test]

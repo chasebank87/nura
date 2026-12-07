@@ -87,6 +87,7 @@ pub enum Axis {
     Venue,
     Weekday,
     CatalogPlan,
+    Playbook,
 }
 
 impl Axis {
@@ -114,6 +115,7 @@ impl Axis {
             Dim::Venue(_) => Axis::Venue,
             Dim::Weekday(_) => Axis::Weekday,
             Dim::CatalogPlan(_) => Axis::CatalogPlan,
+            Dim::Playbook(_) => Axis::Playbook,
         }
     }
 
