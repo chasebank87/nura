@@ -33,17 +33,17 @@ use super::{
 };
 use crate::{
     ai::{
-        agg::{self, Count, K},
+        agg::{self, Ask, Count, Exact, K, Ledger, Link, Unit, When},
         compliance::{
             Contact, Coverage, Gate, Hold, Intent, MA_OEP, Oep, contact_gate, oep_guard, oep_themed,
         },
         handles::{HandleError, HandleMap, Set, Target},
         outbound::Sent,
         project,
-        wire::{Prefix, wire_types},
+        wire::{Period, Prefix, wire_types},
     },
     error::{AppError, Result},
-    records::{Batch, assistant, consent::Channel, parse_date, tasks},
+    records::{Batch, assistant, assistant::Ledger as Which, consent::Channel, parse_date, tasks},
     row,
 };
 
@@ -175,20 +175,55 @@ fn small(n: usize) -> bool {
 }
 
 /// Mints each group's set and count. A group of 1 to 10 shows as `{"lt": 11}`, and then the other groups
-/// that aren't empty are withheld: with the target's count they would give it away.
-pub fn split(ctx: &Ctx, g: &Groups) -> Result<Split> {
+/// that aren't empty are withheld: with the target's count they would give it away. With `ledger`, as for
+/// the counts the model gets back, each count also goes through the complement rule and the conversation's
+/// release ledger (`tools.md` §5.3), keyed as the target's `find` count with the group as one more
+/// predicate, so two actions on sets that differ by a few people can't be subtracted.
+pub fn split(ctx: &Ctx, g: &Groups, ledger: bool) -> Result<Split> {
     let mut sizes = vec![g.included.len()];
     sizes.extend(g.reasons.iter().map(|r| g.out(*r).len()));
     let any_small = sizes.iter().any(|n| small(*n));
-    let count = |n: usize| {
+    let base = sizes.iter().sum::<usize>() as u64;
+    let mut kept = match ledger {
+        true => Some((
+            Ledger::load(ctx.db(), Which::Conversation(&ctx.conversation))?,
+            agg::pin(ctx.batch, &ctx.conversation, ctx.today)?.id,
+        )),
+        false => None,
+    };
+    let mut count = |name: &str, n: usize| -> Count {
         if g.withheld || (any_small && n >= K as usize) {
-            Count::Withheld
-        } else {
-            Count::Released(agg::under_k(n as u64))
+            return Count::Withheld;
+        }
+        let Some((ledger, snapshot)) = kept.as_mut() else { return Count::Released(agg::under_k(n as u64)) };
+        let term = format!("{}={name}", g.action);
+        let ask = Ask {
+            tool: g.action.into(),
+            measure: "customers".into(),
+            path: String::new(),
+            scope: "book".into(),
+            part: "value".into(),
+            unit: Unit::People,
+            snapshot: snapshot.clone(),
+            by: vec![],
+            filters: vec![],
+            terms: g.lineage.iter().cloned().chain([term.clone()]).collect(),
+            when: When::Period(Period::Ytd),
+            link: Link::Person,
+            base,
+            withheld: false,
+            person_scoped: false,
+            has_person: ctx.flags.has_person,
+        };
+        // The parent with the group's predicate dropped is the target; other parents aren't known here.
+        let parent = |rest: &[String]| if rest.contains(&term) { u64::MAX } else { base };
+        match agg::count(ledger, &ask, Exact::new(vec![], n as u64, n as u64), parent) {
+            Ok((count, _)) => count,
+            Err(_) => Count::Withheld,
         }
     };
-    let mint = |name: &str, members: &[String]| -> Result<Found> {
-        let count = count(members.len());
+    let mut mint = |name: &str, members: &[String]| -> Result<Found> {
+        let count = count(name, members.len());
         let released = matches!(count, Count::Released(cell) if cell.value().is_some());
         let mut lineage = g.lineage.clone();
         lineage.push(format!("{}={name}", g.action));
@@ -207,6 +242,10 @@ pub fn split(ctx: &Ctx, g: &Groups) -> Result<Split> {
     let mut left_out_by_reason = BTreeMap::new();
     for reason in g.reasons {
         left_out_by_reason.insert(*reason, mint(reason.name(), g.out(*reason))?);
+    }
+    drop(mint);
+    if let Some((mut ledger, _)) = kept {
+        ledger.save(ctx.batch, Which::Conversation(&ctx.conversation))?;
     }
     Ok(Split { included, left_out_by_reason })
 }
@@ -404,7 +443,7 @@ fn create_tasks(ctx: &Ctx, input: Value) -> Result<Sent> {
     for id in dedup(&target.ids) {
         groups.put(&id, a.place(ctx.db(), &id, due)?);
     }
-    Ok(Sent::of(&Answer { status: Status::Ready, split: Some(split(ctx, &groups)?) }))
+    Ok(Sent::of(&Answer { status: Status::Ready, split: Some(split(ctx, &groups, false)?) }))
 }
 
 fn dedup(ids: &[String]) -> Vec<String> {
@@ -476,7 +515,9 @@ fn mailing_groups(db: &Connection, map: &HandleMap, input: Value) -> std::result
 
 fn export_mailing(ctx: &Ctx, input: Value) -> Result<Sent> {
     match mailing_groups(ctx.db(), &ctx.map, input) {
-        Ok(groups) => Ok(Sent::of(&Answer { status: Status::Ready, split: Some(split(ctx, &groups)?) })),
+        Ok(groups) => {
+            Ok(Sent::of(&Answer { status: Status::Ready, split: Some(split(ctx, &groups, false)?) }))
+        }
         Err(code) => refuse(code),
     }
 }
@@ -1029,7 +1070,7 @@ pub fn replayed(ctx: &Ctx, tool: &str, args: &Value) -> Result<Value> {
 
 /// What the model gets back after Confirm, with the groups' counts where the action has them.
 pub fn confirmed(ctx: &Ctx, groups: Option<&Groups>) -> Result<Sent> {
-    let split = groups.map(|g| split(ctx, g)).transpose()?;
+    let split = groups.map(|g| split(ctx, g, true)).transpose()?;
     Ok(Sent::of(&Answer { status: Status::Confirmed, split }))
 }
 

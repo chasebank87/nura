@@ -80,11 +80,16 @@ fn caller(batch: &Batch, id: &str) {
 
 /// A set of people, as `find` would have made it.
 fn set_of(db: &mut Connection, talk: &str, ids: &[String]) -> String {
+    set_with(db, talk, ids, &["status=client"])
+}
+
+/// A set of people with its own lineage.
+fn set_with(db: &mut Connection, talk: &str, ids: &[String], lineage: &[&str]) -> String {
     let batch = Batch::begin(db, "Nura").unwrap();
     let set = Set {
         member_kind: Prefix::Person,
         members: ids.to_vec(),
-        lineage: vec!["status=client".into()],
+        lineage: lineage.iter().map(|l| (*l).to_owned()).collect(),
         sort: None,
         withheld: false,
         person_scoped: false,
@@ -408,6 +413,50 @@ fn a_lock_while_the_dialog_is_open_cancels_it_and_writes_nothing() {
     assert!(matches!(answer(&mut db, TOOLS, &talk, true, today(), &alive), Err(AppError::Locked)));
     assert!(open(&db).is_empty());
     assert!(waiting(&db, TOOLS, &talk).unwrap().is_some(), "no answer was stored");
+}
+
+#[test]
+fn a_lock_after_the_tasks_are_written_still_stores_the_answer() {
+    let mut db = vault(|b| {
+        for id in ids("c", 3) {
+            caller(b, &id);
+        }
+    });
+    let talk = conversation(&mut db);
+    let s = set_of(&mut db, &talk, &ids("c", 3));
+    propose(&mut db, &talk, "create_tasks", tasks_args(&s, "follow_up", Some("call"), "2027-05-10"));
+    // Alive through the tasks' commit, locked by the time the answer is stored.
+    let calls = Counter::new(0);
+    let alive = || {
+        calls.set(calls.get() + 1);
+        calls.get() < 4
+    };
+    assert_eq!(answer(&mut db, TOOLS, &talk, true, today(), &alive).unwrap().as_deref(), Some("turn-1"));
+    assert_eq!(open(&db).len(), 3);
+    assert_eq!(result(&db, &talk)["status"], "confirmed");
+    assert!(waiting(&db, TOOLS, &talk).unwrap().is_none(), "a second Confirm can't write them again");
+}
+
+#[test]
+fn confirmed_counts_go_through_the_conversations_ledger() {
+    let mut db = vault(|b| {
+        for id in ids("c", 20) {
+            caller(b, &id);
+        }
+    });
+    let talk = conversation(&mut db);
+    let all = set_with(&mut db, &talk, &ids("c", 20), &["status=client"]);
+    propose(&mut db, &talk, "create_tasks", tasks_args(&all, "service", None, "2027-05-10"));
+    assert_eq!(count(&confirm(&mut db, &talk), "included"), json!(20));
+    // Fifteen of the same people under one more predicate: alone 15 would go out, but with the 20 already
+    // released it would say 5 people are outside the predicate.
+    let some = set_with(&mut db, &talk, &ids("c", 15), &["status=client", "joined_before=2020"]);
+    let args = json!({ "target": some, "title": "Annual review", "due": "2027-05-10", "purpose": "service" });
+    propose(&mut db, &talk, "create_tasks", args);
+    let out = confirm(&mut db, &talk);
+    assert_eq!(open(&db).len(), 20);
+    assert_eq!(count(&out, "included"), json!("withheld"));
+    assert!(!assistant::released(&db, assistant::Ledger::Conversation(&talk)).unwrap().is_empty());
 }
 
 #[test]

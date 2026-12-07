@@ -99,3 +99,13 @@ Deviations and readings:
 - The exports end in the page's existing commands (`export_list`, `mailing_export`, `report_pdf`) after Confirm, so no file or name passes through `src/ai/`. `mailing_export` also leaves out people with no address when it saves. That count isn't in the model's cells, and `oep_guard` doesn't run for a mailing (there is no contact date). `export_report_pdf` takes a period as `find` writes it (`2026-11`, `2026-q4`, `py2026`, `ytd`) and has no `digest` report yet (ticket 26). Its column and period schemas are kept small: the eight actions add about 3 KB to every request, and one sweep request had come within 140 tokens of the 12,000 limit.
 - `restore_from_trash` and `undo` aren't built. They come after the rest of phase 2, and `undo` needs the `change` kind (`tools.md` §6.15), which no ticket has made yet.
 - Golden 12's fake model calls `find(person, status: client)` without the six-month filter.
+
+### 2026-12-06: review fixes
+
+An OCR review of 7feb369 covered 21 files and skipped none. It found three issues, all now fixed:
+
+- The counts the model gets after Confirm skipped the conversation's release ledger and the complement rule (`tools.md` §1 rule 1, §5.3). Two actions on sets a few people apart could be subtracted. `actions::split` now sends each confirmed count through `agg::count`. Its key is the target's `find` count plus the group as one more predicate (`create_tasks=included`), and the cells are saved to `ai_release`. The preview stays out of the ledger because the model never sees it.
+- A lock that came after Confirm's write but before the answer was stored left the tasks written and the action still waiting, so a second Confirm could write it again. Once the action has written, its answer is now stored with it.
+- `save_insight` wrote in a batch labelled "Save insight". Actions write under "Nura" (spec §7), so it now uses that label.
+
+Tests: `confirmed_counts_go_through_the_conversations_ledger`, `a_lock_after_the_tasks_are_written_still_stores_the_answer` and, in `records::assistant`, `an_insight_is_plain_text` now checks the label.

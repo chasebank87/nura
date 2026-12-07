@@ -481,7 +481,8 @@ pub fn save_insight(
     if tokens(body) {
         return invalid("body", Reason::Format);
     }
-    let batch = Batch::begin(db, "Save insight")?;
+    // Only Nura saves insights, after the user confirms (spec §7.4), so the batch carries its label.
+    let batch = Batch::begin(db, "Nura")?;
     let id = batch.create(
         INSIGHT,
         row! { "title" => title, "body" => body, "refs" => refs.to_string(), "charts" => charts.to_string() },
@@ -707,6 +708,10 @@ mod tests {
         );
         let saved = save_insight(&mut db, "Leads", "More leads this month", &charts, &charts).unwrap();
         assert_eq!(insight_charts(&db, &saved.id.unwrap()).unwrap(), charts);
+        // Only Nura saves insights, so undo and history show them under its label.
+        let label: String =
+            db.query_row("SELECT label FROM change WHERE tbl = 'ai_insight'", [], |r| r.get(0)).unwrap();
+        assert_eq!(label, "Nura");
     }
 
     #[test]

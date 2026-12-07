@@ -1150,7 +1150,8 @@ pub fn waiting(db: &Connection, registry: &'static [Tool], conversation: &str) -
 
 /// The user's answer to the action that waits. On Confirm the action runs, after reading every record and
 /// rule again, and its result is stored for the turn to carry on with. `None` when nothing waits. Once
-/// `alive` turns false, as a lock makes it, nothing more is written.
+/// `alive` turns false, as a lock makes it, nothing more is written, unless the action already wrote: then
+/// its answer is stored with it.
 pub fn answer(
     db: &mut Connection,
     registry: &'static [Tool],
@@ -1182,7 +1183,9 @@ pub fn answer(
         &w.turn,
         vec![json!({ "part": "result", "id": w.id, "tool": w.tool, "result": result.value() })],
     )?;
-    if !alive() {
+    // Once the action wrote, its answer is kept even if a lock came since: dropping it would leave the
+    // action waiting, and a second Confirm would write it again.
+    if applied.batch.is_none() && !alive() {
         return Err(AppError::Locked);
     }
     batch.commit(None)?;
