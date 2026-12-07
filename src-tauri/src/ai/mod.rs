@@ -23,6 +23,8 @@
 //!   monthly cap, the reserve each call takes, and the limits on one turn.
 //! - `vault_index` holds `VaultIndex` and `redact::FreeTextIndex`, built at unlock and dropped at lock.
 //!   `redact` applies the rules to what the user types, and `tripwire` scans every finished body.
+//! - `mcp` serves the MCP-offered tools to other AI apps on the Mac through the `nura-mcp` stdio relay, with
+//!   tighter release limits, a pairing per code signature and an `ai_egress` row for each result.
 //! - `canary`, in tests only, sends a vault of canaries through every tool and every request kind.
 
 pub mod age;
@@ -39,6 +41,7 @@ pub mod handles;
 pub mod insights;
 pub mod key;
 pub mod lint;
+pub mod mcp;
 pub mod news;
 pub mod plan;
 // The closed sets are whole now. Tools in later tickets make the values that tests here don't.

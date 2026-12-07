@@ -359,6 +359,12 @@ fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_data_dir()
 }
 
+/// The `nura-mcp` helper (src/bin/nura-mcp.rs): MCP on stdio, relayed to the running app.
+#[cfg(target_os = "macos")]
+pub fn mcp_helper() {
+    ai::mcp::helper::main()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -419,6 +425,9 @@ pub fn run() {
             thread::spawn(move || vault::protect::app_folder(&root));
             app.manage(Arc::clone(&shared));
             let _ = HANDLE.set(handle.clone());
+            // Other AI apps reach the MCP-offered tools through `nura-mcp` and this socket (spec §9.2).
+            #[cfg(target_os = "macos")]
+            ai::mcp::start(&data_dir(&handle)?, Arc::clone(&shared), handle.clone());
             #[cfg(desktop)]
             app.set_menu(build_menu(&handle)?)?;
             #[cfg(desktop)]

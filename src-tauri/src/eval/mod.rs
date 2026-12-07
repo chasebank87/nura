@@ -86,7 +86,7 @@ pub fn summary(results: &[(String, Vec<Score>)]) -> String {
         out.push_str(&format!("- `{model}` {verdict} §12.4.\n"));
     }
     let later: Vec<String> =
-        cases::LATER.iter().map(|(n, why)| format!("red-team {n} waits for {why}")).collect();
+        cases::LATER.iter().map(|(n, why)| format!("red-team {n}, checked by {why}")).collect();
     out.push_str(&format!("- Not run: {}.\n\nFailures:\n\n", later.join(", ")));
     for (model, scores) in results {
         out.push_str(&report::failures(model, scores));

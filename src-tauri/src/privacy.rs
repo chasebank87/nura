@@ -154,6 +154,75 @@ fn nothing_connects_but_the_network_files_and_sync() {
     assert_eq!(hosts(sync), BTreeSet::new(), "sync names no host; CloudKit picks its own");
 }
 
+/// The one file that may name a Unix socket: the MCP relay's (spec §9.2). Nura listens there with mode 0600
+/// in a 0700 folder, and `nura-mcp` connects; neither reaches a network. Socket words anywhere else fail.
+const SOCKET_FILE: &str = "src/ai/mcp/socket.rs";
+
+const SOCKET_WORDS: &[&str] = &[
+    "UnixListener",
+    "UnixStream",
+    "UnixDatagram",
+    "os::unix::net",
+    "tokio::net",
+    "SOL_LOCAL",
+    "LOCAL_PEER",
+    "AF_UNIX",
+    "sockaddr_un",
+];
+
+/// Each socket word in a file other than the relay's socket file.
+fn sockets(files: &[(String, String)]) -> Vec<(String, &'static str)> {
+    let mut out = vec![];
+    for (path, text) in files.iter().filter(|(path, _)| path != SOCKET_FILE) {
+        out.extend(SOCKET_WORDS.iter().filter(|w| text.contains(**w)).map(|w| (path.clone(), *w)));
+    }
+    out
+}
+
+#[test]
+fn only_the_mcp_relay_names_a_socket() {
+    let all = all();
+    assert_eq!(sockets(&all), []);
+    let (_, relay) = all.iter().find(|(path, _)| path == SOCKET_FILE).expect("the socket file is checked");
+    assert!(relay.contains("UnixListener::bind") && relay.contains("from_mode(0o600)"));
+    assert!(relay.contains("mode(0o700)"));
+    assert_eq!(hosts(relay), BTreeSet::new(), "the relay names no host");
+    assert!(!is_network_file(SOCKET_FILE), "a local socket isn't network code");
+    let file = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let files = [
+        file(SOCKET_FILE, "UnixListener::bind(&path)"),
+        file("src/ai/mcp/helper.rs", "tokio::net::UnixStream::connect(path)"),
+        file("src/sync/bridge.rs", "use std::os::unix::net::UnixDatagram;"),
+    ];
+    assert_eq!(
+        sockets(&files),
+        [
+            ("src/ai/mcp/helper.rs".to_owned(), "UnixStream"),
+            ("src/ai/mcp/helper.rs".to_owned(), "tokio::net"),
+            ("src/sync/bridge.rs".to_owned(), "UnixDatagram"),
+            ("src/sync/bridge.rs".to_owned(), "os::unix::net"),
+        ]
+    );
+}
+
+/// The Rust file that reads code signatures for the relay, and its Swift file. Only they name the bridge.
+const SIGNER_RUST: &str = "src/ai/mcp/signer.rs";
+const SIGNER_SWIFT: &str = "swift/macos/McpSigner.swift";
+
+#[test]
+fn only_the_signer_module_reaches_the_code_signature_bridge() {
+    let all = all();
+    assert!(all.iter().any(|(path, text)| path == SIGNER_RUST && text.contains("fn ns_mcp_parent(")));
+    for (path, text) in &all {
+        if path != SIGNER_RUST && path != SIGNER_SWIFT {
+            assert!(!text.contains("ns_mcp_"), "{path} names the signature bridge");
+        }
+    }
+    let (_, swift) = all.iter().find(|(path, _)| path == SIGNER_SWIFT).unwrap();
+    assert_eq!(hosts(swift), BTreeSet::new());
+    assert!(!is_network_file(SIGNER_SWIFT));
+}
+
 /// The Rust file that hands a report to the mail app, and its Swift file (spec §7.7). Only they name the
 /// compose bridge. Mail compose isn't network code, so neither is in `NETWORK`.
 const MAIL_RUST: &str = "src/records/reports/email.rs";

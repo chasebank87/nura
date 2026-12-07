@@ -812,6 +812,10 @@ fn every_command_stamps_every_synced_column_it_changes() {
     // So does the web research switch.
     run.ok("web_research_status", ai::research::web_research_status(st()));
     run.ok("web_research_turn", ai::research::web_research_turn(st(), false));
+    // So do the switch and the pairings of other AI apps (spec §9.2).
+    run.ok("ai_mcp_status", ai::mcp::ai_mcp_status(st()));
+    run.ok("ai_mcp_turn", ai::mcp::ai_mcp_turn(st(), false));
+    run.ok("ai_mcp_forget", ai::mcp::ai_mcp_forget(st(), "TEAM1:com.example.chat".into()));
     run.ok("ai_model_set", ai::prefs::ai_model_set(st(), "deepseek/deepseek-v4.1-flash".into()));
     run.ok("ai_checklist_set", ai::prefs::ai_checklist_set(st(), vec!["zdr_only".into()]));
     run.write("ai_narrator_set", ai::prefs::ai_narrator_set(st(), "00000000000000ab".into()));

@@ -3,6 +3,7 @@
 pub mod activities;
 pub mod activity_types;
 pub mod ai_index;
+pub mod ai_mcp;
 pub mod ai_sent;
 pub mod allowance;
 // The assistant uses it, and it is off in builds without the assistant's tools.

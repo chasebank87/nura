@@ -1,6 +1,5 @@
 <script lang="ts">
-  // Settings › Nura assistant (spec §10.6). Off until the user agrees in the consent dialog. Later tickets fill in the
-  // parts shown here as not available yet: web research (19), other AI apps (21).
+  // Settings › Nura assistant (spec §10.6). Off until the user agrees in the consent dialog.
   import { toast } from "svelte-sonner";
   import Ask from "$lib/app/Ask.svelte";
   import { asError, call, explain } from "$lib/app/call";
@@ -12,6 +11,7 @@
   import { ABOUT, CHECKLIST, OFF } from "$lib/ai/copy";
   import KeyConnect from "$lib/ai/KeyConnect.svelte";
   import MarketNews from "$lib/ai/MarketNews.svelte";
+  import OtherApps from "$lib/ai/OtherApps.svelte";
   import WebResearch from "$lib/ai/WebResearch.svelte";
   import { panel } from "$lib/ai/chat.svelte";
   import SentList from "$lib/ai/SentList.svelte";
@@ -236,12 +236,7 @@
 
   <SentList />
 
-  <section class="card grid gap-3 opacity-60" aria-labelledby="{uid}-mcp">
-    <div class="flex items-start gap-3">
-      <div class="flex-1"><h2 id="{uid}-mcp">Let other AI apps use Nura's tools</h2><p class="text-muted-foreground text-sm">Not available yet.</p></div>
-      <Switch aria-label="Let other AI apps use Nura's tools" checked={false} disabled />
-    </div>
-  </section>
+  <OtherApps />
 
   <section class="card grid gap-3" aria-labelledby="{uid}-about">
     <h2 id="{uid}-about">About</h2>

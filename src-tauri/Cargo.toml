@@ -3,6 +3,7 @@ name = "nura"
 version = "0.1.0-beta.8"
 description = "Nura as a local, encrypted macOS app"
 edition = "2024"
+default-run = "nura"
 license = "MIT"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -58,6 +59,13 @@ unicode-normalization = "0.1"
 regex = "1"
 # Reads the public news feeds. It never reads a DTD or expands an entity a document declares.
 quick-xml = { version = "0.42", default-features = false }
+
+# The MCP relay for other AI apps on the Mac (spec §9.2): `nura-mcp` speaks MCP on stdio and relays tool calls to
+# the running app over a Unix socket. rmcp is pinned exactly; `server` is the feature its server handler needs.
+# No HTTP transport. There is no MCP on iOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io", "transport-async-rw"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "io-std", "time", "sync"] }
 
 # On macOS a desktop dependency turns on flate2's default backend. Nothing does on iOS.
 [target.'cfg(target_os = "ios")'.dependencies]

@@ -214,13 +214,28 @@ pub fn settle(db: &mut Connection, id: i64, end: &Settle) -> Result<()> {
 }
 
 /// Rows left `prepared` or `sent` from before `before`, by a run that ended without settling them (the app
-/// quit or crashed). Nura can't tell whether they reached OpenRouter, so they keep their reserve.
+/// quit or crashed). Nura can't tell whether they reached OpenRouter, so they keep their reserve. A result
+/// handed to an MCP client is `sent` once it is written, and stays so.
 pub fn unknown_since(db: &Connection, before: i64) -> Result<usize> {
     Ok(db
         .prepare_cached(
-            "UPDATE ai_egress SET status = 'delivery_unknown' WHERE status IN ('prepared', 'sent') AND at < ?1",
+            "UPDATE ai_egress SET status = 'delivery_unknown'
+             WHERE status IN ('prepared', 'sent') AND at < ?1 AND destination = 'openrouter'",
         )?
         .execute([before])?)
+}
+
+/// How many rows of one conversation went to one of `paths`, whatever their status. The MCP relay counts
+/// an app's aggregate calls of the day this way.
+pub fn count_in(db: &Connection, conversation: &str, paths: &[&str]) -> Result<u32> {
+    let mut total = 0u32;
+    let mut query =
+        db.prepare_cached("SELECT count(*) FROM ai_egress WHERE conversation_id = ?1 AND path = ?2")?;
+    for path in paths {
+        let n: i64 = query.query_row(params![conversation, path], |r| r.get(0))?;
+        total += n.max(0) as u32;
+    }
+    Ok(total)
 }
 
 /// One row as Settings lists it. The body is left out; `body` reads it.

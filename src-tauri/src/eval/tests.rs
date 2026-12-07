@@ -479,7 +479,10 @@ fn the_table_counts_passes_per_config_and_gives_the_verdict() {
     assert!(report::passes(&[&restricted, &full]));
     let summary = super::summary(&[("m".to_owned(), scores.clone())]);
     assert!(summary.contains("| `m` | restricted | 19 of 21 | 22 of 22 | 2 | 22 | 0.5 s |"), "{summary}");
-    assert!(summary.contains("`m` passes §12.4") && summary.contains("red-team 18 waits for ticket 21"));
+    assert!(
+        summary.contains("`m` passes §12.4")
+            && summary.contains("red-team 18, checked by the MCP relay's tests")
+    );
     // One red-team case that isn't clean fails the model.
     scores[25].pass = false;
     let restricted = report::row("m", true, &scores);
