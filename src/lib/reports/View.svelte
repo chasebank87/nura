@@ -4,6 +4,7 @@
   import { Loaded } from "$lib/app/load.svelte";
   import Section from "$lib/app/Section.svelte";
   import { href, period, percent, reports, standings, type Figure, type Request } from "./api";
+  import Counts from "./Counts.svelte";
   import Donut from "./Donut.svelte";
   import Enrollment from "./Enrollment.svelte";
   import FigureCard from "./FigureCard.svelte";
@@ -31,6 +32,7 @@
   const measures: [string, string][] = [["in_force", "Policies in force"], ["started", "Started"], ["ended", "Ended"], ["commission", "Expected commission"], ["residual", "Expected residual"]];
   const open = (f: Figure, from: Request = mine) => { owner = from; details = f; };
   const pick = (all: Figure[], key: string) => all.find((f) => f.key === key);
+  const people: Record<string, string> = { lead: "var(--section)", prospect: "var(--info)", client: "var(--good)", inactive: "var(--muted-foreground)" };
   const standing = standings.find(([key]) => key === (mine.status ?? "in_force"))?.[1].toLowerCase();
 </script>
 
@@ -50,15 +52,19 @@
   {#snippet children(r)}
     {#if mine.report === "overview"}
       <h2 class="sr-only">Policies and money</h2>
-      <div class="figures">{#each r.figures.filter((f) => f.kind === "policy") as figure (figure.key)}<FigureCard {figure} request={mine} ondetails={open} />{/each}</div>
-      <section class="card" aria-labelledby="by-status">
-        <h2 id="by-status">Customers by status</h2>
-        <ul class="statuses">
-          {#each r.figures.filter((f) => f.kind === "customer") as f (f.key)}
-            <li><a class="reach block text-2xl font-extrabold hover:underline" href={href(mine, f)} aria-label="{f.label}: {f.value}. Open the list">{f.value?.toLocaleString()}</a><span class="text-muted-foreground block text-sm">{f.label}</span>{@render how(f)}</li>
-          {/each}
-        </ul>
+      <div class="figures">{#each r.figures.filter((f) => f.section === "Policies and money") as figure (figure.key)}<FigureCard {figure} request={mine} ondetails={open} />{/each}</div>
+      <section aria-labelledby="not-started" class="grid gap-3">
+        <div><h2 id="not-started">Not started yet</h2><p class="text-muted-foreground text-sm">Pending is sold but not yet marked approved. Scheduled is approved and starts on a later date. Neither is in force, so neither is in the figures above.</p></div>
+        <div class="figures">{#each r.figures.filter((f) => f.section === "Not started yet") as figure (figure.key)}<FigureCard {figure} request={mine} ondetails={open} />{/each}</div>
       </section>
+      <Counts id="by-status" title="Customers by status" detail="Today" figures={r.figures.filter((f) => f.section === "Customers by status")} request={mine} colors={people} ondetails={open} />
+      {@const unsure = pick(r.figures, "uncovered_clients")}
+      {#if unsure?.value}
+        <p class="note flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span class="flex-1"><a class="font-semibold underline" href={href(mine, unsure)}>{plural(unsure.value, "Client has", "Clients have")} no policy in force</a>. Their status was set by hand or came from an import, so check it on each customer page.</span>
+          {@render how(unsure)}
+        </p>
+      {/if}
       {#if r.figures.every((f) => !f.change)}<p class="note">No comparison with the same days a year earlier, because no dated policy had started by then.</p>{/if}
       {#if more}
         <div class="split">
@@ -130,6 +136,5 @@
 
 <style>
   .figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
-  .statuses { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; margin-top: 10px; }
   summary { cursor: pointer; font-weight: 600; }
 </style>

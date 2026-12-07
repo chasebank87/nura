@@ -284,6 +284,16 @@ pub fn first_residual(policies: &[Policy]) -> Total {
     total
 }
 
+/// Commission of scheduled policies: active, with an effective date after `today`. `commission` counts them
+/// once they start.
+pub fn scheduled(policies: &[Policy], today: NaiveDate) -> Total {
+    let mut total = Total::new("scheduled", &["active"], None, None);
+    for p in policies.iter().filter(|p| p.state(today) == "scheduled") {
+        total.add_maybe_estimated(p, p.commission_or_estimate());
+    }
+    total
+}
+
 /// Commission of pending policies. It is in no other total.
 pub fn pipeline(policies: &[Policy]) -> Total {
     let mut total = Total::new("pipeline", &["pending"], None, None);
@@ -624,6 +634,16 @@ mod tests {
         undated.id = "undated".into();
         assert_eq!(first_residual(&[undated.clone()]).undated_ids, [undated.id.clone()]);
         assert_eq!(sold_commission(&[undated]).undated, 1);
+    }
+
+    #[test]
+    fn scheduled_commission_waits_for_the_start_and_leaves_pending_out() {
+        let today = d("2026-12-06");
+        let later = policy("active", "2027-01-01", "");
+        let all = [later.clone(), policy("active", "2026-12-06", ""), policy("pending", "2027-01-01", "")];
+        let t = scheduled(&all, today);
+        assert_eq!((t.cents, t.policy_ids.clone()), (1000, vec![later.id]));
+        assert_eq!(scheduled(&all, d("2027-01-01")).cents, 0, "it has started");
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub enum GroupBy {
 pub enum Standing {
     InForce,
     Pending,
-    Active,
+    Scheduled,
     Cancelled,
     Ended,
 }
@@ -275,6 +275,9 @@ fn formula_name(formula: &str) -> &'static str {
         "customers" => "Customers by status",
         "in_force" => "Policies in force",
         "pending" => "Pending policies",
+        "scheduled" => "Scheduled policies",
+        "uncovered_clients" => "Clients with no coverage today",
+        "scheduled_commission" => "Scheduled commission",
         "run_rate" => "Monthly residual in force",
         "commission" => "Expected commission",
         "residual" => "Expected residual",
@@ -283,7 +286,7 @@ fn formula_name(formula: &str) -> &'static str {
         "ended" => "Policies ended",
         "mix_in_force" => "Mix of policies in force",
         "mix_pending" => "Mix of pending policies",
-        "mix_active" => "Mix of active policies",
+        "mix_scheduled" => "Mix of scheduled policies",
         "mix_cancelled" => "Mix of cancelled policies",
         "mix_ended" => "Mix of ended policies",
         "entered" => "Entered a status",
@@ -312,9 +315,18 @@ fn how(formula: &str) -> &'static str {
     match formula {
         "customers" => "Customers who have this status today.",
         "in_force" => {
-            "Policies that started on or before the day and whose last day had not passed. An open end date counts only while the policy is active."
+            "Policies that started on or before the day and whose last day had not passed. An open end date counts only while the policy is active. In force means covered on the day, whatever the status, so a cancelled policy counts until its last day."
         }
-        "pending" => "Policies whose status is Pending today.",
+        "pending" => "Policies whose status is Pending today. They are sold but not yet marked approved.",
+        "scheduled" => {
+            "Policies marked Active whose effective date is still to come. They are approved and start later."
+        }
+        "uncovered_clients" => {
+            "Customers whose status is Client but who have no policy in force today, and none whose coverage is unknown. Nura makes a customer a Client when a policy comes into force, so these got the status by hand or from an import. A pinned status is left out."
+        }
+        "scheduled_commission" => {
+            "The expected commission of every scheduled policy, added up. It moves into Expected commission once the policy starts."
+        }
         "run_rate" => "The expected monthly residual of each policy in force on the day, added up.",
         "commission" => {
             "The expected commission of each started policy whose effective date is in the period, added up. A later cancellation does not take it away."
@@ -331,8 +343,8 @@ fn how(formula: &str) -> &'static str {
         "mix_pending" => {
             "Policies that are Pending today with a sale date in the period, by group. Shares are of these policies only."
         }
-        "mix_active" => {
-            "Policies that are Active today with an effective date in the period, by group. Shares are of these policies only."
+        "mix_scheduled" => {
+            "Policies that are Scheduled today with a sale date in the period, by group. Shares are of these policies only."
         }
         "mix_cancelled" => {
             "Policies that are Cancelled today with a last day in the period, by group. Shares are of these policies only."
@@ -372,7 +384,7 @@ fn how(formula: &str) -> &'static str {
             "Policies sold from January 1 to March 31, whatever their status or effective date now. While the period is open, the comparison is with the year before up to the same day. The year before is counted with its policies as they stand today."
         }
         "sold_state" => {
-            "The period's policies by their status today. Scheduled means active with an effective date still to come. Shares are of the policies sold."
+            "The period's policies by where they stand today. Pending is sold but not yet marked approved. Scheduled is approved and starts later. In force is covered today, whatever the status. Cancelled and Ended hold the rest by status, including an active policy whose last day has passed. An active policy without the date it needs is left out of In force. Shares are of the policies sold."
         }
         "sold_commission" => {
             "The expected commission of each of the period's policies that has started or is set to start, added up, including those that start later. A later cancellation does not take it away. Pending policies are in Pending commission instead. The year before is counted with its policies as they stand today."

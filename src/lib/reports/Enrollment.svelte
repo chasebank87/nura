@@ -1,7 +1,8 @@
 <script lang="ts">
   import Empty from "$lib/app/Empty.svelte";
   import { day } from "$lib/app/format";
-  import { href, percent, type Figure, type Request } from "./api";
+  import type { Figure, Request } from "./api";
+  import Counts from "./Counts.svelte";
   import FigureCard from "./FigureCard.svelte";
   import Table from "./Table.svelte";
   import { isOpen, seasonHref, seasonName, type Season } from "./seasons";
@@ -17,7 +18,7 @@
   const nothing = $derived(sold?.value === 0 && !sold.left_out.length);
   const years = $derived(of("Every year").filter((f) => f.measure === "sold"));
   const weeks = $derived(of("Week by week"));
-  const marks: Record<string, string> = { pending: "var(--warn)", scheduled: "var(--info)", active: "var(--good)", cancelled: "var(--muted-foreground)", ended: "var(--muted-foreground)" };
+  const marks: Record<string, string> = { pending: "var(--warn)", scheduled: "var(--info)", in_force: "var(--good)", cancelled: "var(--muted-foreground)", ended: "var(--muted-foreground)" };
 </script>
 
 <nav class="flex flex-wrap gap-1.5" aria-label="{name} years">
@@ -39,21 +40,7 @@
   <h2 class="sr-only">Sales</h2>
   <div class="figures">{#each of("Sales") as figure (figure.key)}<FigureCard {figure} {request} {ondetails} />{/each}</div>
 
-  <section class="card" aria-labelledby="standing">
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="flex-1"><h2 id="standing">Where they stand today</h2><p class="text-muted-foreground text-sm">{day(today, "long")}. Scheduled policies are active and start later.</p></div>
-      {#if of("Where they stand today")[0]}<button type="button" class="pill bg-secondary!" onclick={() => ondetails(of("Where they stand today")[0])}>How it's calculated</button>{/if}
-    </div>
-    <ul class="states">
-      {#each of("Where they stand today") as f (f.key)}
-        <li>
-          <span class="mark" style:background={marks[f.group]} aria-hidden="true"></span>
-          <a class="reach block text-2xl font-extrabold hover:underline" href={href(request, f)} aria-label="{f.label}: {f.value}. Open the list">{f.value?.toLocaleString()}</a>
-          <span class="text-muted-foreground block text-sm">{f.label}, {percent(f.percent)}</span>
-        </li>
-      {/each}
-    </ul>
-  </section>
+  <Counts id="standing" title="Where they stand today" detail="{day(today, 'long')}. Pending is sold but not yet marked approved. Scheduled is approved and starts later. In force is covered today, whatever the status." figures={of("Where they stand today")} {request} colors={marks} {ondetails} />
 
   {#if weeks.length}
     <section class="card">
@@ -79,8 +66,4 @@
 
 <style>
   .figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
-  .states { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; margin-top: 10px; }
-  .mark { display: block; width: 14px; height: 14px; margin-bottom: 6px; border-radius: var(--pebble-2); }
-  li:nth-child(2n) > .mark { border-radius: var(--pebble-3); }
-  li:nth-child(3n) > .mark { border-radius: var(--pebble-4); }
 </style>

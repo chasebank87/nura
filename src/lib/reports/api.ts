@@ -25,7 +25,7 @@ export const reports = {
 
 export const names: [Name, string][] = [["overview", "Overview"], ["trends", "Trends"], ["mix", "Plan mix"], ["funnel", "Status funnel"], ["retention", "Retention"], ["events", "Events"], ["aep", "AEP"], ["oep", "OEP"]];
 export const groups: [string, string][] = [["plan_type", "Plan type"], ["carrier", "Carrier"], ["plan", "Plan"]];
-export const standings: [string, string][] = [["in_force", "In force"], ["pending", "Pending"], ["active", "Active"], ["cancelled", "Cancelled"], ["ended", "Ended"]];
+export const standings: [string, string][] = [["in_force", "In force"], ["pending", "Pending"], ["scheduled", "Scheduled"], ["cancelled", "Cancelled"], ["ended", "Ended"]];
 const kinds = { customer: ["customer", "customers"], policy: ["policy", "policies"], event: ["event", "events"] } as const;
 export const records = (kind: Figure["kind"], n: number) => plural(n, kinds[kind][0], kinds[kind][1]);
 const lists: string[] = ["customers", "policies", "plans", "activities", "tasks", "events", "documents"] satisfies ListName[];

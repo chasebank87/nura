@@ -267,21 +267,37 @@ pub fn report(db: &Connection, season: Season, period: Period) -> Result<Vec<Fig
 
     // Where the chosen year's policies stand today.
     let all = chosen.ids();
+    // Each policy in one place: not started, covered today, or the rest by status. An active policy whose
+    // coverage today is unknown is in none, and is listed as left out of In force.
+    let stands = |p: &Policy| match (p.state(today), p.in_force(today)) {
+        ("pending", _) => Some("pending"),
+        ("scheduled", _) => Some("scheduled"),
+        (_, Some(true)) => Some("in_force"),
+        ("cancelled", _) => Some("cancelled"),
+        ("active", None) => None,
+        _ => Some("ended"),
+    };
+    let mut unknown: Vec<String> =
+        chosen.sold.iter().filter(|(p, _)| stands(p).is_none()).map(|(p, _)| p.id.clone()).collect();
+    unknown.sort();
     for (state, label) in [
         ("pending", "Pending"),
         ("scheduled", "Scheduled"),
-        ("active", "Active"),
+        ("in_force", "In force"),
         ("cancelled", "Cancelled"),
         ("ended", "Ended"),
     ] {
         let mut ids: Vec<String> =
-            chosen.sold.iter().filter(|(p, _)| p.state(today) == state).map(|(p, _)| p.id.clone()).collect();
+            chosen.sold.iter().filter(|(p, _)| stands(p) == Some(state)).map(|(p, _)| p.id.clone()).collect();
         ids.sort();
-        let figure = Figure::count(format!("state:{state}"), label, "sold_state", Kind::Policy, ids)
+        let mut figure = Figure::count(format!("state:{state}"), label, "sold_state", Kind::Policy, ids)
             .section("Where they stand today")
             .group(state)
             .during(today, today)
             .of(all.clone());
+        if state == "in_force" {
+            figure = figure.without("undated", unknown.clone());
+        }
         out.push(figure);
     }
 
@@ -556,7 +572,9 @@ mod tests {
         reproduces(&r);
         assert_eq!(find(&r, "sold").to.as_deref(), Some("2025-12-07"));
         assert_eq!(find(&r, "sold").change, None, "AEP 2024 has no data");
-        assert_eq!(find(&r, "in_force").ids, [kept]);
+        assert_eq!(find(&r, "in_force").ids, std::slice::from_ref(&kept));
+        assert_eq!(find(&r, "state:in_force").ids, [kept]);
+        assert_eq!(find(&r, "state:ended").ids, [gone]);
         assert_eq!(find(&r, "sold_commission").value, Some(2000), "an ended policy keeps its commission");
         assert!(r.figures.iter().any(|f| f.key == "sold:2026"), "the open year is listed");
         assert!(r.figures.iter().all(|f| !f.key.starts_with("week_then")));
@@ -579,7 +597,15 @@ mod tests {
         reproduces(&r);
         assert_eq!(find(&r, "sold").ids, std::slice::from_ref(&switched));
         assert_eq!(find(&r, "sold").left_out[0].ids, [unknown]);
-        assert_eq!(find(&r, "in_force").ids, [switched]);
+        assert_eq!(find(&r, "in_force").ids, std::slice::from_ref(&switched));
+        // Saving refuses this, but an older or synced record can have it.
+        let undated = policy(&mut db, &ann, "active", "", "");
+        sold(&db, &undated, "2026-03-02");
+        let r = oep(&db, 2026, TODAY);
+        reproduces(&r);
+        let in_force = find(&r, "state:in_force");
+        assert_eq!((&in_force.ids, &in_force.left_out[0].ids), (&vec![switched], &vec![undated]));
+        assert!(find(&r, "state:ended").ids.is_empty(), "an undated policy is not called ended");
     }
 
     #[test]
