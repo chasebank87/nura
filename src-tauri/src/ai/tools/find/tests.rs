@@ -1080,7 +1080,9 @@ fn the_oldest_client_is_the_first_of_the_clients_sorted_by_when_they_turn_65() {
         }
         let batch = Batch::begin(&mut db, "Oldest").unwrap();
         for (id, name, born, status) in [
-            ("old-client", "Synthetic Eldest Client", Some("1938-04-02"), "client"),
+            // Born on February 29, which has no 65th birthday of its own.
+            ("leap-client", "Synthetic Eldest Client", Some("1936-02-29"), "client"),
+            ("old-client", "Synthetic Older Client", Some("1938-04-02"), "client"),
             // Older, but not clients, and a client with no birth date, who sorts last.
             ("old-lead", "Synthetic Older Lead", Some("1931-01-20"), "lead"),
             ("old-former", "Synthetic Older Former", Some("1933-07-09"), "inactive"),
@@ -1109,12 +1111,13 @@ fn the_oldest_client_is_the_first_of_the_clients_sorted_by_when_they_turn_65() {
             json!({ "kind": "person", "where": [{ "status": "client" }], "sort": "turns_65_on" }),
         );
         assert_eq!(found["status"], json!("ok"), "{found}");
-        assert_eq!(found["data"]["count"], json!(59), "A 30, B 15, D 12 and the two added clients");
+        assert_eq!(found["data"]["count"], json!(60), "A 30, B 15, D 12 and the three added clients");
         let first = render_token::render(&db, &talk, &format!("{}#1.name", set(&found))).unwrap();
         let Rendered::Value { text, .. } = first else { panic!("{first:?}") };
         assert_eq!(text, "Synthetic Eldest Client", "restricted {restricted}, chip {chip}");
         let age = render_token::render(&db, &talk, &format!("{}#1.age", set(&found))).unwrap();
-        let years = crate::records::today().years_since(chrono::NaiveDate::from_ymd_opt(1938, 4, 2).unwrap());
+        let years =
+            crate::records::today().years_since(chrono::NaiveDate::from_ymd_opt(1936, 2, 29).unwrap());
         assert!(
             matches!(&age, Rendered::Value { text, .. } if *text == years.unwrap().to_string()),
             "{age:?}"

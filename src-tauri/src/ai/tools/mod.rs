@@ -176,7 +176,8 @@ pub fn description(name: &str) -> &'static str {
              sales), money."
         }
         "book_breakdown" => {
-            "Released counts or sums of the book by up to two dimensions. Policies: in force."
+            "Released counts or sums of the book by up to two dimensions. Policies: in force unless standing \
+             says otherwise."
         }
         "enrollment_sales" => {
             "Released counts of policies sold in an AEP or OEP, by standing today, with the year before and those \

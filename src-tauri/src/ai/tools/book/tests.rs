@@ -1175,9 +1175,13 @@ pub(in crate::ai) fn book_with_sales() -> Connection {
 /// Runs a tool in a conversation and stores its result, as the turn loop does, so `figure_set` can read
 /// what the model got.
 fn step(db: &mut Connection, talk: &str, name: &str, args: Value) -> Value {
+    step_on(db, talk, name, args, NaiveDate::from_ymd_opt(2026, 12, 5).unwrap())
+}
+
+/// `step` on another day.
+fn step_on(db: &mut Connection, talk: &str, name: &str, args: Value, today: NaiveDate) -> Value {
     let id = uuid::Uuid::new_v4().to_string();
     let batch = Batch::begin(db, "Nura").unwrap();
-    let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
     let ctx = crate::ai::tools::Ctx::new(&batch, talk, &id, today).unwrap();
     let out = crate::ai::tools::call(&ctx, name, args).unwrap().value().clone();
     drop(ctx);
@@ -1282,6 +1286,45 @@ fn the_sales_figure_lists_the_policies_it_counted() {
     let later = out["data"]["left_out"]["sold_later"]["id"].as_str().unwrap().to_owned();
     let made = step(&mut db, &talk, "figure_set", json!({ "figure": later, "part": "counted" }));
     assert_eq!(made["data"]["count"], json!(58));
+}
+
+#[test]
+fn the_aep_is_still_open_on_its_last_day() {
+    let mut db = book_with_sales();
+    let talk = conversation(&mut db);
+    // The copy of the week of Wednesday 2026-12-09 is Monday 2026-12-07, the AEP's last day.
+    let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+    let out = step_on(&mut db, &talk, "enrollment_sales", json!({ "season": "aep" }), today);
+    let data = &out["data"];
+    assert_eq!((&data["year"], &data["open"]), (&json!(2026), &json!(true)), "{out}");
+    assert_eq!(data["sold"]["total"]["value"], json!(103), "s, x and r, sold on 2026-12-03");
+}
+
+#[test]
+fn a_sales_money_figure_lists_the_policies_it_estimated_and_left_out() {
+    let mut db = book_with_sales();
+    let talk = conversation(&mut db);
+    let out = step(&mut db, &talk, "enrollment_sales", json!({ "season": "aep" }));
+    let money = &out["data"]["money"]["sold_commission"];
+    let value = money["value"]["id"].as_str().unwrap().to_owned();
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": value, "part": "counted" }));
+    assert_eq!(made["status"], json!("ok"), "{made}");
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": value, "part": "estimated" }));
+    let estimated = &money["estimated"]["value"];
+    if estimated.is_number() {
+        assert_eq!(&made["data"]["count"], estimated, "{made}");
+    }
+    for part in ["estimated", "left_out"] {
+        let id = money[part]["id"].as_str().unwrap().to_owned();
+        let made = step(&mut db, &talk, "figure_set", json!({ "figure": id, "part": "counted" }));
+        assert_ne!(made["status"], json!("unavailable"), "{part}: {made}");
+        if money[part]["value"].is_number() {
+            assert_eq!(made["data"]["count"], money[part]["value"], "{part}: {made}");
+        }
+    }
+    let count = out["data"]["sold"]["total"]["id"].as_str().unwrap().to_owned();
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": count, "part": "estimated" }));
+    assert_eq!(made["data"]["count"], json!(0), "the sold count estimates nothing: {made}");
 }
 
 #[test]

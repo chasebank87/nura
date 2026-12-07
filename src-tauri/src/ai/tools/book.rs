@@ -3715,7 +3715,7 @@ fn enrollment_sales(ctx: &Ctx, input: Value) -> Result<Sent> {
     let data = Sales {
         season: a.season,
         year: shown,
-        open: day < last,
+        open: day <= last,
         sold: sold.table(chart),
         left_out,
         prior,
@@ -3737,27 +3737,47 @@ fn sales_records(book: &Book, day: NaiveDate, spec: &Value, part: &str) -> Optio
     let season: SeasonName = serde_json::from_value(sales["season"].clone()).ok()?;
     let year = i32::try_from(sales["year"].as_i64()?).ok()?;
     let to = sales["to"].as_str().and_then(parse_date)?;
-    if matches!(part, "undated" | "unknown_start" | "missing" | "estimated") {
-        return Some((Prefix::Policy, vec![]));
-    }
+    let money_part = matches!(part, "undated" | "unknown_start" | "missing" | "estimated");
     let placed = Placed::of(book, season, year, day);
-    let held = match spec["part"].as_str().unwrap_or("value") {
-        "value" => placed.sold_by(to),
+    let spec_part = spec["part"].as_str().unwrap_or("value");
+    let held = match spec_part {
+        // A money figure's estimated and left-out counts are of the same sold policies as its value.
+        "value" | "estimated" | "left_out" => placed.sold_by(to),
         reason @ ("no_sale_date" | "no_effective_date" | "sold_later") => {
             placed.left_out.get(reason).cloned().unwrap_or_default()
         }
         _ => return None,
     };
     let measure = spec["measure"].as_str()?;
-    let pop = match measure.strip_prefix(season.measure()) {
-        Some("") => sold_pop(book, &held, day),
-        Some(suffix) => {
+    let pop = match (measure.strip_prefix(season.measure()), spec_part) {
+        // The sold count estimates nothing and leaves nothing out of a sum.
+        (Some(""), _) if money_part => return Some((Prefix::Policy, vec![])),
+        (Some(""), "value" | "no_sale_date" | "no_effective_date" | "sold_later") => {
+            sold_pop(book, &held, day)
+        }
+        (Some(suffix), _) if !suffix.is_empty() => {
             let (_, formula, undated_counts) =
                 SALES_MONEY.into_iter().find(|(name, ..)| suffix.strip_prefix(':') == Some(*name))?;
-            let [counted, ..] = money_pops_of(book, &held, &formula, day, undated_counts);
-            counted
+            if money_part {
+                // The policies the money figure's warnings counted, as `figure_records` gives for commission.
+                let all: Vec<Policy> = held.iter().map(|h| h.money.clone()).collect();
+                let total = formula(&all);
+                let picked = match part {
+                    "undated" | "unknown_start" => total.undated_ids,
+                    "missing" => total.missing_ids,
+                    _ => total.estimated_ids,
+                };
+                return Some((Prefix::Policy, picked.into_iter().map(|id| (id, 0.0)).collect()));
+            }
+            let [counted, estimated, left] = money_pops_of(book, &held, &formula, day, undated_counts);
+            match spec_part {
+                "value" => counted,
+                "estimated" => estimated,
+                "left_out" => left,
+                _ => return None,
+            }
         }
-        None => return None,
+        _ => return None,
     };
     let strings = |key: &str| -> Vec<String> {
         spec[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
