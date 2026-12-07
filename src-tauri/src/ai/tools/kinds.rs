@@ -882,6 +882,14 @@ impl Records {
         }
     }
 
+    /// Whether a policy has a standing word of `find`'s `standing` filter.
+    fn stands(&self, p: &book::Held, word: &str) -> bool {
+        match word {
+            "scheduled" => p.money.state(self.day) == "scheduled",
+            _ => self.standing(p) == word,
+        }
+    }
+
     /// Where a policy stands on the copy's day.
     pub fn standing(&self, p: &book::Held) -> &'static str {
         if p.money.in_force(self.day) == Some(true) {
@@ -978,7 +986,9 @@ struct Def {
 
 const STATUSES: &[&str] = &["lead", "prospect", "client", "inactive"];
 const CATS: &[&str] = &["ma", "mapd", "pdp", "supplement", "ltc", "other"];
-const STANDINGS: &[&str] = &["in_force", "pending", "active", "cancelled", "ended"];
+/// A policy's standing. `scheduled` is the part of `active` whose effective date is still to come, as the
+/// plan mix and `enrollment_sales` count it; `rows` still shows it as `active`.
+const STANDINGS: &[&str] = &["in_force", "pending", "active", "scheduled", "cancelled", "ended"];
 const SNPS: &[&str] = &["d_snp", "c_snp", "i_snp", "none"];
 const BANDS: &[&str] = &["under_65", "65_69", "70_74", "75_79", "80_84", "85_89", "90_plus"];
 const MATCHES: &[&str] = &["email", "phone", "name_and_birth", "member_id", "id"];
@@ -1642,7 +1652,7 @@ impl Records {
                 mine().any(|h| labels.contains(&h.label.to_lowercase()))
             }
             ("snp_type", _) => mine().any(|h| h.snp.map(snp_word) == Some(word)),
-            ("standing", _) => mine().any(|h| self.standing(h) == word),
+            ("standing", _) => mine().any(|h| self.stands(h, word)),
             ("in_force", _) => (self.in_force(id) == "yes") == flag,
             ("ever_client", _) => who.was_client == flag,
             ("policy_count", _) => self.policy_count(id) == word,
@@ -1685,7 +1695,7 @@ impl Records {
             ("plan_type", FValue::Ref(e)) => self.policy_type(p).is_some_and(|t| ids(e).contains(&t)),
             ("carrier", FValue::Ref(e)) => ids(e).iter().any(|l| l.to_lowercase() == p.label.to_lowercase()),
             ("snp_type", _) => p.snp.map(snp_word) == Some(word),
-            ("standing", _) => self.standing(p) == word,
+            ("standing", _) => self.stands(p, word),
             ("plan_year", FValue::Year(y)) => p.plan_year == Some(*y),
             ("sold_in", v) => self.in_when(v, p.sale),
             ("effective_in", v) => self.in_when(v, p.money.effective),

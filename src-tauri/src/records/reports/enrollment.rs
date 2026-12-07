@@ -439,6 +439,37 @@ mod tests {
 
     const TODAY: &str = "2026-12-06";
 
+    /// The assistant's `enrollment_sales` keeps its own copy of the rule, since it may not reach this
+    /// module. Both place every pair of a sale date and a start date, over two years and with either missing,
+    /// the same way.
+    #[test]
+    fn the_assistant_places_policies_by_the_same_rule() {
+        use crate::ai::tools::book::{Place as Theirs, SeasonName};
+        let days: Vec<Option<NaiveDate>> = std::iter::once(None)
+            .chain(
+                (0..=760).step_by(3).map(|n| d("2025-09-01").checked_add_days(Days::new(n))).chain(
+                    ["2026-01-01", "2026-02-01", "2026-04-01", "2027-01-01", "2026-10-15", "2026-12-07"]
+                        .map(|t| Some(d(t))),
+                ),
+            )
+            .collect();
+        let same = |ours: Place, theirs: Theirs| match (ours, theirs) {
+            (Place::In(a), Theirs::In(b)) => a == b,
+            (Place::LeftOut(a, x), Theirs::LeftOut(b, y)) => a == b && x == y,
+            (Place::Out, Theirs::Out) => true,
+            _ => false,
+        };
+        for (season, theirs) in [(Season::Aep, SeasonName::Aep), (Season::Oep, SeasonName::Oep)] {
+            for sale in &days {
+                for start in &days {
+                    let (ours, other) = (season.place(*sale, *start), theirs.place(*sale, *start));
+                    assert!(same(ours, other), "{season:?} {sale:?} {start:?}: {ours:?} {other:?}");
+                }
+                assert_eq!(season.window(2026), theirs.window(2026));
+            }
+        }
+    }
+
     fn sold(db: &Connection, id: &str, on: &str) {
         db.execute("UPDATE policy SET sale_date = ?2 WHERE id = ?1", [id, on]).unwrap();
     }

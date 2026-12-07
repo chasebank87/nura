@@ -31,8 +31,10 @@ pub const MAX_CALLS: u32 = 8;
 /// Bytes of tool results in one turn.
 pub const MAX_TOOL_BYTES: usize = 40 * 1024;
 /// Input tokens in one call, as `tokens` counts them. The system prompt and the phase 3 tool list are about
-/// 28 KB, and a turn may add 40 KB of tool results, which leaves about 4 KB for its messages (ticket 20: at
-/// 12,000, one `plans_in_area` result for a single county stopped golden questions 7 and 17).
+/// 29.5 KB, 30 KB in the restricted config (ticket 27 added the book terms and `enrollment_sales`; a test in
+/// `agent::tests` guards the size), and a turn may add 40 KB of tool results, which leaves 1 to 1.5 KB for its
+/// messages (ticket 20: at 12,000, one `plans_in_area` result for a single county stopped golden questions 7
+/// and 17).
 pub const MAX_INPUT_TOKENS: u64 = 24_000;
 /// News items in one quarantine call.
 pub const NEWS_BATCH: usize = 10;

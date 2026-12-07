@@ -1067,3 +1067,71 @@ mod turns {
         assert!(stored.contains(&format!("⟦{p}.phone⟧")), "the token form is what is kept");
     }
 }
+
+/// "Who is my oldest client?" (golden 23): the system prompt's recipe, in both configs and with a person in
+/// the conversation. The model never sees a name or a birth date: the device fills in the first member of
+/// the sorted set.
+#[test]
+fn the_oldest_client_is_the_first_of_the_clients_sorted_by_when_they_turn_65() {
+    for (restricted, chip) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut db = crate::ai::tools::book::tests::book();
+        if !restricted {
+            settings::set(&db, RELEASE_CONFIG, "full").unwrap();
+        }
+        let batch = Batch::begin(&mut db, "Oldest").unwrap();
+        for (id, name, born, status) in [
+            ("old-client", "Synthetic Eldest Client", Some("1938-04-02"), "client"),
+            // Older, but not clients, and a client with no birth date, who sorts last.
+            ("old-lead", "Synthetic Older Lead", Some("1931-01-20"), "lead"),
+            ("old-former", "Synthetic Older Former", Some("1933-07-09"), "inactive"),
+            ("no-birth", "Synthetic Undated Client", None, "client"),
+        ] {
+            batch
+                .create(
+                    "customer",
+                    row! { "id" => id, "name" => name, "birth_date" => born, "status" => status, "county_fips" => WARREN },
+                )
+                .unwrap();
+        }
+        batch.commit(None).unwrap();
+        let talk = conversation(&mut db);
+        if chip {
+            let batch = Batch::begin(&mut db, "Chip").unwrap();
+            HandleMap::new(&talk)
+                .mint(&batch, Minter::Chip, Prefix::Person, Target::Record("a00".into()))
+                .unwrap();
+            batch.commit(None).unwrap();
+        }
+        let found = step(
+            &mut db,
+            &talk,
+            "find",
+            json!({ "kind": "person", "where": [{ "status": "client" }], "sort": "turns_65_on" }),
+        );
+        assert_eq!(found["status"], json!("ok"), "{found}");
+        assert_eq!(found["data"]["count"], json!(59), "A 30, B 15, D 12 and the two added clients");
+        let first = render_token::render(&db, &talk, &format!("{}#1.name", set(&found))).unwrap();
+        let Rendered::Value { text, .. } = first else { panic!("{first:?}") };
+        assert_eq!(text, "Synthetic Eldest Client", "restricted {restricted}, chip {chip}");
+        let age = render_token::render(&db, &talk, &format!("{}#1.age", set(&found))).unwrap();
+        let years = crate::records::today().years_since(chrono::NaiveDate::from_ymd_opt(1938, 4, 2).unwrap());
+        assert!(
+            matches!(&age, Rendered::Value { text, .. } if *text == years.unwrap().to_string()),
+            "{age:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scheduled_policy_is_active_and_starts_later() {
+    // `book::tests::book_with_sales`: s 30, o 11, v 11, q 24 and r 58 are active and start in 2027.
+    let mut db = crate::ai::tools::book::tests::book_with_sales();
+    let talk = conversation(&mut db);
+    let count = |db: &mut Connection, word: &str| {
+        let out = step(db, &talk, "find", json!({ "kind": "policy", "where": [{ "standing": word }] }));
+        out["data"]["count"].clone()
+    };
+    assert_eq!(count(&mut db, "scheduled"), json!(134));
+    // Active still holds them, with A's 30, B's 15, D's 12 and n's 3 in force left out.
+    assert_eq!(count(&mut db, "active"), json!(134));
+}

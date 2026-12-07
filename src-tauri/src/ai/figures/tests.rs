@@ -109,6 +109,9 @@ fn bare_numbers_are_found_but_not_codes_years_or_tokens() {
     let text = "About 40% of 1,250 clients, $3.50 each, in 2027 for H0001-002 and ⟦f_abcdef⟧ or v2.";
     let found: Vec<&str> = bare_numbers(text).into_iter().map(|(s, e)| &text[s..e]).collect();
     assert_eq!(found, ["40%", "1,250", "$3.50"]);
+    let text = "Sold October 15 to December 7, starting January 1, 2027: 45 plans, 12 in May 40, March 32.";
+    let found: Vec<&str> = bare_numbers(text).into_iter().map(|(s, e)| &text[s..e]).collect();
+    assert_eq!(found, ["45", "12", "40", "32"], "a day after a month's name is a date, not a figure");
 }
 
 #[test]

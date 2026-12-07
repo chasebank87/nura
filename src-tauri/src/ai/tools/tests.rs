@@ -60,6 +60,8 @@ fn every_tool_has_closed_schemas_and_its_hints() {
         assert_eq!(mcp(name), Mcp::CountsOnly, "{name}");
     }
     assert_eq!(mcp("event_performance"), Mcp::No);
+    // Figures and a chart only, no set handle: `figure_set` makes the set, and MCP doesn't offer it.
+    assert_eq!(mcp("enrollment_sales"), Mcp::Yes);
     assert!(TOOLS.iter().filter(|t| t.mcp == Mcp::Yes).all(|t| t.name != "event_performance"));
     // The record tools of ticket 22 are phase 1 and not on MCP, apart from `figure_math`.
     for name in ["find", "describe", "rows", "show", "figure_set", "figure_math"] {
@@ -203,6 +205,7 @@ fn every_tool_has_a_description_and_the_public_set_has_no_book_tool() {
         "attention_summary",
         "event_performance",
         "book_areas",
+        "enrollment_sales",
     ] {
         assert!(super::tool(name).is_some() && !PUBLIC.contains(&name), "{name}");
     }

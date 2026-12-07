@@ -35,6 +35,9 @@ pub const MAX_TOKENS: u32 = 1500;
 /// The fixed part that stands in for results left out once a conversation is about a client (spec §4.7
 /// rule 2).
 pub const REMOVED: &str = "Earlier results about areas, ages and plans were removed from this conversation because it is now about a client.";
+/// The fixed note on a turn's last model call (spec §6.5), so the turn ends with an answer from what it has
+/// rather than a call the step limit stops.
+pub const LAST_STEP: &str = "This is the last step of this turn. Answer now from the results you have, say what is still missing and how the user could ask for it. Don't call another tool.";
 
 /// Where a chat may go: the models it asks for, their zero-retention endpoints, and the conversation's
 /// session.
@@ -153,6 +156,8 @@ pub enum Part {
     },
     /// The fixed note `REMOVED`, where results were left out.
     Removed,
+    /// The fixed note `LAST_STEP`, after everything else on a turn's last call. Never stored.
+    LastStep,
 }
 
 /// The id of a tool call, made on the device: `call_` and six base32 characters. The model's own id for a
@@ -792,6 +797,7 @@ fn chat_body(chat: &Conversation, tools: &ToolSet) -> Result<Value, Blocked> {
         match part {
             Part::User { text } => messages.push(json!({ "role": "user", "content": text.0 })),
             Part::Removed => messages.push(json!({ "role": "user", "content": REMOVED })),
+            Part::LastStep => messages.push(json!({ "role": "user", "content": LAST_STEP })),
             Part::Reply { text } => messages.push(json!({ "role": "assistant", "content": text.0 })),
             Part::Call { id, tool, args } => {
                 let arguments = args.as_ref().map_or_else(|| "{}".to_owned(), |a| a.0.to_string());

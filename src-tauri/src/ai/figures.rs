@@ -323,7 +323,8 @@ pub fn source(db: &Connection, conversation: &str, handle: &str) -> Result<Optio
 
 /// Where each bare number is in `text`, as byte ranges: digits with an optional `$`, thousands commas,
 /// decimals and `%`. A number inside a word or a code, such as H0001-002, isn't one. A four-digit year
-/// from 1900 to 2099 is left alone.
+/// from 1900 to 2099 is left alone, and so is a day of the month after its month's name, as in "October 15":
+/// the enrollment periods' dates are rules, not figures from the book.
 pub fn bare_numbers(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let joined = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
@@ -360,7 +361,10 @@ pub fn bare_numbers(text: &str) -> Vec<(usize, usize)> {
         let year = found.len() == 4
             && matches!(&found[..2], "19" | "20")
             && found.bytes().all(|b| b.is_ascii_digit());
-        if !year {
+        let day = found.len() <= 2
+            && found.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
+            && MONTHS.iter().any(|m| text[..start].ends_with(&format!("{m} ")));
+        if !year && !day {
             out.push((start, at));
         }
     }
