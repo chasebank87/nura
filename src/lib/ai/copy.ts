@@ -89,6 +89,13 @@ export function panelMode(width: number, ios: boolean): Mode {
   return width >= 1280 ? "push" : "drawer";
 }
 
+/** The drawer's width: 380 px unless the user drags it, between 320 px and 720 px, and never more than 60% of the window. */
+export const PANEL_WIDTH = { start: 380, min: 320, max: 720 };
+export function panelWidth(wanted: number, window: number): number {
+  const most = Math.max(PANEL_WIDTH.min, Math.min(PANEL_WIDTH.max, Math.floor(window * 0.6)));
+  return Math.round(Math.min(most, Math.max(PANEL_WIDTH.min, Number.isFinite(wanted) ? wanted : PANEL_WIDTH.start)));
+}
+
 /** Says each finished answer once to VoiceOver, never the stream. */
 export class Announcer {
   #said = new Set<string>();

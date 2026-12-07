@@ -1,7 +1,18 @@
 // The Ask Nura panel's state, shared by the shell, the palette, record pages and the panel itself.
 // It lives for the whole run, so a lock that unmounts the shell can leave a note for the next unlock.
 import { asError, call, explain } from "../app/call";
-import { type Chip, Opener, paletteDraft } from "./copy";
+import { type Chip, Opener, PANEL_WIDTH, paletteDraft } from "./copy";
+
+// The drawer's width stays on this device only: it is a number of pixels, never anything from the vault.
+const WIDTH_KEY = "nura.panel.width";
+function savedWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(WIDTH_KEY));
+    return n > 0 ? n : PANEL_WIDTH.start;
+  } catch {
+    return PANEL_WIDTH.start;
+  }
+}
 
 export type Prefs = { enabled: boolean };
 type Chipped = { conversation: string; handle: string };
@@ -23,6 +34,17 @@ class Panel {
   problem = $state("");
   /** Bumped when the composer should take focus. */
   focus = $state(0);
+  /** The width the user dragged the drawer to. Shown clamped to the window by `panelWidth`. */
+  width = $state(savedWidth());
+
+  resize(width: number) {
+    this.width = width;
+    try {
+      localStorage.setItem(WIDTH_KEY, String(Math.round(width)));
+    } catch {
+      // A private window or blocked storage: the width lasts until the app closes.
+    }
+  }
   readonly opener = new Opener();
 
   async refresh() {

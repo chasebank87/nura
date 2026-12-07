@@ -10,7 +10,7 @@
   import { insights } from "$lib/insights/api";
   import { launchText } from "$lib/plans/download";
   import QuickLog from "$lib/activities/QuickLog.svelte";
-  import { panelMode } from "$lib/ai/copy";
+  import { panelMode, panelWidth } from "$lib/ai/copy";
   import Panel from "$lib/ai/Panel.svelte";
   import { panel } from "$lib/ai/chat.svelte";
   import Nura from "$lib/nura/Nura.svelte";
@@ -269,7 +269,7 @@
 <svelte:document onpointermove={active} onpointerdowncapture={active} onwheelcapture={active} onkeydown={keys} />
 
 <svelte:window bind:innerWidth={width} />
-<div class="shell" class:pushed={panel.open && mode === "push"}>
+<div class="shell" class:pushed={panel.open && mode === "push"} style:--panel-width="{panelWidth(panel.width, width)}px">
   <nav aria-label="Main">
     <div class="brand"><Nura size={40} /><span>Nura</span></div>
     <div class="list" bind:this={list}>
@@ -355,7 +355,7 @@
   .ask { display: grid; flex: none; place-items: center; width: 42px; height: 42px; border-radius: var(--pebble-2); background: var(--card); color: var(--section); transition: border-radius 0.4s ease-out, scale 0.5s var(--ease-blubber); }
   .ask[aria-expanded="true"] { background: var(--section); color: var(--primary-foreground); }
   /* At 1280 px or wider the open panel pushes the page left instead of covering it. */
-  .pushed .page { padding-right: calc(380px + 36px); }
+  .pushed .page { padding-right: calc(var(--panel-width, 380px) + 36px); }
   .find span { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 18px; }
   @media (max-width: 1100px) {

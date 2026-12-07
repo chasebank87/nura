@@ -29,7 +29,8 @@
   const uid = $props.id();
   let prefs = $state.raw<AiPrefs>();
   let budget = $state.raw<BudgetStatus>();
-  let models = $state.raw<ModelChoice[] | null>(null);
+  /** Undefined while OpenRouter is asked, null when it couldn't answer. */
+  let models = $state.raw<ModelChoice[] | null | undefined>(null);
   let devices = $state.raw<Device[]>([]);
   let problem = $state("");
   let note = $state("");
@@ -51,9 +52,12 @@
   void load();
 
   /** The model list comes from OpenRouter, so it is asked for only while Nura is on (R8). */
+  /** The first fetch reads two large lists, so a slow or dropped one is asked for once more before it counts as failed. */
   async function loadModels() {
     if (!prefs?.enabled) return void (models = null);
-    const listed = await call<{ models: ModelChoice[]; stale: boolean } | null>("ai_models").catch(() => null);
+    models = undefined;
+    const ask = () => call<{ models: ModelChoice[]; stale: boolean } | null>("ai_models").catch(() => null);
+    const listed = (await ask()) ?? (await ask());
     models = listed?.models ?? null;
   }
 
@@ -187,7 +191,10 @@
     <div class="grid gap-1.5">
       <Label for="{uid}-pick">Model</Label>
       <Pick id="{uid}-pick" value={p.model} controlled options={modelChoices} onchange={(id) => change("ai_model_set", { id })} />
-      <p class="text-muted-foreground text-sm">{!p.enabled ? "Turn Nura on to see the models OpenRouter offers." : models === null ? "Nura couldn't get the model list from OpenRouter. The model you picked stays." : "Only models with a zero-retention provider that isn't Safety Retention are listed."}</p>
+      {#if !p.enabled}<p class="text-muted-foreground text-sm">Turn Nura on to see the models OpenRouter offers.</p>
+      {:else if models === undefined}<p class="text-muted-foreground text-sm" role="status">Getting the model list from OpenRouter…</p>
+      {:else if models === null}<p class="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">Nura couldn't get the model list from OpenRouter. The model you picked stays. <Button size="sm" variant="secondary" onclick={loadModels}>Try again</Button></p>
+      {:else}<p class="text-muted-foreground text-sm">{models.length.toLocaleString()} models have a zero-retention provider that isn't Safety Retention. Only those are listed.</p>{/if}
     </div>
     {#if budget}
       <form class="flex flex-wrap items-end gap-2" onsubmit={saveCap}>
