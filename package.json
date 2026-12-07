@@ -36,6 +36,7 @@
     "cn": "^0.5.0",
     "dompurify": "^3.5.1",
     "marked": "^18.4.0",
+    "meshoptimizer": "^0.22.0",
     "pdfjs-dist": "^6.5.438",
     "playwright-core": "^1.65.2",
     "shadcn-svelte": "^1.8.2",

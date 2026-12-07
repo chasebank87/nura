@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { prefs } from "$lib/settings/prefs.svelte";
+  import Nura3d from "./Nura3d.svelte";
   // Decoration only. Callers always show the same state as text.
   let { mood = "happy", prop = null, size = 120 }: { mood?: Mood; prop?: Prop; size?: number } =
     $props();
@@ -20,27 +21,15 @@
     think: "M52 83q8 5 15-2",
   };
 
-  // Small Nuras sit in the app's chrome, so only the big one on a page looks around and moves.
+  // Small Nuras sit in the app's chrome and stay still. From 100 px up, Nura is the 3D one.
   const still = $derived(size <= 64);
-  const watching = $derived(size >= 100);
-
-  let svg = $state<SVGSVGElement>();
-  let look = $state({ x: 0, y: 0 });
-
-  function follow(event: PointerEvent) {
-    if (!svg || !watching || !prefs.motion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const box = svg.getBoundingClientRect();
-    const x = event.clientX - box.x - box.width / 2;
-    const y = event.clientY - box.y - box.height / 2;
-    const distance = Math.hypot(x, y) || 1;
-    look = { x: (x / distance) * 2.6, y: (y / distance) * 2 };
-  }
+  const big = $derived(size >= 100);
 </script>
 
-<svelte:document onpointermove={follow} />
-
-{#if prefs.show_nura}
-<svg bind:this={svg} class="nura" class:still style:--edge="{Math.max(1.5, size / 52)}px" width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
+{#if big}
+<Nura3d {mood} {prop} {size} />
+{:else if prefs.show_nura}
+<svg class="nura" class:still style:--edge="{Math.max(1.5, size / 52)}px" width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
   <defs>
     <radialGradient id="{id}-skin" cx=".4" cy=".2" r=".95">
       <stop stop-color="#fffdfa" />
@@ -78,10 +67,8 @@
       <path d="M33 66q6-9 12 0M75 66q6-9 12 0" class="line" />
     {:else}
       <g class="blink">
-        <g transform="translate({look.x} {look.y})">
-          <circle cx="39" cy="63" r="5.8" fill="#2b2438" /><circle cx="81" cy="63" r="5.8" fill="#2b2438" />
-          <circle cx="41" cy="61" r="2" fill="#fff" /><circle cx="83" cy="61" r="2" fill="#fff" />
-        </g>
+        <circle cx="39" cy="63" r="5.8" fill="#2b2438" /><circle cx="81" cy="63" r="5.8" fill="#2b2438" />
+        <circle cx="41" cy="61" r="2" fill="#fff" /><circle cx="83" cy="61" r="2" fill="#fff" />
       </g>
     {/if}
     {#if mood === "worry"}<path d="M32 52l10-4M88 52l-10-4" class="line" />{/if}

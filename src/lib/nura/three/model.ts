@@ -3,6 +3,7 @@
 // So the front view lines up with the 2D Nura, and depth is added behind it.
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { bounded, ellipsoid, meshSdf, normalAt, smin, taper, traceFront, type Sdf, type Vec } from "./sdf";
 import { samplePath, type Point } from "./svgpath";
 import type { Mood, Prop } from "../Nura.svelte";
 
@@ -37,102 +38,138 @@ const C = {
 const v = (x: number, y: number, z = 0) => new THREE.Vector3(x - 60, -y, z);
 
 // ---------- Body ----------
-// Right half of the body outline in the SVG, as (distance from the middle, y).
-const OUTLINE: Point[] = [
-  [0, 6], [14, 7.4], [27, 12.5], [36, 22], [41, 34], [42, 44], [42.2, 50], [43.5, 57],
-  [45.5, 66], [45.6, 74], [44.3, 83], [40.5, 94], [33.5, 104], [23, 110.5], [12, 112.8], [0, 113],
-];
-const profile = new THREE.CatmullRomCurve3(OUTLINE.map(([r, y]) => new THREE.Vector3(r, y, 0)), false, "centripetal");
-const ROWS = 160;
-const COLS = 128;
-const RINGS = profile.getSpacedPoints(ROWS);
-
-function radiusAt(y: number) {
-  for (let i = 1; i < RINGS.length; i++) {
-    const a = RINGS[i - 1];
-    const b = RINGS[i];
-    if (y >= a.y && y <= b.y) return a.x + ((y - a.y) / (b.y - a.y || 1)) * (b.x - a.x);
-  }
-  return 0;
-}
+// A cartoon beluga sculpted from soft ellipsoids: a round melon (forehead), a short snout under the smile,
+// full cheeks and belly. The front view keeps the 2D outline: 88 wide, from y 6 to y 114.
+const W = (x: number, y: number, z = 0): Vec => [x - 60, -y, z];
 const smooth = (e0: number, e1: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
-const bump = (x: number, at: number, width: number) => Math.exp(-(((x - at) / width) ** 2));
-// How far the front and the back reach, as a share of the radius. The melon (forehead) bulges forward a little.
-const front = (y: number) => 0.84 + 0.09 * bump(y, 34, 16) + 0.05 * bump(y, 82, 14);
-const back = () => 0.78;
 
-/** The point on the front of the body straight behind SVG point (x, y), and the surface normal there. */
+const melon = ellipsoid(W(60, 36, 7), [38, 30, 33]);
+const torso = ellipsoid(W(60, 76, -2), [44, 38, 36]);
+const snout = ellipsoid(W(60, 86, 29), [21, 10.5, 13]);
+const cheeks = [ellipsoid(W(33, 72, 12), [13, 11, 15]), ellipsoid(W(87, 72, 12), [13, 11, 15])];
+const belly = ellipsoid(W(60, 98, 4), [36, 15, 32]);
+const trunk: Sdf = (x, y, z) => {
+  let d = smin(melon(x, y, z), torso(x, y, z), 16);
+  d = smin(d, snout(x, y, z), 8);
+  for (const cheek of cheeks) d = smin(d, cheek(x, y, z), 10);
+  return smin(d, belly(x, y, z), 10);
+};
+
+// Paddle flippers: long, flat ellipsoids set into the sides. `turn` is [roll, tip forward, angle in the picture].
+const paddle = (root: [number, number], tip: [number, number], z: number, forward: number) => {
+  const [x0, y0] = root;
+  const [x1, y1] = tip;
+  const angle = Math.atan2(-(y1 - y0), x1 - x0);
+  return ellipsoid(W((x0 + x1) / 2, (y0 + y1) / 2, z), [Math.hypot(x1 - x0, y1 - y0) / 2 + 3, 6.8, 3.4], [0.35, -forward, angle]);
+};
+const finLeft = paddle([25, 88], [5, 103], 12, 0.45);
+const finRight = paddle([95, 88], [115, 103], 12, 0.45);
+// Raised in front of the fluke, so the two read as separate shapes.
+const finWave = paddle([94, 79], [114, 57], 22, 0.6);
+
+// The tail curls out from behind her lower right and ends in a two-lobed fluke, as in 2D.
+const stalk = new THREE.CatmullRomCurve3(
+  [W(74, 100, -20), W(100, 108, -28), W(114, 94, -26), W(112, 78, -22)].map((p) => new THREE.Vector3(...p)),
+);
+const lobe = (base: [number, number], tip: [number, number]) => {
+  const angle = Math.atan2(-(tip[1] - base[1]), tip[0] - base[0]);
+  return ellipsoid(W((base[0] + tip[0]) / 2, (base[1] + tip[1]) / 2, -22), [Math.hypot(tip[0] - base[0], tip[1] - base[1]) / 2 + 2, 5.6, 2.6], [0, 0.2, angle]);
+};
+const flukes = [lobe([110, 76], [95, 55]), lobe([113, 76], [130, 56])];
+const tailShape = bounded(
+  (() => {
+    const stem = taper(stalk, 9, 4.5, 18);
+    return (x: number, y: number, z: number) => smin(smin(stem(x, y, z), flukes[0](x, y, z), 4), flukes[1](x, y, z), 4);
+  })(),
+  [W(66, 0)[0], -118, -42],
+  [W(136, 0)[0], -48, -10],
+  // Wider than the 7-unit blend into the body below, so the field has no step at the box's edge.
+  12,
+);
+
+function figureSdf(up: boolean): Sdf {
+  const right = up ? finWave : finRight;
+  return (x, y, z) => {
+    let d = trunk(x, y, z);
+    d = smin(d, finLeft(x, y, z), 6);
+    d = smin(d, right(x, y, z), 6);
+    return smin(d, tailShape(x, y, z), 7);
+  };
+}
+const FIGURE = { down: figureSdf(false), up: figureSdf(true) };
+const bothPoses: Sdf = (x, y, z) => Math.min(FIGURE.down(x, y, z), FIGURE.up(x, y, z));
+
+/** The point on her face straight behind SVG point (x, y), and the surface normal there. Flippers and tail are left out. */
 export function onBody(x: number, y: number, lift = 0) {
-  const X = x - 60;
-  const r = radiusAt(y);
-  const inside = Math.max(r * r - X * X, 0.0001);
-  const z = front(y) * Math.sqrt(inside);
-  // Normal by finite differences of the same surface.
-  const e = 0.25;
-  const zx = (front(y) * Math.sqrt(Math.max(r * r - (X + e) ** 2, 0.0001)) - z) / e;
-  const ry = radiusAt(y + e);
-  const zy = (front(y + e) * Math.sqrt(Math.max(ry * ry - X * X, 0.0001)) - z) / e;
-  // Surface z = f(X, Y) with Y = -y, so dz/dY = -zy.
-  const normal = new THREE.Vector3(-zx, zy, 1).normalize();
-  const point = new THREE.Vector3(X, -y, z).addScaledVector(normal, lift);
+  const [X, Y] = W(x, y);
+  const z = traceFront(trunk, X, Y) ?? 0;
+  const normal = normalAt(trunk, X, Y, z);
+  const point = new THREE.Vector3(X, Y, z).addScaledVector(normal, lift);
   return { point, normal };
+}
+
+/** How far forward anything of hers reaches over the SVG box x0..x1, y0..y1, in either flipper pose. Props sit in front of it. */
+function frontOf(x0: number, x1: number, y0: number, y1: number) {
+  let most = -Infinity;
+  for (let i = 0; i <= 6; i++)
+    for (let j = 0; j <= 6; j++) {
+      const [X, Y] = W(x0 + ((x1 - x0) * i) / 6, y0 + ((y1 - y0) * j) / 6);
+      most = Math.max(most, traceFront(bothPoses, X, Y) ?? -Infinity);
+    }
+  return Number.isFinite(most) ? most : 0;
 }
 
 function ellipse(x: number, y: number, cx: number, cy: number, rx: number, ry: number) {
   return Math.hypot((x - cx) / rx, (y - cy) / ry);
 }
 
-function bodyGeometry() {
+/** Meshes one pose and paints it: the 2D gradient, belly, blush, flipper and tail colors, and soft shadow in the creases. */
+function figureGeometry(up: boolean) {
+  const sdf = up ? FIGURE.up : FIGURE.down;
+  const geo = meshSdf(sdf, [-66, -120, -46], [78, -2, 46], 0.9);
+  const fins = up ? [finLeft, finWave] : [finLeft, finRight];
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
   const color = (hex: string) => new THREE.Color(hex);
-  const top = color(C.skinTop);
-  const mid = color(C.skin);
-  const low = color(C.skinLow);
-  const belly = color(C.belly);
-  const blush = color(C.blush);
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const index: number[] = [];
+  const [top, mid, low, belly, blush, fin, tailColor, flukeColor, crease] = [C.skinTop, C.skin, C.skinLow, C.belly, C.blush, C.fin, C.tail, C.fluke, "#b3abe0"].map(color);
+  const colors = new Float32Array(pos.count * 3);
   const c = new THREE.Color();
-
-  for (let row = 0; row <= ROWS; row++) {
-    const { x: r, y } = RINGS[row];
-    for (let col = 0; col < COLS; col++) {
-      const a = (col / COLS) * Math.PI * 2; // 0 is the front
-      const X = Math.sin(a) * r;
-      const cos = Math.cos(a);
-      const Z = cos * r * (cos > 0 ? front(y) : back());
-      positions.push(X, -y, Z);
-
-      // The 2D radial gradient: light from the top left, lavender underneath and behind.
-      const g = Math.hypot((X + 9) / 75, (y - 27) / 95) - Math.min(cos, 0) * 0.35;
-      c.copy(top).lerp(mid, smooth(0, 0.5, g)).lerp(low, smooth(0.45, 1, g));
-      if (cos > 0) {
-        // Paler belly and pink cheeks, seen from the front only.
-        const facing = smooth(0.1, 0.45, cos);
-        c.lerp(belly, 0.72 * facing * (1 - smooth(0.75, 1.05, ellipse(X + 60, y, 60, 81, 29, 18))));
-        const cheek = Math.min(ellipse(X + 60, y, 28, 77, 7.5, 4.8), ellipse(X + 60, y, 92, 77, 7.5, 4.8));
-        c.lerp(blush, 0.75 * facing * (1 - smooth(0.6, 1.1, cheek)));
-      }
-      colors.push(c.r, c.g, c.b);
+  for (let i = 0; i < pos.count; i++) {
+    const X = pos.getX(i);
+    const Y = pos.getY(i);
+    const Z = pos.getZ(i);
+    const nz = nor.getZ(i);
+    const x = X + 60;
+    const y = -Y;
+    // The 2D radial gradient: light from the top left, lavender underneath and behind.
+    const g = Math.hypot((X + 9) / 75, (y - 27) / 95) - Math.min(nz, 0) * 0.35;
+    c.copy(top).lerp(mid, smooth(0, 0.5, g)).lerp(low, smooth(0.45, 1, g));
+    const facing = smooth(0.1, 0.45, nz);
+    c.lerp(belly, 0.72 * facing * (1 - smooth(0.75, 1.05, ellipse(x, y, 60, 82, 29, 19))));
+    const cheek = Math.min(ellipse(x, y, 28, 77, 7.5, 4.8), ellipse(x, y, 92, 77, 7.5, 4.8));
+    c.lerp(blush, 0.75 * facing * (1 - smooth(0.6, 1.1, cheek)));
+    // Flippers and tail take their own lavender where they leave the trunk.
+    const body = trunk(X, Y, Z);
+    const nearFin = Math.min(...fins.map((f) => f(X, Y, Z)));
+    c.lerp(fin, smooth(0, 3, body - nearFin));
+    c.lerp(tailColor, smooth(0, 3, body - tailShape(X, Y, Z)));
+    // The fluke is lighter than the stalk, as in 2D.
+    c.lerp(flukeColor, 1 - smooth(0.5, 3, Math.min(flukes[0](X, Y, Z), flukes[1](X, Y, Z))));
+    // Ambient occlusion from the field: creases at the neck, under the snout and round the flippers go a little darker.
+    let occ = 0;
+    let weight = 0;
+    for (const [h, w] of [[1.5, 1], [4, 0.8], [8, 0.6], [14, 0.4]]) {
+      occ += (w * Math.max(0, h - sdf(X + nor.getX(i) * h, Y + nor.getY(i) * h, Z + nz * h))) / h;
+      weight += w;
     }
+    const ao = Math.max(0, 1 - (1.5 * occ) / weight);
+    c.lerp(crease, (1 - ao) * 0.55);
+    colors.set([c.r, c.g, c.b], i * 3);
   }
-  for (let row = 0; row < ROWS; row++) {
-    for (let col = 0; col < COLS; col++) {
-      const a = row * COLS + col;
-      const b = row * COLS + ((col + 1) % COLS);
-      const d = (row + 1) * COLS + col;
-      const e = (row + 1) * COLS + ((col + 1) % COLS);
-      index.push(a, d, b, b, d, e);
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(index);
-  geo.computeVertexNormals();
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   return geo;
 }
 
@@ -190,61 +227,13 @@ function puffy(d: string, depth: number, bevel: number, material: THREE.Material
   geo.computeVertexNormals();
   return new THREE.Mesh(geo, material);
 }
-/** Turns `object` about the SVG point (x, y) on the given axis. */
-function pivot(object: THREE.Object3D, x: number, y: number, z: number, axis: THREE.Vector3, angle: number) {
-  const holder = new THREE.Group();
-  holder.position.copy(v(x, y, z));
-  object.position.sub(holder.position);
-  holder.add(object);
-  holder.rotateOnAxis(axis, angle);
-  return holder;
-}
-const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 // ---------- Parts ----------
-function body() {
-  return named(new THREE.Mesh(bodyGeometry(), soft("#ffffff", { vertexColors: true })), "body");
-}
 
-function tail() {
-  const group = named(new THREE.Group(), "tail");
-  const [p0, p1, p2] = [v(78, 102, -14), v(108, 108, -18), v(111, 76, -16)];
-  const curve = new THREE.QuadraticBezierCurve3(p0, p1, p2);
-  // A stalk that thins toward the fluke.
-  const tube = new THREE.TubeGeometry(curve, 40, 7.5, 16, false);
-  const pos = tube.attributes.position;
-  const at = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    const seg = Math.floor(i / 17) / 40;
-    const center = curve.getPointAt(seg); // TubeGeometry spaces its rings by arc length
-    at.fromBufferAttribute(pos, i).sub(center).multiplyScalar(1 - 0.35 * seg).add(center);
-    pos.setXYZ(i, at.x, at.y, at.z);
-  }
-  tube.computeVertexNormals();
-  group.add(new THREE.Mesh(tube, soft(C.tail)));
-  const end = new THREE.Mesh(new THREE.SphereGeometry(7.5 * 0.65, 16, 12), soft(C.tail));
-  end.position.copy(p2);
-  group.add(end);
-  const fluke = puffy("M111 79C96 76 91 64 95 55C104 55 110 60 112 67C114 59 121 54 130 55C132 66 125 77 111 79Z", 1.2, 1.6, soft(C.fluke));
-  fluke.position.z = -16;
-  group.add(fluke);
-  return group;
-}
-
-function fins(up: boolean) {
-  const group = named(new THREE.Group(), up ? "fins-up" : "fins-down");
-  const material = soft(C.fin);
-  const left = puffy("M19 84C8 84 2 94 4 103C13 106 23 100 25 92Z", 1.5, 2.4, material);
-  group.add(pivot(left, 22, 90, 0, Y_AXIS, 0.5).translateZ(14));
-  if (up) {
-    const right = puffy("M99 82C110 82 119 73 118 62C108 59 97 68 95 77Z", 1.5, 2.4, material);
-    // Raised to wave, so it sits further forward than the resting fins and stays in view.
-    group.add(named(pivot(right, 97, 80, 0, Y_AXIS, -0.25).translateZ(24), "wave-fin"));
-  } else {
-    const right = puffy("M101 84C112 84 118 94 116 103C107 106 97 100 95 92Z", 1.5, 2.4, material);
-    group.add(pivot(right, 98, 90, 0, Y_AXIS, -0.5).translateZ(14));
-  }
-  return group;
+/** Body, flippers and tail as one smooth skin. There are two: flippers down, or the right one raised to wave. */
+function figureMesh(up: boolean) {
+  const skin = soft("#ffffff", { vertexColors: true, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.35, sheen: 0.35 });
+  return named(new THREE.Mesh(figureGeometry(up), skin), up ? "fins-up" : "fins-down");
 }
 
 function spout() {
@@ -295,10 +284,31 @@ function face(mood: Mood) {
   if (mood === "joy") {
     // An open smile: a filled shape laid on the face, with an ink rim.
     const shape = new THREE.Shape(mouth.map(([x, y]) => new THREE.Vector2(x - 60, -y)));
-    const geo = new THREE.ShapeGeometry(shape, 24);
+    // Split the fill into small triangles so it can follow the curve of her snout.
+    const geo = new THREE.PlaneGeometry(30, 18, 60, 36).translate(0, -86.5, 0);
+    const outline = new THREE.Path(shape.getPoints(48));
+    const inside = (px: number, py: number) => {
+      // Even-odd test against the mouth outline.
+      const pts = outline.getPoints();
+      let hit = false;
+      for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+        if (pts[a].y > py !== pts[b].y > py && px < ((pts[b].x - pts[a].x) * (py - pts[a].y)) / (pts[b].y - pts[a].y) + pts[a].x) hit = !hit;
+      }
+      return hit;
+    };
+    const kept: number[] = [];
+    const tri = geo.index!;
+    const gp = geo.attributes.position;
+    for (let t = 0; t < tri.count; t += 3) {
+      const ids = [tri.getX(t), tri.getX(t + 1), tri.getX(t + 2)];
+      const cx = ids.reduce((sum, id) => sum + gp.getX(id), 0) / 3;
+      const cy = ids.reduce((sum, id) => sum + gp.getY(id), 0) / 3;
+      if (inside(cx, cy)) kept.push(...ids);
+    }
+    geo.setIndex(kept);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      const p = onBody(pos.getX(i) + 60, -pos.getY(i), 0.25).point;
+      const p = onBody(pos.getX(i) + 60, -pos.getY(i), 0.3).point;
       pos.setXYZ(i, p.x, p.y, p.z);
     }
     geo.computeVertexNormals();
@@ -335,13 +345,13 @@ function props(prop: Exclude<Prop, null>) {
       const x = pos.getX(i);
       const y = -pos.getY(i);
       const spread = 0.009 + 0.005 * smooth(46, 110, y);
-      pos.setZ(i, pos.getZ(i) - 36 + spread * x * x);
+      pos.setZ(i, pos.getZ(i) - 41 + spread * x * x); // just behind her back, which reaches z -38
     }
     geo.computeVertexNormals();
     group.add(new THREE.Mesh(geo, soft(C.cape, { side: THREE.DoubleSide, sheen: 0.8, sheenColor: new THREE.Color("#fff0fa") })));
   } else if (prop === "key") {
     const gold = new THREE.MeshPhysicalMaterial({ color: "#f2b743", metalness: 0.35, roughness: 0.3, clearcoat: 0.6 });
-    const z = 26;
+    const z = frontOf(96, 116, 68, 100) + 4;
     const bow = new THREE.Mesh(new THREE.TorusGeometry(5.2, 2.9, 20, 40), gold);
     bow.position.copy(v(104, 76, z));
     group.add(bow);
@@ -353,7 +363,7 @@ function props(prop: Exclude<Prop, null>) {
     group.add(tooth);
   } else if (prop === "glass") {
     const rim = soft("#5c4a86", { sheen: 0, roughness: 0.35, clearcoat: 0.8 });
-    const z = 26;
+    const z = frontOf(89, 118, 63, 95) + 4;
     const ring = new THREE.Mesh(new THREE.TorusGeometry(11, 2.5, 20, 48), rim);
     ring.position.copy(v(100, 74, z));
     group.add(ring);
@@ -368,7 +378,7 @@ function props(prop: Exclude<Prop, null>) {
   } else if (prop === "book") {
     const cover = soft("#8caaee", { sheen: 0.2 });
     const pages = soft("#f7f5ff", { sheen: 0.2 });
-    const z = 30;
+    const z = frontOf(37, 83, 92, 116) + 3;
     for (const side of [-1, 1]) {
       const half = new THREE.Group();
       const board = new THREE.Mesh(new RoundedBoxGeometry(24, 19, 1.6, 2, 0.7), cover);
@@ -388,18 +398,20 @@ function props(prop: Exclude<Prop, null>) {
     group.add(spine);
   } else if (prop === "box") {
     const card = soft("#efb37f", { sheen: 0.3 });
+    // Held against her belly: the back of the box sinks into it.
+    const z = frontOf(34, 86, 92, 122) - 6;
     const box = new THREE.Mesh(new RoundedBoxGeometry(52, 30, 26, 4, 5), card);
-    box.position.copy(v(60, 107, 24));
+    box.position.copy(v(60, 107, z));
     group.add(box);
     const seam = soft("#a8682f", { sheen: 0 });
     const lid = new THREE.Mesh(new RoundedBoxGeometry(53, 2, 27, 2, 0.8), seam);
-    lid.position.copy(v(60, 102, 24));
+    lid.position.copy(v(60, 102, z));
     group.add(lid);
     const tape = new THREE.Mesh(new RoundedBoxGeometry(5, 12, 27.2, 2, 0.8), soft("#f6d3ae", { sheen: 0 }));
-    tape.position.copy(v(60, 97, 24));
+    tape.position.copy(v(60, 97, z));
     group.add(tape);
   } else if (prop === "calendar") {
-    const z = 26;
+    const z = frontOf(86, 116, 72, 102) + 3;
     const page = new THREE.Mesh(new RoundedBoxGeometry(30, 30, 4, 4, 1.8), soft("#ffffff"));
     page.position.copy(v(101, 87, z));
     group.add(page);
@@ -419,7 +431,7 @@ function props(prop: Exclude<Prop, null>) {
     const holder = new THREE.Group();
     holder.add(wrench);
     holder.rotation.z = -THREE.MathUtils.degToRad(20);
-    holder.position.copy(v(94, 68, 26));
+    holder.position.copy(v(94, 68, frontOf(86, 114, 66, 106) + 3));
     group.add(holder);
   }
   return group;
@@ -435,7 +447,7 @@ export type NuraModel = {
 export function buildNura(): NuraModel {
   const root = named(new THREE.Group(), "nura");
   const figure = named(new THREE.Group(), "figure");
-  figure.add(body(), tail(), spout(), fins(false), fins(true));
+  figure.add(figureMesh(false), figureMesh(true), spout());
   for (const mood of MOODS) figure.add(face(mood));
   figure.add(dream());
   root.add(figure);

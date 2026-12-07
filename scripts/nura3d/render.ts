@@ -4,7 +4,8 @@
 import { chromium } from "playwright-core";
 import { NodeIO } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
-import { dedup, prune, quantize, weld } from "@gltf-transform/functions";
+import { dedup, prune, quantize, simplify, weld } from "@gltf-transform/functions";
+import { MeshoptSimplifier } from "meshoptimizer";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,8 +17,10 @@ const out = join(root, "static/nura/3d");
 const design = join(root, "design/nura3d");
 // Rendered at twice the stored size, then scaled down, for smooth edges.
 const STORED = 640;
+// A slight three-quarter view from a little above, so her melon, snout and tail curl read as 3D.
+const VIEW = { yaw: 0.2, pitch: 0.1 };
 // What page.ts puts on window.
-type Page = { nura3d: { render(layer: { mood: string | null; prop: string | null; size: number }): string; glb(): Promise<string> } };
+type Page = { nura3d: { render(layer: { mood: string | null; prop: string | null; size: number; yaw: number; pitch: number }): string; glb(): Promise<string> } };
 mkdirSync(work, { recursive: true });
 mkdirSync(out, { recursive: true });
 mkdirSync(design, { recursive: true });
@@ -41,7 +44,7 @@ try {
   await guard(page.waitForFunction(() => "nura3d" in window));
 
   async function layer(name: string, mood: string | null, prop: string | null) {
-    const url = await guard(page.evaluate(([mood, prop, size]) => (window as unknown as Page).nura3d.render({ mood, prop, size }), [mood, prop, STORED * 2] as const));
+    const url = await guard(page.evaluate(([mood, prop, size, view]) => (window as unknown as Page).nura3d.render({ mood, prop, size, ...view }), [mood, prop, STORED * 2, VIEW] as const));
     const png = join(work, `${name}.png`);
     writeFileSync(png, Buffer.from(url.split(",")[1], "base64"));
     const webp = join(out, `${name}.webp`);
@@ -54,10 +57,12 @@ try {
   for (const prop of PROPS) await layer(prop, null, prop);
 
   const glb = await guard(page.evaluate(() => (window as unknown as Page).nura3d.glb()));
-  // Shared meshes and 16-bit vertices (KHR_mesh_quantization, which every glTF viewer reads) keep the file small.
+  // Shared meshes, fewer triangles and 16-bit vertices (KHR_mesh_quantization, which every glTF viewer reads) keep the file small.
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
   const doc = await io.readBinary(new Uint8Array(Buffer.from(glb, "base64")));
-  await doc.transform(dedup(), weld(), quantize(), prune());
+  await MeshoptSimplifier.ready;
+// The sculpted skin is dense for smooth renders; half the triangles is plenty for other uses of the file.
+await doc.transform(dedup(), weld(), simplify({ simplifier: MeshoptSimplifier, ratio: 0.5, error: 0.0005 }), quantize(), prune());
   writeFileSync(join(design, "nura.glb"), await io.writeBinary(doc));
   console.log(`nura.glb ${(Bun.file(join(design, "nura.glb")).size / 1024).toFixed(1)} KB`);
   console.log(`Work files in ${work}`);
