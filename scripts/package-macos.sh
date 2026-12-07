@@ -47,9 +47,21 @@ if [[ -z "${UNSIGNED:-}" ]]; then
   for signer in $signers; do [[ "$listed" == *"$signer"* ]] && found=1; done
   [[ -n "$found" ]] || { echo "The profile doesn't list the certificate of $identity." >&2; exit 1; }
 fi
-bun run tauri build --target universal-apple-darwin --bundles app
+# Tauri makes only the app's own binary universal, but it bundles every binary of the crate from the universal
+# folder. So it builds first, the MCP relay `nura-mcp` (src/bin/nura-mcp.rs) is joined here, and then it bundles.
+bun run tauri build --target universal-apple-darwin --no-bundle
+helpers=(nura-mcp)
+for helper in "${helpers[@]}"; do
+  lipo -create -output "$target/universal-apple-darwin/release/$helper" \
+    "$target/aarch64-apple-darwin/release/$helper" "$target/x86_64-apple-darwin/release/$helper"
+done
+bun run tauri bundle --target universal-apple-darwin --bundles app
 binary="$app/Contents/MacOS/nura"
 [[ -x "$binary" ]] || { echo "No nura binary in $app." >&2; exit 1; }
+for helper in "${helpers[@]}"; do
+  [[ -x "$app/Contents/MacOS/$helper" ]] || { echo "No $helper in $app." >&2; exit 1; }
+  for arch in x86_64 arm64; do lipo "$app/Contents/MacOS/$helper" -verify_arch "$arch"; done
+done
 plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "com.chasebank87.nura" ]] || { echo "Wrong bundle identifier." >&2; exit 1; }
 plutil -extract NSCameraUsageDescription raw "$plist" > /dev/null || { echo "Info.plist has no camera usage string." >&2; exit 1; }
@@ -62,6 +74,9 @@ if [[ -z "${UNSIGNED:-}" ]]; then
   cp "$profile" "$app/Contents/embedded.provisionprofile"
   codesign --force --options runtime --timestamp --entitlements "$entitlements_file" --sign "$identity" "$app"
   codesign --verify --deep --strict "$app"
+  for helper in "${helpers[@]}"; do
+    [[ "$(codesign -dv "$app/Contents/MacOS/$helper" 2>&1)" == *"(runtime)"* ]] || { echo "$helper isn't signed with the hardened runtime." >&2; exit 1; }
+  done
   info="$(codesign -dv "$binary" 2>&1)"
   entitlements="$(codesign -d --entitlements - --xml "$binary" 2> /dev/null || true)"
   [[ "$info" == *"(runtime)"* ]] || { echo "The hardened runtime is off." >&2; exit 1; }
