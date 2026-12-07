@@ -1078,3 +1078,10 @@ fn golden_20_email_me_last_months_overview_goes_to_the_agent_and_no_request_hold
         assert!(!text.contains("Overview report, November 2026"), "nor the subject");
     }
 }
+
+#[test]
+fn every_standing_the_pdf_offers_is_one_the_reports_take() {
+    for word in STANDINGS {
+        assert!(serde_json::from_value::<crate::records::reports::Standing>(json!(word)).is_ok(), "{word}");
+    }
+}

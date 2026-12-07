@@ -1056,3 +1056,13 @@ fn a_conversation_whose_copy_is_gone_is_stale() {
     let out = checked(&mut db, &talk, "book_areas", json!({}));
     assert_eq!((&out["status"], &out["data"]), (&json!("stale"), &Value::Null));
 }
+
+#[test]
+fn a_breakdown_takes_the_standings_of_the_plan_mix() {
+    let mut db = book();
+    let scheduled =
+        fresh(&mut db, "book_breakdown", json!({ "measure": "policies", "standing": "scheduled" }));
+    assert_eq!(scheduled["status"], json!("ok"), "{scheduled}");
+    let active = fresh(&mut db, "book_breakdown", json!({ "measure": "policies", "standing": "active" }));
+    assert_eq!(active, json!({ "status": "error", "error": "invalid_input" }), "the mix has no Active");
+}

@@ -1216,7 +1216,7 @@ enum Measure {
 enum StandingArg {
     InForce,
     Pending,
-    Active,
+    Scheduled,
     Cancelled,
     Ended,
 }
@@ -1273,7 +1273,7 @@ fn standing_policies(
             match standing {
                 StandingArg::InForce => p.in_force(end) == Some(true),
                 StandingArg::Pending => p.status == "pending" && within(h.sale),
-                StandingArg::Active => p.status == "active" && within(p.effective),
+                StandingArg::Scheduled => p.state(day) == "scheduled" && within(h.sale),
                 StandingArg::Cancelled => p.status == "cancelled" && within(p.end),
                 StandingArg::Ended => p.status == "ended" && within(p.end),
             }
@@ -1429,7 +1429,7 @@ fn book_breakdown(ctx: &Ctx, input: Value) -> Result<Sent> {
         (Measure::Commission, _) => "commission",
         (Measure::Policies, StandingArg::InForce) => "policies:in_force",
         (Measure::Policies, StandingArg::Pending) => "policies:pending",
-        (Measure::Policies, StandingArg::Active) => "policies:active",
+        (Measure::Policies, StandingArg::Scheduled) => "policies:scheduled",
         (Measure::Policies, StandingArg::Cancelled) => "policies:cancelled",
         (Measure::Policies, StandingArg::Ended) => "policies:ended",
     };
@@ -1492,7 +1492,7 @@ pub(in crate::ai) fn figure_records(
     let standing = match measure.strip_prefix("policies:") {
         Some("in_force") => Some(StandingArg::InForce),
         Some("pending") => Some(StandingArg::Pending),
-        Some("active") => Some(StandingArg::Active),
+        Some("scheduled") => Some(StandingArg::Scheduled),
         Some("cancelled") => Some(StandingArg::Cancelled),
         Some("ended") => Some(StandingArg::Ended),
         Some(_) => return Ok(None),
@@ -1563,7 +1563,7 @@ fn breakdown_input() -> Value {
             ("measure", s::one_of(&["customers", "policies", "commission"])),
             ("by", axes_schema(&axes)),
             ("filter", filter_schema()),
-            ("standing", s::one_of(&["in_force", "pending", "active", "cancelled", "ended"])),
+            ("standing", s::one_of(&["in_force", "pending", "scheduled", "cancelled", "ended"])),
             ("period", s::period()),
             ("in", s::handle("s")),
         ],

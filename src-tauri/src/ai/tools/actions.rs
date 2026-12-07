@@ -999,7 +999,8 @@ const REPORTS: &[&str] = &["overview", "trends", "mix", "funnel", "retention", "
 /// A period as `find` writes one: a month, a quarter, a plan year or the year to date.
 const PERIOD: &str = "^(ytd|py[0-9]{4}|[0-9]{4}-(0[1-9]|1[0-2]|q[1-4]))$";
 const GROUPS: &[&str] = &["plan_type", "carrier", "plan"];
-const STANDINGS: &[&str] = &["in_force", "pending", "active", "cancelled", "ended"];
+/// The plan mix's standings, as `reports::Standing` names them.
+const STANDINGS: &[&str] = &["in_force", "pending", "scheduled", "cancelled", "ended"];
 
 /// The request `report_pdf` takes: the report, its first and last day, its grouping and standing.
 fn report_of(input: Value, today: NaiveDate) -> std::result::Result<Value, Code> {
