@@ -371,9 +371,23 @@ pub fn bare_numbers(text: &str) -> Vec<(usize, usize)> {
 /// The enrollment and marketing rule dates a model may state, as month and day.
 const RULE_DATES: [&str; 5] = ["October 1", "October 15", "December 7", "January 1", "March 31"];
 
-/// Words that may follow a rule date, as in "October 15 to December 7" or "January 1 of the next year".
-const AFTER_DATE: [&str; 9] =
-    ["to ", "and ", "or ", "through ", "until ", "of the ", "of next ", "of each ", "of that "];
+/// Words that may follow a rule date, as in "October 15 to December 7", "January 1 of the next year" or
+/// "December 7 that start January 1".
+const AFTER_DATE: [&str; 13] = [
+    "to ",
+    "and ",
+    "or ",
+    "through ",
+    "until ",
+    "of the ",
+    "of next ",
+    "of each ",
+    "of that ",
+    "that ",
+    "which ",
+    "starting ",
+    "effective ",
+];
 
 /// Whether the number at `start..end` is the day of one of the fixed rule dates, such as the 15 in
 /// "October 15 to December 7". Any other day after a month's name stays a bare number, so a count such as

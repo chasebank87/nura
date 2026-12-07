@@ -114,6 +114,8 @@ fn bare_numbers_are_found_but_not_codes_years_or_tokens() {
     assert_eq!(found, ["45", "12", "40", "32"], "a rule date's day is a date, not a figure");
     let text = "Sold October 1, effective January 1 of the next year, until March 31 2027.";
     assert_eq!(bare_numbers(text), [], "{text}");
+    let text = "Sold October 15 to December 7 that start January 1, which runs to March 31 starting April 1.";
+    assert_eq!(bare_numbers(text).len(), 1, "only the April day is not a rule date: {text}");
     for text in [
         "In December 12 clients renewed.",
         "From your book, through November 12 policies started.",
