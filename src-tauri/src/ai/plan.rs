@@ -83,6 +83,7 @@ impl Settings {
             .map(|d| {
                 d.into_iter().filter(|n| (1..=7).contains(n)).collect::<BTreeSet<_>>().into_iter().collect()
             })
+            .filter(|d: &Vec<u32>| !d.is_empty())
             .unwrap_or_else(|| DEFAULT_DAYS.to_vec());
         let mut off = vec![];
         for p in Playbook::ALL {
@@ -693,9 +694,10 @@ impl Why {
         matches!(self, Why::NoCallPermission | Why::NewEnrollee | Why::EndUnknown | Why::ConflictingDates)
     }
 
-    /// Whether the user may record that the person asked for this contact.
+    /// Whether the user may record that the person asked for this contact. Not for "Check before
+    /// contacting": those wait until the user opens the record and resolves it (spec §7.5).
     fn can_ask(self) -> bool {
-        matches!(self, Why::Channel | Why::Unknown | Why::Unverified | Why::Oep) || self.check_first()
+        matches!(self, Why::Channel | Why::Unknown | Why::Unverified | Why::Oep)
     }
 }
 
@@ -1232,8 +1234,18 @@ pub fn build(world: &World, o: &Options) -> Plan {
                 continue;
             }
             let key = task_id(&week, pick.playbook, pick.subject());
+            // This week's task is already there, open or done.
+            if world.tasks.iter().any(|t| t.id == key) {
+                continue;
+            }
             let basis = o.asked.contains(&key).then_some(Basis::BeneficiaryRequested);
-            match gate(world, &pick, basis) {
+            // A recorded basis never takes someone off "Check before contacting".
+            let checked = match gate(world, &pick, None) {
+                Err(why) if why.check_first() => Err(why),
+                plain if basis.is_none() => plain,
+                _ => gate(world, &pick, basis),
+            };
+            match checked {
                 Ok(channel) => ready.push((pick, key, channel, basis)),
                 Err(Why::Unknown | Why::Unverified) if pick.skip_unknown && basis.is_none() => {}
                 Err(why) => held.push(Held {
@@ -1290,7 +1302,14 @@ pub fn build(world: &World, o: &Options) -> Plan {
         };
         // `oep_guard` for the task's due day and intent.
         if let (Some(intent), Some(customer)) = (rules(pick.playbook).oep, &pick.customer) {
-            match oep_guard(due, intent, basis, &world.coverage(customer)) {
+            let coverage = world.coverage(customer);
+            // An uncertain case stays on "Check before contacting" whatever basis was recorded.
+            let verdict = match oep_guard(due, intent, None, &coverage) {
+                Oep::CheckFirst(w) => Oep::CheckFirst(w),
+                plain if basis.is_none() => plain,
+                _ => oep_guard(due, intent, basis, &coverage),
+            };
+            match verdict {
                 Oep::Pass => {}
                 Oep::Removed(w) | Oep::CheckFirst(w) => {
                     held.push(hold(why_oep(w)));
@@ -1427,7 +1446,8 @@ pub enum State {
 /// A week's state. An approval wins over a dismissal, and a dismissal over a proposal. A week is applied
 /// while its row names an approval's batch or any task from its plan is live: tasks sync under ids every
 /// device works out the same, so a dismissal on one device and an approval on another end applied, in
-/// either order. An undo takes back both the batch and its tasks.
+/// either order. An undo takes back both the batch and its tasks. A week with no row is proposed: only a
+/// dismissal or an approval writes the row, so no device writes `proposed` over a dismissal it hasn't seen.
 pub fn state(db: &Connection, week: &str) -> Result<State> {
     let row = assistant::plan_row(db, week)?;
     if row.as_ref().is_some_and(|r| r.applied_batch.is_some()) || assistant::plan_has_tasks(db, week)? {
@@ -1441,19 +1461,6 @@ pub fn state(db: &Connection, week: &str) -> Result<State> {
 
 fn snapshot_of(today: NaiveDate) -> String {
     format!("w{}", agg::week_cut(today))
-}
-
-/// At unlock: writes this week's plan row as proposed when it has none, so every device shows one state.
-pub fn ensure(db: &mut Connection, today: NaiveDate) -> Result<bool> {
-    let s = Settings::read(db)?;
-    let week = plan_week(today, &s.days);
-    if !s.on || assistant::plan_row(db, &week)?.is_some() {
-        return Ok(false);
-    }
-    let batch = Batch::begin(db, "Nura's plan for this week")?;
-    assistant::add_plan(&batch, &week, &snapshot_of(today))?;
-    batch.commit(None)?;
-    Ok(true)
 }
 
 /// Dismisses this week's plan on every device.

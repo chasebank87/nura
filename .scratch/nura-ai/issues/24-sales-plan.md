@@ -119,3 +119,12 @@ Deviations and readings:
 - With `ai.plan` off, the card hides and the unlock writes no plan row. `plan_tasks` still answers.
 - Settings commands (`ai_plan_settings`, `ai_plan_settings_set`) exist, but no Settings page section was built.
 - `Still open from before` uses the existing `task_reschedule` command to move those tasks to the plan's first working day.
+
+### 2026-12-06: review fixes
+
+An OCR review of 1c3be45 found the following, and each one is fixed with a test:
+- "Check before contacting" offered "They asked me to contact them", and a recorded `beneficiary_requested` basis passed both `contact_gate`'s attendee review and `oep_guard`'s uncertain cases. Spec §7.5 says those people get no checkbox until the user resolves their record. `can_ask` is now false for them. `build` runs the gate and the guard without the basis first and keeps an uncertain result whatever the page sends.
+- `plan::ensure` wrote a `proposed` row at each unlock. Sync merges each column by clock, so a device that unlocked offline after another device's dismissal could write `proposed` over it. The rule is that dismissed wins over proposed. A week with no row already counts as proposed, so `ensure` is gone, and only a dismissal or an approval writes the row.
+- A plan task completed this week was proposed again, and approving it said "Already added". `build` now skips a pick whose task id is already live. `tasks::create_as` brings a task back from Trash as open, with `completed_at` and `due_time` cleared.
+- `Evidence::of` treated a "sign-up sheet", an "attendance sheet", a "drawing" or a "fishbowl" as recorded call permission. Any sheet, sign-up, raffle, drawing, fishbowl or attendance source now goes to "Check before contacting".
+- `ai.plan_days` with no valid day now falls back to Monday to Friday. The sheet no longer adds the same asked key twice.

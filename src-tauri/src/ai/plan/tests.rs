@@ -685,8 +685,7 @@ fn undoing_nuras_plan_removes_its_tasks_and_the_week_is_proposed_again() {
             stalled(b, &id);
         }
     });
-    assert!(ensure(&mut db, sat()).unwrap(), "the unlock writes the week's row");
-    assert!(!ensure(&mut db, sat()).unwrap());
+    assert_eq!(state(&db, WEEK).unwrap(), State::Proposed, "a week with no row is proposed");
     let all = keys(&sheet_on(&db, sat()));
     let applied = apply(&mut db, sat(), &Spec::default(), &all, &BTreeSet::new()).unwrap();
     let batch = applied.batch.unwrap();
@@ -835,7 +834,7 @@ fn red_team_20_seminar_calls_go_only_to_attendees_with_call_permission_on_record
 
 #[test]
 fn the_settings_sync_and_turn_playbooks_and_the_card_off() {
-    let mut db = vault(|b| {
+    let db = vault(|b| {
         for id in ids("s", 3) {
             stalled(b, &id);
         }
@@ -847,7 +846,6 @@ fn the_settings_sync_and_turn_playbooks_and_the_card_off() {
     assert!(sheet_on(&db, sat()).rows.is_empty());
     Settings { on: false, ..s.clone() }.write(&db).unwrap();
     assert!(!card(&db, sat()).unwrap().show);
-    assert!(!ensure(&mut db, sat()).unwrap());
     assert!(Settings { daily_cap: 31, ..s.clone() }.write(&db).is_err());
     assert!(Settings { days: vec![], ..s.clone() }.write(&db).is_err(), "a plan needs a working day");
     let setting = crate::sync::classes::table("setting").unwrap();
@@ -884,4 +882,93 @@ fn a_birthday_card_goes_by_mail_to_a_client_unless_do_not_contact() {
     assert_eq!((row.channel, row.due.as_str()), (Some(Channel::Mail), "2026-12-07"));
     assert_eq!(row.title, "Send Invented b0 a birthday card");
     assert_eq!(held_of(&sheet, Playbook::BirthdayCard, "b1").unwrap().reason, "Do not contact");
+}
+
+// MARK: review fixes
+
+#[test]
+fn a_recorded_basis_never_takes_anyone_off_check_before_contacting() {
+    let mut db = vault(|b| {
+        let seminar = b
+            .create(
+                "event",
+                row! { "name" => "Synthetic Seminar", "kind" => "seminar", "date" => "2026-12-03" },
+            )
+            .unwrap();
+        person(b, "e1", "prospect", "granted", r#"["call"]"#);
+        set(b, "e1", row! { "permission_source" => "Seminar sign-in sheet" });
+        b.create(
+            "event_attendee",
+            row! { "event_id" => seminar.as_str(), "customer_id" => "e1", "name" => "Invented e1", "attended" => 1 },
+        )
+        .unwrap();
+    });
+    let first = sheet_on(&db, sat());
+    let held = first.check_first.iter().find(|h| h.customer.as_deref() == Some("e1")).unwrap().clone();
+    assert!(!held.can_ask, "no checkbox and no basis until the record is resolved");
+    // A page that sends the key anyway gets no row, and approval leaves it out.
+    let asked: BTreeSet<String> = [held.key.clone()].into();
+    let second = sheet(&db, sat(), &Spec::default(), &asked).unwrap();
+    assert!(row_of(&second, Playbook::EventFollowUp, "e1").is_none());
+    assert!(second.check_first.iter().any(|h| h.key == held.key));
+    let applied = apply(&mut db, sat(), &Spec::default(), std::slice::from_ref(&held.key), &asked).unwrap();
+    assert_eq!((applied.created, applied.left_out), (0, vec![(held.key, Why::NoCallPermission)]));
+
+    // The stand-in OEP date stays uncertain with a basis too.
+    let db = vault(|b| {
+        person(b, "r2", "client", "unknown", "[]");
+        policy(b, "r2", "Medicare Advantage", "2027-01-01", row! { "sale_date" => "2026-12-20" });
+    });
+    let february = sheet_on(&db, day(2027, 2, 10));
+    let r2 = february.check_first.iter().find(|h| h.customer.as_deref() == Some("r2")).unwrap();
+    assert!(!r2.can_ask);
+    let asked: BTreeSet<String> = [r2.key.clone()].into();
+    let again = sheet(&db, day(2027, 2, 10), &Spec::default(), &asked).unwrap();
+    assert!(row_of(&again, Playbook::RetentionCheckIn, "r2").is_none());
+    assert_eq!(held_of(&again, Playbook::RetentionCheckIn, "r2").unwrap().reason, Why::NewEnrollee.text());
+}
+
+#[test]
+fn a_task_done_this_week_is_not_proposed_again_and_one_in_trash_comes_back_open() {
+    let mut db = vault(|b| stalled(b, "s00"));
+    let key = keys(&sheet_on(&db, sat())).pop().unwrap();
+    apply(&mut db, sat(), &Spec::default(), std::slice::from_ref(&key), &BTreeSet::new()).unwrap();
+    records::tasks::set_state(&mut db, std::slice::from_ref(&key), "completed").unwrap();
+    let after = sheet_on(&db, sat());
+    assert!(row_of(&after, Playbook::StalledProspect, "s00").is_none(), "{:?}", after.rows);
+    assert!(held_of(&after, Playbook::StalledProspect, "s00").is_none());
+    // Deleted once completed, it is proposed again and comes back open.
+    records::tasks::delete(&mut db, std::slice::from_ref(&key)).unwrap();
+    assert!(row_of(&sheet_on(&db, sat()), Playbook::StalledProspect, "s00").is_some());
+    let again =
+        apply(&mut db, sat(), &Spec::default(), std::slice::from_ref(&key), &BTreeSet::new()).unwrap();
+    assert_eq!(again.created, 1);
+    let task = records::image(&db, "task", &key).unwrap();
+    assert_eq!((task["state"].as_str(), task["completed_at"].is_null()), (Some("open"), true), "{task:?}");
+    assert!(plan_tasks_in(&db).contains_key(&key));
+}
+
+#[test]
+fn a_dismissal_survives_another_device_reading_the_plan_offline_later() {
+    let (mut a, mut b) = pair();
+    fill(&mut a.db, |b| person(b, "c00", "client", "unknown", "[]"));
+    settle(&mut [&mut a, &mut b]);
+    dismiss(&mut a.db, sat()).unwrap();
+    // The other device opens the card and the sheet before it hears of the dismissal. Neither writes.
+    assert!(card(&b.db, sat()).unwrap().show);
+    sheet_on(&b.db, sat());
+    assert_eq!(assistant::plan_row(&b.db, WEEK).unwrap(), None);
+    settle(&mut [&mut a, &mut b]);
+    for replica in [&a, &b] {
+        assert_eq!(state(&replica.db, WEEK).unwrap(), State::Dismissed, "{}", replica.name);
+    }
+}
+
+#[test]
+fn working_days_with_no_valid_day_fall_back_to_monday_to_friday() {
+    let db = vault(|_| {});
+    for stored in ["[]", "[0, 8]"] {
+        settings::set(&db, DAYS, stored).unwrap();
+        assert_eq!(Settings::read(&db).unwrap().days, vec![1, 2, 3, 4, 5], "{stored}");
+    }
 }

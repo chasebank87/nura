@@ -116,7 +116,7 @@
               <li class="held">
                 <span>{h.name}</span>
                 <span class="text-muted-foreground text-sm">{h.reason}</span>
-                {#if h.can_ask}<button type="button" class="link" onclick={() => (asked = [...asked, h.key])}>{ASKED}</button>{/if}
+                {#if h.can_ask}<button type="button" class="link" onclick={() => (asked = asked.includes(h.key) ? asked : [...asked, h.key])}>{ASKED}</button>{/if}
               </li>
             {/each}
           </ul>

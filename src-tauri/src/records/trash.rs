@@ -76,6 +76,7 @@ const PARENTS: &[(&str, &str, &str, bool)] = &[
     ("ai_handle", "conversation_id", "ai_conversation", true),
     ("ai_chart", "handle_id", "ai_handle", true),
     ("ai_release", "conversation_id", "ai_conversation", true),
+    ("ai_comparison", "conversation_id", "ai_conversation", true),
 ];
 
 fn parent_of(table: &str, column: &str) -> Option<&'static str> {

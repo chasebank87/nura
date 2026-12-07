@@ -456,13 +456,16 @@ pub enum Evidence {
 }
 
 impl Evidence {
-    /// The kind of source the agent typed, such as "Phone call" or "Seminar sign-in sheet".
+    /// The kind of source the agent typed, such as "Phone call" or "Seminar sign-in sheet". The source is free
+    /// text, so any sheet, sign-up, raffle, drawing or fishbowl counts as a sign-in sheet: a wrong guess sends
+    /// the attendee to "Check before contacting", never to a call.
     pub fn of(source: Option<&str>) -> Evidence {
+        const SHEETS: &[&str] = &["signin", "signup", "sheet", "raffle", "drawing", "fishbowl", "attendance"];
         let text = source.unwrap_or_default().trim().to_lowercase();
         let squeezed: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        if text.is_empty() {
+        if squeezed.is_empty() {
             Evidence::Unknown
-        } else if squeezed.contains("signin") || squeezed.contains("raffle") {
+        } else if SHEETS.iter().any(|s| squeezed.contains(s)) {
             Evidence::SignInSheet
         } else {
             Evidence::Recorded
@@ -1191,6 +1194,27 @@ mod tests {
         assert_eq!(applied.left_out, [(d.key.clone(), Why::DoNotContact)]);
         let task = crate::records::image(&db, "task", &u.key).unwrap();
         assert!(task["notes"].as_str().unwrap().ends_with(ASKED_NOTE), "{task:?}");
+    }
+
+    #[test]
+    fn a_sheet_raffle_or_drawing_is_never_call_permission() {
+        for source in [
+            "Seminar sign-in sheet",
+            "Sign up sheet at the library",
+            "SIGNUP",
+            "Attendance sheet",
+            "Raffle slip",
+            "Prize drawing",
+            "Fishbowl card",
+        ] {
+            assert_eq!(Evidence::of(Some(source)), Evidence::SignInSheet, "{source}");
+        }
+        for source in [None, Some(""), Some("  "), Some("--")] {
+            assert_eq!(Evidence::of(source), Evidence::Unknown, "{source:?}");
+        }
+        for source in ["Phone call", "Web form", "Signed card", "Business reply card"] {
+            assert_eq!(Evidence::of(Some(source)), Evidence::Recorded, "{source}");
+        }
     }
 
     #[test]

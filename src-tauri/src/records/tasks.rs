@@ -88,10 +88,16 @@ fn checked(batch: &Batch, mut task: Row, source: Option<(&str, &str)>) -> Result
 
 /// Adds a task under an id the caller worked out, such as one every device works out the same for the
 /// same plan row, so two devices that add it offline write one row. A row with that id that is already
-/// live stays as it is, and the answer is false. One in Trash, such as after an undo, comes back with
-/// these values.
+/// live stays as it is, and the answer is false. One in Trash, such as after an undo, comes back open with
+/// these values, whatever state it was deleted in.
 pub fn create_as(batch: &Batch, id: &str, task: Row, source: Option<(&str, &str)>) -> Result<bool> {
     let mut task = checked(batch, task, source)?;
+    task.insert("state".into(), "open".into());
+    task.insert("completed_at".into(), Value::Null);
+    task.entry("due_time").or_insert(Value::Null);
+    for field in ["notes", "event_id", "policy_id"] {
+        task.entry(field).or_insert(Value::Null);
+    }
     match live(&batch.tx, "task", id) {
         Ok(_) => return Ok(false),
         Err(AppError::NotFound) => {}
