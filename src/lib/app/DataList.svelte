@@ -158,7 +158,9 @@
 {#snippet box(row: T)}<input type="checkbox" class="tick" aria-label="Select {columns[0].value(row)}" checked={picked.has(row.id)} onclick={(e) => click(row.id, e)} />{/snippet}
 {#snippet entry(row: T, line: boolean)}
   <!-- ⌘, Ctrl and Shift clicks select. The box is the way in for the keyboard and VoiceOver. -->
-  {#if picks}<div class={line ? "line" : "pick"} onclickcapture={(e) => rowClick(e, row.id)} onmousedown={noText}>{#if line}{@render box(row)}{/if}<div>{@render card?.(row)}</div>{#if !line}{@render box(row)}{/if}</div>{:else}{@render card?.(row)}{/if}
+  {#if picks}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class={line ? "line" : "pick"} onclickcapture={(e) => rowClick(e, row.id)} onmousedown={noText}>{#if line}{@render box(row)}{/if}<div>{@render card?.(row)}</div>{#if !line}{@render box(row)}{/if}</div>{:else}{@render card?.(row)}{/if}
 {/snippet}
 
 {#if rows.length === 0}
