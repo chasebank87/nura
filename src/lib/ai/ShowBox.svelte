@@ -3,6 +3,7 @@
   // with no model call. Anything that leaves the chat is a button that names its target.
   import { call } from "$lib/app/call";
   import ChartBox from "./ChartBox.svelte";
+  import Comparison from "./Comparison.svelte";
   import { leave } from "./leave";
   import { attrs, pageOf, type Provenance } from "./provenance";
 
@@ -21,6 +22,8 @@
     | { kind: "card"; title: string; fields: { label: string; value: Cell }[]; button: Button | null; untrusted: boolean }
     | { kind: "chart"; handle: string }
     | { kind: "button"; button: Button }
+    | { kind: "comparison"; id: string }
+    | { kind: "comparisons"; title: string; ids: string[] }
     | { kind: "unavailable"; text: string };
 
   let { conversation, call: id }: { conversation: string; call: string } = $props();
@@ -54,6 +57,13 @@
 {:else if view.kind === "button"}
   {@const b = view.button}
   <button type="button" class="leave" onclick={() => leave(b.href)}>{b.label}</button>
+{:else if view.kind === "comparison"}
+  <Comparison id={view.id} />
+{:else if view.kind === "comparisons"}
+  <section class="grid gap-2" aria-labelledby="{uid}-title">
+    <h3 id="{uid}-title" class="font-bold">{view.title}</h3>
+    {#each view.ids as one (one)}<Comparison id={one} />{:else}<p class="text-muted-foreground text-sm">No stored comparisons.</p>{/each}
+  </section>
 {:else if view.kind === "unavailable"}
   <p class="text-muted-foreground text-sm italic">{view.text}</p>
 {:else if view.kind === "card"}

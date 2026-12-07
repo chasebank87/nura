@@ -112,6 +112,10 @@ pub enum Rendered {
         text: String,
         href: String,
     },
+    /// A plan comparison card, by its `ai_comparison` id. The page asks `ai_comparison_card`.
+    Comparison {
+        id: String,
+    },
 }
 
 pub const IN_TRASH: &str = "In Trash";
@@ -960,6 +964,13 @@ pub fn render_with(db: &Connection, conversation: &str, token: &str, reveal: boo
     }
     if prefix == "pr" {
         return proposal(db, conversation, &parts);
+    }
+    if prefix == "cmp" {
+        let [head] = parts[..] else { return Ok(refused()) };
+        return Ok(match super::render_show::comparison_of(db, &HandleMap::new(conversation), head)? {
+            Some(id) => Rendered::Comparison { id },
+            None => refused(),
+        });
     }
     let untrusted = !reveal && untrusted(db, conversation)?;
     if prefix == "s" {

@@ -80,7 +80,8 @@ impl Purpose {
     }
 }
 
-/// The placeholders a template may hold. `{compared_plans}` comes with ticket 25.
+/// The placeholders a template may hold. `{compared_plans}` is the fixed table of a stored plan comparison,
+/// valid only for `plan_information` to that comparison's client (spec §7.4).
 pub const PLACEHOLDERS: &[&str] = &[
     "first_name",
     "last_name",
@@ -91,7 +92,13 @@ pub const PLACEHOLDERS: &[&str] = &[
     "agent_phone",
     "agent_email",
     "agent_website",
+    "compared_plans",
 ];
+
+/// Whether a template asks for a comparison's table.
+pub fn uses_compared_plans(template: &str) -> bool {
+    template.contains("{compared_plans}")
+}
 
 static BRACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^{}]*)\}").unwrap());
 

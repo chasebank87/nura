@@ -133,6 +133,10 @@ INSERT INTO ai_tpmo_count (id, county_fips, organizations, plans, represents_all
     VALUES ('ait-fixture', '12001', 4, 21, 0, 1, 1765000000000, 1765000000000);
 INSERT INTO ai_plan (id, week, snapshot_id, state, applied_batch, version, created_at, updated_at)
     VALUES ('aip-fixture', '2026-W49', 'w2026-11-30', 'applied', 'b-fixture', 1, 1765000000000, 1765000000000);
+INSERT INTO ai_comparison (id, handle, conversation_id, customer_id, county_fips, year, criteria, ranked, reasons,
+    version, created_at, updated_at)
+    VALUES ('aicmp-fixture', 'cmp_k3f7ab', 'aic-fixture', 'c-fixture', '12001', 2027, '{\"wants\":[\"low_moop\"]}',
+    '[\"H0001-001-000\"]', '{\"plans\":{}}', 1, 1765000000000, 1765000000000);
 INSERT INTO protected (customer_id, field, sealed, last4, match_tag)
     VALUES ('c-fixture', 'ssn', X'01a1a2a3a4a5a6a7a8a9', '6789', X'b1b2b3b4b5b6b7b8');
 INSERT INTO setting (name, value) VALUES ('theme', 'dark') ON CONFLICT (name) DO UPDATE SET value = excluded.value;
@@ -169,6 +173,7 @@ const ROWS: &[(&str, &str)] = &[
     ("ai_digest", "aid-fixture"),
     ("ai_tpmo_count", "ait-fixture"),
     ("ai_plan", "aip-fixture"),
+    ("ai_comparison", "aicmp-fixture"),
     ("protected", "c-fixture/ssn"),
     ("document_version", "dv-fixture"),
     ("setting", "theme"),
@@ -187,6 +192,7 @@ const AFTER_FORMAT_1: &[&str] = &[
     "ai_digest",
     "ai_tpmo_count",
     "ai_plan",
+    "ai_comparison",
 ];
 
 /// A vault with sync on and the fixture rows written in one batch.

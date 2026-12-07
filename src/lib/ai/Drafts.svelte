@@ -48,7 +48,7 @@
       d.customer,
       setTimeout(async () => {
         try {
-          const checked = await call<Draft>("ai_draft_check", { customer: d.customer, channel: request.channel, purpose: request.purpose, body, optOut: opt_out });
+          const checked = await call<Draft>("ai_draft_check", { customer: d.customer, channel: request.channel, purpose: request.purpose, body, optOut: opt_out, comparison: request.comparison ?? null });
           const now = found?.drafts.find((x) => x.customer === d.customer);
           if (now && now.body === body && now.opt_out === opt_out) {
             replace(checked);

@@ -591,6 +591,21 @@ fn draft_args(input: Value) -> std::result::Result<DraftArgs, Code> {
     Ok(a)
 }
 
+/// The stored comparison a `{compared_plans}` draft fills its table from: only for `plan_information`, and
+/// only when the target is the one person of a comparison in this conversation (spec §7.4).
+fn compared(db: &Connection, conversation: &str, a: &DraftArgs) -> Result<Option<String>> {
+    if a.purpose != lint::Purpose::PlanInformation || !a.target.starts_with("p_") {
+        return Ok(None);
+    }
+    let entry = match HandleMap::new(conversation).resolve(db, &a.target, Prefix::Person) {
+        Ok(entry) => entry,
+        Err(HandleError::Vault(error)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let Target::Record(customer) = entry.target else { return Ok(None) };
+    crate::ai::compare::of_person(db, conversation, &customer)
+}
+
 fn draft_message(ctx: &Ctx, input: Value) -> Result<Sent> {
     let a = match draft_args(input) {
         Ok(a) => a,
@@ -600,6 +615,9 @@ fn draft_message(ctx: &Ctx, input: Value) -> Result<Sent> {
         Ok(target) => target,
         Err(code) => return refuse(code),
     };
+    if lint::uses_compared_plans(&a.template) && compared(ctx.db(), &ctx.conversation, &a)?.is_none() {
+        return refuse(Code::ComparedPlansRefused);
+    }
     let mut groups = Groups::new("draft_message", Prefix::Person, DRAFT_REASONS, &target);
     for id in dedup(&target.ids) {
         groups.put(&id, draft_place(ctx.db(), &id, &a, ctx.today)?);
@@ -1211,9 +1229,13 @@ pub fn pending(db: &Connection, conversation: &str, w: &Waiting, today: NaiveDat
             from_preview(DRAFT_REASONS, &mut groups)?;
             // The page asks the renderer, outside `src/ai/`, to fill in and lint a draft for each of them.
             let a = draft_args(w.args.clone()).map_err(fail)?;
-            file = Some(json!({
+            let mut wanted = json!({
                 "ids": groups[0].ids, "channel": a.channel, "purpose": a.purpose, "template": a.template,
-            }));
+            });
+            if lint::uses_compared_plans(&a.template) {
+                wanted["comparison"] = json!(compared(db, conversation, &a)?);
+            }
+            file = Some(wanted);
         }
         "save_insight" => {
             insight_of(db, &map, w.args.clone()).map_err(fail)?;

@@ -684,6 +684,7 @@ fn every_command_stamps_every_synced_column_it_changes() {
             row! { "type_id" => "at-call", "date" => "2026-12-01", "notes" => "Called", "customer_id" => ann },
             None,
             Some(row! { "title" => "Call back", "due_date" => "2026-12-08" }),
+            None,
         ),
     ));
     run.ok("activity_list", activities::activity_list(st(), de(json!({ "text": "" }))));
@@ -753,6 +754,16 @@ fn every_command_stamps_every_synced_column_it_changes() {
         run.write("ai_plan_settings_set", plan::ai_plan_settings_set(st(), settings));
     }
     {
+        use crate::ai::compare;
+        let public = run.write("ai_comparison_public", compare::ai_comparison_public(st()));
+        // A comparison as `compare_plans_for` stores it, in a conversation about Ann.
+        let cmp = run.db(|db| compare::tests::queued(db, &talk, &ann));
+        run.ok("ai_comparison_card", compare::ai_comparison_card(st(), cmp.clone()));
+        run.write("ai_comparison_county", compare::ai_comparison_county(st(), cmp.clone(), "39061".into()));
+        run.write("ai_comparison_snp", compare::ai_comparison_snp(st(), cmp, true));
+        assert!(!public.is_empty());
+    }
+    {
         use crate::ai::lint::{Channel, Purpose};
         use records::render_draft as drafts;
         run.ok("ai_draft_details", drafts::ai_draft_details(st()));
@@ -765,11 +776,20 @@ fn every_command_stamps_every_synced_column_it_changes() {
             channel: Channel::Letter,
             purpose: Purpose::Service,
             template: "Hi {first_name}.".into(),
+            comparison: None,
         };
         run.ok("ai_draft_render", drafts::ai_draft_render(st(), request));
         run.any(
             "ai_draft_check",
-            drafts::ai_draft_check(st(), ann.clone(), Channel::Letter, Purpose::Service, "Hi.".into(), None),
+            drafts::ai_draft_check(
+                st(),
+                ann.clone(),
+                Channel::Letter,
+                Purpose::Service,
+                "Hi.".into(),
+                None,
+                None,
+            ),
         );
         run.write("ai_tpmo_remove", drafts::ai_tpmo_remove(st(), "39061".into()));
     }

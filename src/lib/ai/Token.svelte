@@ -2,6 +2,7 @@
   // One token, filled in on the device by `ai_render_token`. Each value goes into a plain text node: never parsed, never scanned again.
   // A value carries where it came from, so copying it marks the pasteboard (tools.md §3.4 rule 6). A bare set handle opens the local list.
   import { call } from "$lib/app/call";
+  import Comparison from "./Comparison.svelte";
   import { setButton } from "./copy";
   import { leave } from "./leave";
   import { attrs, type Provenance } from "./provenance";
@@ -16,6 +17,7 @@
     | { kind: "figure"; figure: { text: string } }
     | { kind: "source"; chip: { label: string } }
     | { kind: "review"; text: string; href: string }
+    | { kind: "comparison"; id: string }
     | { kind: "in_trash" | "missing" | "elsewhere" | "refused"; text: string };
   let { conversation, token, bold = false, onset }: { conversation: string; token: string; bold?: boolean; onset: (handle: string) => void } = $props();
 
@@ -61,6 +63,8 @@
 {:else if shown.kind === "review"}
   {@const href = shown.href}
   <button type="button" class="see" onclick={() => leave(href)}>{shown.text}</button>
+{:else if shown.kind === "comparison"}
+  <Comparison id={shown.id} />
 {:else}
   <span class="text-muted-foreground italic">{shown.text}</span>
 {/if}

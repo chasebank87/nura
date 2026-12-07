@@ -436,10 +436,22 @@ impl Gen<'_> {
                     "in_force", "policies", "ssn",
                 ],
             ),
-            // `plan_tasks`'s focus: playbook names, and names that aren't one.
+            // `plan_tasks`'s focus and `compare_plans_for`'s wants: playbook and criterion names, and names
+            // that are neither.
             "^[a-z0-9_]{3,24}$" => pick(
                 self.rng,
-                &["new_lead_follow_up", "turning_65", "welcome", "data_cleanup", "everyone", "name"],
+                &[
+                    "new_lead_follow_up",
+                    "turning_65",
+                    "welcome",
+                    "data_cleanup",
+                    "everyone",
+                    "name",
+                    "low_moop",
+                    "dental",
+                    "keep_current_carrier",
+                    "insulin",
+                ],
             ),
             // `plans_in_area`'s filter figure and sort: figure keys, and words that aren't one.
             "^[a-z0-9_]{2,20}$" => {
@@ -829,6 +841,8 @@ fn example(tool: &str) -> &'static str {
         "plan_tasks" => {
             r#"{"horizon":"next_14_days","focus":["new_lead_follow_up","turning_65"],"daily_cap":3}"#
         }
+        "rank_plans" => r#"{"county_fips":"39165","year":2027,"wants":["low_moop","dental"]}"#,
+        "compare_plans_for" => r#"{"person":"{p}","wants":["low_moop","dental"]}"#,
         _ => panic!("{tool} has no example in the sweep"),
     }
 }
@@ -1077,6 +1091,11 @@ fn check(swept: &Swept, v: Variant, restricted: bool) {
         }
         if c.made.tool == "show" {
             assert_eq!(c.result, json!({ "status": "shown" }), "{}", c.made.args);
+        } else if c.made.tool == "compare_plans_for" && c.result["status"] != json!("error") {
+            // Spec §12.1: the same fixed answer whatever the card will show. No county, plan or SNP field.
+            let handle = c.result["comparison"].as_str().unwrap_or_default();
+            assert!(handle.starts_with("cmp_"), "{}", c.result);
+            assert_eq!(c.result, json!({ "status": "shown", "comparison": handle }), "{}", c.made.args);
         } else if stolen(&c.made) {
             assert_eq!(
                 c.result["status"],

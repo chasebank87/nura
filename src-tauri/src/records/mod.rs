@@ -83,6 +83,7 @@ pub const TABLES: &[&str] = &[
     "ai_digest",
     "ai_tpmo_count",
     "ai_plan",
+    "ai_comparison",
 ];
 
 /// What a change returns, so the interface can offer undo.

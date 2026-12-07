@@ -77,7 +77,8 @@ test("log_activity opens Quick Log filled in, and the user types the notes", () 
   expect(quickLog(p)).toEqual({ to: { customer: "c0", policy: "", event: "" }, given: { type_id: "at-call", date: "2026-12-04", follow_date: "2026-12-12" } });
   expect(quickLog(tasks({}))).toBeNull();
   const sheet = read("src/lib/activities/QuickLog.svelte");
-  expect(sheet).toContain('notes: ""');
+  // log_activity gives no notes, so the form starts empty; only a comparison card fills them in.
+  expect(sheet).toContain('notes: first?.notes ?? ""');
   expect(sheet).toContain("onsaved?.()");
 });
 

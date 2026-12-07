@@ -10,6 +10,9 @@
 //!   Until both are there, no draft is shown, only what to fix.
 //! - **Draft details.** The agent's name, phone, email and website (`agent.*`, synced) and the TPMO counts
 //!   per county (`ai_tpmo_count`, synced), with the commands Settings uses.
+//! - **`{compared_plans}`.** Only for `plan_information` to the client of a stored plan comparison. Rust
+//!   fills it from that comparison as a fixed table of CMS figures (`ai::compare::table`), never model text.
+//!   The lint knows its plans, carriers and low-performing flags.
 
 use std::collections::BTreeSet;
 
@@ -20,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::{Batch, counties, settings, today};
 use crate::{
     ai::{
+        compare,
         compliance::{Contact, Coverage, Gate, Oep, contact_gate, oep_guard},
         lint::{self, Channel, Facts, Finding, Purpose, Tpmo},
         tools::cms::{LowPerforming, low_performing_id},
@@ -41,6 +45,9 @@ pub struct Request {
     pub channel: Channel,
     pub purpose: Purpose,
     pub template: String,
+    /// The stored plan comparison `{compared_plans}` is filled from.
+    #[serde(default)]
+    pub comparison: Option<String>,
 }
 
 /// One person's draft, as the review sheet shows it.
@@ -171,14 +178,44 @@ fn person(db: &Connection, id: &str, agent: &[Option<String>; 4]) -> Result<Opti
     }))
 }
 
+/// What the lint and the disclaimer need from a comparison's table: its plans, carriers and low-performing
+/// flags, and its county when the record has none.
+fn with_table(p: &mut Person, table: &compare::Table) {
+    p.facts.plans.extend(table.plans.iter().cloned());
+    p.facts.carriers.extend(table.carriers.iter().cloned());
+    p.facts.low_performing.extend(table.low_performing.iter().cloned());
+    if p.county.is_none() {
+        p.county = Some(table.county.clone());
+    }
+}
+
+/// The table of the request's comparison. A template that asks for it needs `plan_information`.
+fn table_for(
+    db: &Connection,
+    template: &str,
+    purpose: Purpose,
+    comparison: Option<&str>,
+) -> Result<Option<compare::Table>> {
+    if !lint::uses_compared_plans(template) {
+        return Ok(None);
+    }
+    if purpose != Purpose::PlanInformation {
+        return invalid("template", Reason::NotAllowed);
+    }
+    match comparison {
+        Some(id) => compare::table(db, id),
+        None => Ok(None),
+    }
+}
+
 fn county_label(fips: &str) -> String {
     counties::find(fips).map_or_else(|| fips.to_owned(), |(county, state)| format!("{county}, {state}"))
 }
 
 /// The template filled in for one person. A placeholder with no value stays, and the lint blocks it.
-fn fill(template: &str, p: &Person, agent: &[Option<String>; 4]) -> String {
+fn fill(template: &str, p: &Person, agent: &[Option<String>; 4], compared: Option<&str>) -> String {
     let county = p.county.as_deref().map(county_label);
-    let values: [(&str, Option<&str>); 9] = [
+    let values: [(&str, Option<&str>); 10] = [
         ("first_name", p.first.as_deref()),
         ("last_name", p.last.as_deref()),
         ("plan_name", p.plan.as_deref()),
@@ -188,6 +225,7 @@ fn fill(template: &str, p: &Person, agent: &[Option<String>; 4]) -> String {
         ("agent_phone", agent[1].as_deref()),
         ("agent_email", agent[2].as_deref()),
         ("agent_website", agent[3].as_deref()),
+        ("compared_plans", compared),
     ];
     // One pass over the template, so a value that holds braces, such as a name typed as "{county}", is
     // never filled in again.
@@ -299,6 +337,8 @@ pub fn render(db: &Connection, req: &Request, day: NaiveDate) -> Result<Drafts> 
     let v = lint::version(day);
     let agent = agent(db)?;
     let uses_county = req.template.contains("{county}");
+    let table = table_for(db, &req.template, req.purpose, req.comparison.as_deref())?;
+    let compared = lint::uses_compared_plans(&req.template);
     let mut seen = BTreeSet::new();
     let mut drafts = vec![];
     let mut no_county = 0usize;
@@ -307,8 +347,15 @@ pub fn render(db: &Connection, req: &Request, day: NaiveDate) -> Result<Drafts> 
         if !allowed(db, id, req.channel, req.purpose, day)? {
             continue;
         }
-        let Some(p) = person(db, id, &agent)? else { continue };
-        let filled = fill(&req.template, &p, &agent);
+        // A comparison's table goes only to that comparison's client.
+        if compared && table.as_ref().is_some_and(|t| t.customer != *id) {
+            continue;
+        }
+        let Some(mut p) = person(db, id, &agent)? else { continue };
+        if let Some(t) = &table {
+            with_table(&mut p, t);
+        }
+        let filled = fill(&req.template, &p, &agent, table.as_ref().map(|t| t.text.as_str()));
         let body = if req.channel == Channel::CallPrep { checklist(&filled) } else { filled };
         let opt_out = (req.channel == Channel::Email).then(|| v.opt_out.to_owned());
         match finish(
@@ -340,6 +387,7 @@ pub fn render(db: &Connection, req: &Request, day: NaiveDate) -> Result<Drafts> 
 }
 
 /// One draft again after the agent edited it: the lint, the label and the disclaimer for the new text.
+#[cfg(test)]
 pub fn check(
     db: &Connection,
     customer: &str,
@@ -349,11 +397,33 @@ pub fn check(
     opt_out: Option<&str>,
     day: NaiveDate,
 ) -> Result<Draft> {
+    check_for(db, customer, channel, purpose, body, opt_out, None, day)
+}
+
+/// `check` for a draft made from a plan comparison: the lint still knows the comparison's plans.
+#[allow(clippy::too_many_arguments)]
+pub fn check_for(
+    db: &Connection,
+    customer: &str,
+    channel: Channel,
+    purpose: Purpose,
+    body: &str,
+    opt_out: Option<&str>,
+    comparison: Option<&str>,
+    day: NaiveDate,
+) -> Result<Draft> {
     if !allowed(db, customer, channel, purpose, day)? {
         return invalid("customer", Reason::NotAllowed);
     }
     let agent = agent(db)?;
-    let p = person(db, customer, &agent)?.ok_or(AppError::NotFound)?;
+    let mut p = person(db, customer, &agent)?.ok_or(AppError::NotFound)?;
+    let table = match comparison {
+        Some(id) => compare::table(db, id)?.filter(|t| t.customer == customer),
+        None => None,
+    };
+    if let Some(t) = &table {
+        with_table(&mut p, t);
+    }
     let opt_out = (channel == Channel::Email).then(|| opt_out.unwrap_or_default().to_owned());
     match finish(db, &p, Kind { channel, purpose, day, uses_county: false }, body.to_owned(), opt_out)? {
         Ok(draft) => Ok(draft),
@@ -512,8 +582,12 @@ pub async fn ai_draft_check(
     purpose: Purpose,
     body: String,
     opt_out: Option<String>,
+    comparison: Option<String>,
 ) -> Result<Draft> {
-    read(&shared, move |db| check(db, &customer, channel, purpose, &body, opt_out.as_deref(), today())).await
+    read(&shared, move |db| {
+        check_for(db, &customer, channel, purpose, &body, opt_out.as_deref(), comparison.as_deref(), today())
+    })
+    .await
 }
 
 #[tauri::command]

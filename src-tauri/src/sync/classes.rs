@@ -276,6 +276,11 @@ pub const SYNCED: &[Table] = &[
     record!("ai_tpmo_count", ["county_fips", "organizations", "plans", "represents_all"]),
     // The sales plan's state per ISO week. No person ids: each device rebuilds the rows from the playbooks.
     record!("ai_plan", ["week", "snapshot_id", "state", "applied_batch"]),
+    // Plan comparison cards, display only. Each goes to Trash with its conversation.
+    record!(
+        "ai_comparison",
+        ["handle", "conversation_id", "customer_id", "county_fips", "year", "criteria", "ranked", "reasons"]
+    ),
     // The sealed value and its match tag. They stay sealed to the field key inside the record.
     Table {
         name: "protected",

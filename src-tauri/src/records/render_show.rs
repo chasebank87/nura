@@ -81,6 +81,15 @@ pub enum ShowView {
     Button {
         button: Button,
     },
+    /// A plan comparison card (spec §7.6), by its `ai_comparison` id. The page asks `ai_comparison_card`.
+    Comparison {
+        id: String,
+    },
+    /// A client's stored comparison cards, newest first.
+    Comparisons {
+        title: String,
+        ids: Vec<String>,
+    },
     Unavailable {
         text: &'static str,
     },
@@ -343,6 +352,10 @@ fn record_view(
         return Ok(unavailable());
     }
     let title = label_text(db, conversation, rec, id)?.unwrap_or_default();
+    if rec == Rec::Customer && args["section"].as_str() == Some("comparisons") {
+        let ids = assistant::comparisons_of(db, id)?;
+        return Ok(ShowView::Comparisons { title: format!("{title} · Comparisons"), ids });
+    }
     match args["section"].as_str() {
         None | Some("details") => {
             let asked: Vec<String> = args["columns"]
@@ -412,6 +425,11 @@ pub fn show(db: &Connection, conversation: &str, call: &str, reveal: bool) -> Re
                 None => unavailable(),
             })
         }
+        // A plan comparison: the card, ranked and read on the device when the page shows it.
+        Some(Prefix::Comparison) => Ok(match comparison_of(db, &map, target)? {
+            Some(id) => ShowView::Comparison { id },
+            None => unavailable(),
+        }),
         Some(Prefix::Set) => {
             let Some(set) = set_of(db, &map, target)? else { return Ok(unavailable()) };
             let Some(rec) = Rec::of(set.member_kind) else { return Ok(unavailable()) };
@@ -432,6 +450,18 @@ pub fn show(db: &Connection, conversation: &str, call: &str, reveal: bool) -> Re
             record_view(db, conversation, rec, &id, &args, hidden)
         }
         None => Ok(unavailable()),
+    }
+}
+
+/// The live `ai_comparison` row a `cmp_` handle points at.
+pub fn comparison_of(db: &Connection, map: &HandleMap, handle: &str) -> Result<Option<String>> {
+    match map.resolve(db, handle, Prefix::Comparison) {
+        Ok(entry) => match entry.target {
+            Target::Comparison(id) if assistant::comparison(db, &id)?.is_some() => Ok(Some(id)),
+            _ => Ok(None),
+        },
+        Err(HandleError::Vault(e)) => Err(e),
+        Err(_) => Ok(None),
     }
 }
 

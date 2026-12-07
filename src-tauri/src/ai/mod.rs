@@ -8,7 +8,8 @@
 //! - `agg` is the release policy for aggregates and the only maker of a `Cell`. `age` works out birthdays.
 //! - `tools` is the registry of tools the model may call. `compliance` holds the enrollment calendar.
 //! - `insights` builds the weekly digest on the device, with the assistant on or off. `plan` builds the
-//!   week's sales plan from fixed playbooks, and writes the rows the user approves.
+//!   week's sales plan from fixed playbooks, and writes the rows the user approves. `compare` ranks CMS plans
+//!   for a client on the device and builds the comparison card; it sends nothing.
 //! - `transport` sends an `Outbound` to OpenRouter through Swift and reads the stream back.
 //! - `agent` runs a chat turn: replay, send, stream, one tool call at a time. `figures` fills in the `⟦f_⟧`
 //!   figures and `src_` chips the model wrote, and labels the numbers it wrote bare.
@@ -26,6 +27,7 @@ pub mod agg;
 pub mod budget;
 #[cfg(test)]
 pub(crate) mod canary;
+pub mod compare;
 pub mod compliance;
 pub mod egress;
 pub mod figures;

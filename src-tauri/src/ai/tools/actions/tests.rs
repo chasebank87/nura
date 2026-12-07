@@ -826,9 +826,12 @@ fn draft_message_takes_only_its_placeholders_and_never_a_token() {
     let talk = conversation(&mut db);
     let s = set_of(&mut db, &talk, &["l00".to_owned()]);
     let args = |template: &str| json!({ "target": s, "channel": "email", "purpose": "educational", "template": template });
-    for bad in ["Hi {name}", "Hi {compared_plans}", "Hi ⟦p_abcdef⟧", "Hi {first_name"] {
+    for bad in ["Hi {name}", "Hi ⟦p_abcdef⟧", "Hi {first_name"] {
         assert_eq!(propose(&mut db, &talk, "draft_message", args(bad))["error"], "invalid_input", "{bad}");
     }
+    // `{compared_plans}` needs a comparison's client and `plan_information`; a set of leads has neither.
+    let out = propose(&mut db, &talk, "draft_message", args("Hi {compared_plans}"));
+    assert_eq!(out["error"], "compared_plans_refused");
     let out = propose(&mut db, &talk, "draft_message", args("Hi {first_name}"));
     assert_eq!(out["status"], "ready");
 }

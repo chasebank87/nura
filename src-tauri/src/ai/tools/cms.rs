@@ -16,6 +16,7 @@ use super::{Code, Ctx, Mcp, Num, Tool, args, refuse, schema as s};
 use crate::{
     ai::{
         agg::Unit,
+        compare as comparison,
         handles::{HandleError, Target},
         outbound::Sent,
         project::{CMS_AREAS, CMS_DATASETS, CMS_DETAILS, CMS_FIGURES, CMS_PLANS, Where},
@@ -450,16 +451,22 @@ pub enum GroupKey {
     Ratings,
 }
 
-/// One figure of one plan: its kind, its numbers with figure handles, and where it came from.
+/// One figure of one plan: its kind, its numbers with figure handles, and where it came from. A part it
+/// doesn't have is left out rather than sent as null, which keeps a plan's 29 figures small in a request.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlanValue {
     pub figure: FigureKey,
     pub kind: ValueKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub low: Option<Num<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub high: Option<Num<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub per: Option<Per>,
     /// Days of a hospital interval, such as `1-5`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub days: Option<RefText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<Note>,
     pub source: super::super::wire::Handle,
 }
@@ -1352,8 +1359,11 @@ fn value_fields() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The parts every value has. The others are left out when the value lacks them.
+const VALUE_REQUIRED: &[&str] = &["figure", "kind", "source"];
+
 fn value_schema() -> Value {
-    s::record(&value_fields())
+    s::object(&value_fields(), VALUE_REQUIRED)
 }
 
 fn plan_kinds() -> Value {
@@ -1550,7 +1560,7 @@ fn detail_output() -> Value {
         ("figure", figure_key_schema()),
         ("cost", s::boolean()),
         ("same", s::boolean()),
-        ("cells", s::array(s::record(&cell), compare::MOST)),
+        ("cells", s::array(s::object(&cell, &[VALUE_REQUIRED, &["lowest"]].concat()), compare::MOST)),
     ]);
     let group = s::record(&[
         ("key", s::one_of(&["costs", "doctor_visits", "hospital", "drugs", "extras", "ratings"])),
@@ -2451,6 +2461,285 @@ pub const DATA_FRESHNESS: Tool = Tool {
     input: freshness_input,
     output: freshness_output,
     run: data_freshness,
+};
+
+// ---- Plan comparison: candidates and rank_plans ----
+
+/// A plan as `ai::compare` scores it: the figures it reads, each marked when it came from the PBP files.
+fn candidate_of(db: &rusqlite::Connection, plan: &Plan) -> Result<comparison::Candidate> {
+    let figures = comparison::FIGURE_KEYS
+        .iter()
+        .map(|key| {
+            let stored = plan.figure(key);
+            let pbp = plan.detail.is_some()
+                && FIGURES.iter().any(|f| f.key == *key && matches!(f.source, figures::Source::Pbp(_)));
+            let figure = comparison::Figure {
+                kind: stored.kind,
+                low: stored.low,
+                high: stored.high,
+                per: stored.per,
+                days: stored.days,
+                note: stored.note.filter(|n| !n.is_empty()),
+                pbp,
+            };
+            (*key, figure)
+        })
+        .collect();
+    Ok(comparison::Candidate {
+        id: plan.id.to_string(),
+        year: plan.year,
+        name: plan.name.clone(),
+        carrier: plan.carrier.clone(),
+        kind: plan.kind.clone(),
+        plan_type: plan.detail.as_ref().and_then(|d| d.plan_type.clone()),
+        snp: plan.snp().map(str::to_owned),
+        drugs: plan.drugs(),
+        low_performing: low_performing(db, plan)? == LowPerforming::Yes,
+        figures,
+    })
+}
+
+/// The plans sold in a county in a year, each with its candidate, in id order. `None` when the year isn't
+/// loaded.
+fn scored_plans(
+    db: &rusqlite::Connection,
+    year: u16,
+    county: Fips,
+) -> Result<Option<Vec<(Plan, comparison::Candidate)>>> {
+    if dataset(db, year)?.is_none() {
+        return Ok(None);
+    }
+    let mut out = vec![];
+    for plan in plans_of(db, year, &county_keys(db, year, county)?)? {
+        let candidate = candidate_of(db, &plan)?;
+        out.push((plan, candidate));
+    }
+    Ok(Some(out))
+}
+
+/// The candidates of a comparison: the plans sold in a county in a year. `None` when the year isn't loaded.
+pub(in crate::ai) fn candidates(
+    db: &rusqlite::Connection,
+    year: u16,
+    county: &str,
+) -> Result<Option<Vec<comparison::Candidate>>> {
+    let Some(fips) = Fips::parse(county) else { return Ok(Some(vec![])) };
+    Ok(scored_plans(db, year, fips)?.map(|all| all.into_iter().map(|(_, c)| c).collect()))
+}
+
+/// One plan by its contract, plan and segment, such as a client's current plan. `None` when the year
+/// doesn't have it.
+pub(in crate::ai) fn candidate(
+    db: &rusqlite::Connection,
+    year: u16,
+    id: &str,
+) -> Result<Option<comparison::Candidate>> {
+    let mut parts = id.trim().split('-').map(str::to_owned);
+    let (Some(contract), Some(plan_no)) = (parts.next(), parts.next()) else { return Ok(None) };
+    let key: Key = [contract, plan_no, parts.next().unwrap_or_else(|| "000".into())];
+    match plan(db, year, &key)? {
+        Some(found) => candidate_of(db, &found).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The counties a plan year has plans in, for the card's county picker when the client's record names none.
+pub(in crate::ai) fn area_counties(db: &rusqlite::Connection, year: u16) -> Result<Vec<String>> {
+    let found = CMS_AREAS.distinct(db, "county_fips", &[year_is(year)])?;
+    let mut out: Vec<String> = found.iter().filter_map(text).collect();
+    out.sort();
+    Ok(out)
+}
+
+/// One plan `rank_plans` returns, with the criteria it does best on among the ranked plans.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RankedPlan {
+    pub id: ContractPlanId,
+    pub year: Year,
+    pub name: RefText,
+    pub carrier: RefText,
+    pub kind: PlanKind,
+    pub plan_type: Option<RefText>,
+    pub source: super::super::wire::Handle,
+    pub premium: PlanValue,
+    pub moop: PlanValue,
+    pub stars: PlanValue,
+    /// The figures the criteria score, apart from premium, MOOP and stars.
+    pub figures: Vec<PlanValue>,
+    pub best_for: Vec<comparison::Criterion>,
+}
+
+/// The ranked plans of a county.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RankedArea {
+    pub year: Year,
+    pub county: Option<County>,
+    /// The counties a typed ZIP can be in, when it is more than one. The user picks.
+    pub candidates: Vec<County>,
+    /// Plans that passed the filters, before the top 8.
+    pub considered: Option<Num<u64>>,
+    /// Special needs plans left out.
+    pub hidden_snp: Option<Num<u64>>,
+    pub plans: Vec<RankedPlan>,
+}
+
+wire_types!(RankedPlan, RankedArea);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RankArgs {
+    county_fips: Option<String>,
+    zip: Option<String>,
+    year: u16,
+    wants: Vec<comparison::Criterion>,
+    plan_type: Option<super::super::wire::Cat>,
+    max_premium: Option<f64>,
+}
+
+fn rank_plans(ctx: &Ctx, input: Value) -> Result<Sent> {
+    // A county and criteria never sit beside a person, whatever the arguments.
+    if ctx.flags.has_person {
+        return refuse(Code::HasPersonBlocksFilter);
+    }
+    let Some(a) = args::<RankArgs>(input) else { return refuse(Code::InvalidInput) };
+    if Year::new(a.year).is_none()
+        || a.wants.len() > comparison::Criterion::ALL.len()
+        || a.wants.contains(&comparison::Criterion::KeepCurrentCarrier)
+        || a.max_premium.is_some_and(|m| !m.is_finite() || m < 0.0)
+    {
+        return refuse(Code::InvalidInput);
+    }
+    let fips = match place(ctx, a.county_fips.as_deref(), a.zip.as_deref())? {
+        Asked::Refused(code) => return refuse(code),
+        Asked::Choose(found) => {
+            let area = RankedArea {
+                year: year(a.year),
+                county: None,
+                candidates: found.into_iter().map(county).collect(),
+                considered: None,
+                hidden_snp: None,
+                plans: vec![],
+            };
+            let status = if area.candidates.is_empty() { Outcome::Unavailable } else { Outcome::Ok };
+            return Ok(ctx.envelope(status, as_of(a.year), Some(area)));
+        }
+        Asked::County(fips) => fips,
+    };
+    let Some(all) = scored_plans(ctx.db(), a.year, fips)? else {
+        return unavailable::<RankedArea>(ctx, as_of(a.year));
+    };
+    let criteria = comparison::Criteria {
+        wants: a.wants,
+        plan_type: a.plan_type,
+        max_premium: a.max_premium,
+        include_snp: false,
+    };
+    let (plans, candidates): (Vec<Plan>, Vec<comparison::Candidate>) = all.into_iter().unzip();
+    let ranked = comparison::rank(candidates, &criteria, None);
+    let mut values = Values::new(ctx);
+    let entity = |part: &str| format!("rank_plans@{fips}:{part}");
+    let period = a.year.to_string();
+    let mut area = RankedArea {
+        year: year(a.year),
+        county: Some(county(fips)),
+        candidates: vec![],
+        considered: Some(values.count(
+            ranked.considered,
+            entity("considered"),
+            period.clone(),
+            Unit::Plans,
+        )?),
+        hidden_snp: Some(values.count(ranked.hidden_snp, entity("hidden_snp"), period, Unit::Plans)?),
+        plans: vec![],
+    };
+    let shown = [FigureKey::PremiumTotal, FigureKey::MoopIn, FigureKey::StarsOverall];
+    for scored in &ranked.plans {
+        let Some(plan) = plans.iter().find(|p| p.id.to_string() == scored.plan.id) else { continue };
+        let mut figures = vec![];
+        for c in criteria.wanted() {
+            let Some(key) = c.figure().and_then(FigureKey::of) else { continue };
+            if !shown.contains(&key) && !figures.iter().any(|f: &PlanValue| f.figure == key) {
+                figures.push(values.value(plan, key, Some(fips))?);
+            }
+        }
+        area.plans.push(RankedPlan {
+            id: plan.id,
+            year: year(plan.year),
+            name: name(&plan.name),
+            carrier: name(&plan.carrier),
+            kind: plan_kind(&plan.kind),
+            plan_type: plan.detail.as_ref().and_then(|d| d.plan_type.as_deref()).map(name),
+            source: values.source(plan.year, false)?,
+            premium: values.value(plan, FigureKey::PremiumTotal, Some(fips))?,
+            moop: values.value(plan, FigureKey::MoopIn, Some(fips))?,
+            stars: values.value(plan, FigureKey::StarsOverall, Some(fips))?,
+            figures,
+            best_for: scored.best_for.clone(),
+        });
+    }
+    ok(ctx, a.year, area)
+}
+
+/// The criteria `rank_plans` scores. `keep_current_carrier` needs a client, so only `compare_plans_for` takes it.
+fn criteria_schema() -> Value {
+    let names: Vec<&str> = comparison::Criterion::ALL
+        .iter()
+        .filter(|c| **c != comparison::Criterion::KeepCurrentCarrier)
+        .map(|c| c.name())
+        .collect();
+    s::array(s::one_of(&names), 14)
+}
+
+fn rank_input() -> Value {
+    s::object(
+        &[
+            ("county_fips", s::fips()),
+            ("zip", s::handle("z")),
+            ("year", s::year()),
+            ("wants", criteria_schema()),
+            ("plan_type", s::one_of(&["ma", "mapd", "pdp"])),
+            ("max_premium", s::number()),
+        ],
+        &["year", "wants"],
+    )
+}
+
+fn rank_output() -> Value {
+    let criteria: Vec<&str> = comparison::Criterion::ALL.iter().map(|c| c.name()).collect();
+    let ranked = s::record(&[
+        ("id", s::plan_id()),
+        ("year", s::year()),
+        ("name", s::ref_text()),
+        ("carrier", s::ref_text()),
+        ("kind", plan_kinds()),
+        ("plan_type", s::nullable(s::ref_text())),
+        ("source", s::handle("src")),
+        ("premium", value_schema()),
+        ("moop", value_schema()),
+        ("stars", value_schema()),
+        ("figures", s::array(value_schema(), 14)),
+        ("best_for", s::array(s::one_of(&criteria), 15)),
+    ]);
+    s::envelope(s::record(&[
+        ("year", s::year()),
+        ("county", s::nullable(county_schema())),
+        ("candidates", s::array(county_schema(), 64)),
+        ("considered", s::nullable(s::num())),
+        ("hidden_snp", s::nullable(s::num())),
+        ("plans", s::array(ranked, comparison::MOST)),
+    ]))
+}
+
+pub const RANK_PLANS: Tool = Tool {
+    name: "rank_plans",
+    phase: 2,
+    read_only: true,
+    open_world: false,
+    mcp: Mcp::Yes,
+    needs: &["geo_lookup"],
+    input: rank_input,
+    output: rank_output,
+    run: rank_plans,
 };
 
 #[cfg(test)]

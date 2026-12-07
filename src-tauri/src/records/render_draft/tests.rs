@@ -62,6 +62,7 @@ fn ask(ids: &[&str], channel: Channel, purpose: Purpose, template: &str) -> Requ
         channel,
         purpose,
         template: template.into(),
+        comparison: None,
     }
 }
 

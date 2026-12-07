@@ -626,8 +626,8 @@ fn every_ai_tool_is_in_the_canary_sweep() {
     assert_eq!(unswept(&registered, SWEPT), Vec::<String>::new());
     let fewer: Vec<&str> = SWEPT.iter().copied().filter(|t| *t != "show").collect();
     assert_eq!(unswept(&registered, &fewer), ["show is not in the canary sweep"]);
-    let more = [SWEPT, &["rank_plans"]].concat();
-    assert_eq!(unswept(&registered, &more), ["rank_plans is not a tool"]);
+    let more = [SWEPT, &["rank_cars"]].concat();
+    assert_eq!(unswept(&registered, &more), ["rank_cars is not a tool"]);
 }
 
 #[test]
@@ -910,12 +910,16 @@ const RECORD_READS: &[(&str, &str)] = &[
 ];
 
 /// The one file that may call each read above: the Insights page lists a finding's records by name on the
-/// device, and the sales plan's review sheet names each row and fills in task titles there. Nothing either
-/// returns goes out.
+/// device, the sales plan's review sheet names each row and fills in task titles there, and the plan
+/// comparison card names its client. Nothing any of them returns goes out.
 /// The redactor's and tripwire's indexes read the vault's names and notes, only to compare outgoing text
 /// with them.
-const RECORD_READERS: &[(&str, &str)] =
-    &[("src/ai/insights.rs", "labels"), ("src/ai/plan.rs", "labels"), ("src/ai/vault_index.rs", "entries")];
+const RECORD_READERS: &[(&str, &str)] = &[
+    ("src/ai/insights.rs", "labels"),
+    ("src/ai/plan.rs", "labels"),
+    ("src/ai/compare.rs", "labels"),
+    ("src/ai/vault_index.rs", "entries"),
+];
 
 /// The items named right after `records::`, with each item of a `records::{…}` group.
 fn record_items(text: &str) -> BTreeSet<String> {

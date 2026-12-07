@@ -40,7 +40,7 @@ test("the dialog says what a draft does and that Nura never sends it", () => {
   expect(draftEffect("call_prep", 0)).toBe("No one in this list can get this call checklist.");
   expect(canConfirm(p)).toBe(true);
   expect(canConfirm(pending([]))).toBe(false);
-  expect(draftRequest(p.file)).toEqual({ ids: ["c1", "c2"], channel: "email", purpose: "educational", template: "Hi {first_name}" });
+  expect(draftRequest(p.file)).toEqual({ ids: ["c1", "c2"], channel: "email", purpose: "educational", template: "Hi {first_name}", comparison: null });
   expect(draftRequest(null)).toBeNull();
 });
 

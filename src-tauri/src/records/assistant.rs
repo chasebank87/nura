@@ -340,7 +340,7 @@ pub fn document_with_customer(db: &Connection, document: &str) -> Result<bool> {
     Ok(count(db, sql, [document])? > 0)
 }
 
-/// Puts a conversation in Trash with its messages, handles, charts and ledger rows, in one batch.
+/// Puts a conversation in Trash with its messages, handles, charts, comparisons and ledger rows, in one batch.
 pub fn delete_conversation(db: &mut Connection, conversation: &str) -> Result<Receipt> {
     delete_as(db, conversation, "Delete conversation")
 }
@@ -351,7 +351,7 @@ fn delete_as(db: &mut Connection, conversation: &str, label: &str) -> Result<Rec
     for handle in super::ids(&batch.tx, HANDLE, "conversation_id", conversation)? {
         batch.trash_where(CHART, "handle_id", &handle)?;
     }
-    for table in [HANDLE, MESSAGE, RELEASE] {
+    for table in [HANDLE, MESSAGE, RELEASE, COMPARISON] {
         batch.trash_where(table, "conversation_id", conversation)?;
     }
     batch.trash(CONVERSATION, conversation)?;
@@ -613,6 +613,108 @@ pub fn set_plan(batch: &Batch, week: &str, snapshot_id: &str, patch: &Row) -> Re
     batch.update(PLAN, &plan_id(week), patch, None).map(drop)
 }
 
+pub const COMPARISON: &str = "ai_comparison";
+
+/// Plan comparisons for a client (Nura assistant spec §7.6): the cards, display only. The customer id
+/// resolves live like `ai_handle`, so a client in Trash or merged away shows as unavailable. `ranked` is
+/// empty until the card is first shown and ranked on the device; `criteria` holds the model's criteria and
+/// the card's own "Include special needs plans" switch.
+pub const COMPARISON_TABLE: &str = "
+CREATE TABLE IF NOT EXISTS ai_comparison (
+    id TEXT PRIMARY KEY, handle TEXT NOT NULL,
+    conversation_id TEXT NOT NULL REFERENCES ai_conversation ON DELETE CASCADE,
+    customer_id TEXT NOT NULL, county_fips TEXT, year INTEGER NOT NULL, criteria TEXT NOT NULL DEFAULT '{}',
+    ranked TEXT, reasons TEXT,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS ai_comparison_conversation ON ai_comparison (conversation_id);
+CREATE INDEX IF NOT EXISTS ai_comparison_customer ON ai_comparison (customer_id);";
+
+/// A new comparison's id. The handle that points at it is minted first, in the same batch.
+pub fn new_comparison_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// What a new comparison row holds.
+pub struct NewComparison<'a> {
+    pub id: &'a str,
+    pub conversation: &'a str,
+    pub handle: &'a str,
+    pub customer: &'a str,
+    pub year: u16,
+    pub criteria: &'a Value,
+}
+
+pub fn add_comparison(batch: &Batch, c: &NewComparison) -> Result<()> {
+    super::live(&batch.tx, CONVERSATION, c.conversation)?;
+    let row = row! {
+        "id" => c.id, "handle" => c.handle, "conversation_id" => c.conversation, "customer_id" => c.customer,
+        "year" => i64::from(c.year), "criteria" => c.criteria.to_string(),
+    };
+    batch.create(COMPARISON, row).map(drop)
+}
+
+/// A stored comparison.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comparison {
+    pub id: String,
+    pub handle: String,
+    pub conversation: String,
+    pub customer: String,
+    pub county: Option<String>,
+    pub year: u16,
+    pub criteria: Value,
+    pub ranked: Option<Value>,
+    pub reasons: Option<Value>,
+    pub created: i64,
+}
+
+/// A live comparison by id. One in Trash, or of a conversation in Trash, is `None`.
+pub fn comparison(db: &Connection, id: &str) -> Result<Option<Comparison>> {
+    let sql = "SELECT x.* FROM ai_comparison x JOIN ai_conversation c ON c.id = x.conversation_id
+        WHERE x.id = ?1 AND x.deleted_at IS NULL AND c.deleted_at IS NULL";
+    let parse = |r: &Row, c: &str| r[c].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok());
+    Ok(rows(db, sql, [id])?.into_iter().next().map(|r| {
+        let text = |c: &str| r[c].as_str().map(str::to_owned);
+        Comparison {
+            id: text("id").unwrap_or_default(),
+            handle: text("handle").unwrap_or_default(),
+            conversation: text("conversation_id").unwrap_or_default(),
+            customer: text("customer_id").unwrap_or_default(),
+            county: text("county_fips"),
+            year: r["year"].as_i64().and_then(|y| u16::try_from(y).ok()).unwrap_or_default(),
+            criteria: parse(&r, "criteria").unwrap_or_else(|| Value::Object(Default::default())),
+            ranked: parse(&r, "ranked"),
+            reasons: parse(&r, "reasons"),
+            created: r["created_at"].as_i64().unwrap_or_default(),
+        }
+    }))
+}
+
+/// Changes a comparison: its county, ranking and reasons, or its criteria.
+pub fn set_comparison(batch: &Batch, id: &str, patch: &Row) -> Result<()> {
+    batch.update(COMPARISON, id, patch, None).map(drop)
+}
+
+/// A client's live comparisons, newest first, from every live conversation.
+pub fn comparisons_of(db: &Connection, customer: &str) -> Result<Vec<String>> {
+    let sql = "SELECT x.id FROM ai_comparison x JOIN ai_conversation c ON c.id = x.conversation_id
+        WHERE x.customer_id = ?1 AND x.deleted_at IS NULL AND c.deleted_at IS NULL
+        ORDER BY x.created_at DESC, x.id";
+    Ok(rows(db, sql, [customer])?.into_iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect())
+}
+
+/// The newest live comparison of a conversation for a client.
+pub fn comparison_in(db: &Connection, conversation: &str, customer: &str) -> Result<Option<String>> {
+    let sql =
+        "SELECT id FROM ai_comparison WHERE conversation_id = ?1 AND customer_id = ?2 AND deleted_at IS NULL
+        ORDER BY created_at DESC, id LIMIT 1";
+    Ok(rows(db, sql, [conversation, customer])?
+        .into_iter()
+        .next()
+        .and_then(|r| r["id"].as_str().map(str::to_owned)))
+}
+
 /// The saved insights, newest first: id, title, body, refs, charts and when each was saved.
 pub fn insights(db: &Connection) -> Result<Vec<Row>> {
     rows(
@@ -627,7 +729,7 @@ pub fn insights(db: &Connection) -> Result<Vec<Row>> {
 #[cfg(test)]
 pub fn stored_text(db: &Connection) -> Result<String> {
     let mut out = String::new();
-    for table in ["ai_message", "ai_handle", "ai_chart", "ai_release", "ai_conversation"] {
+    for table in ["ai_message", "ai_handle", "ai_chart", "ai_release", "ai_conversation", "ai_comparison"] {
         for row in rows(db, &format!("SELECT * FROM {table}"), [])? {
             out.push_str(&serde_json::to_string(&row).unwrap_or_default());
         }
@@ -637,9 +739,14 @@ pub fn stored_text(db: &Connection) -> Result<String> {
 
 /// The live records of a kind among `ids`, as (id, label), in the order given. A kind is `customer`,
 /// `policy`, `task`, `event` or `attendee`. This is for the user's own screen: the label is the record's name.
+/// `customer_first` is a customer's first name, or their name, in Trash or not, so a card can say whose it was.
 pub fn labels(db: &Connection, kind: &str, ids: &[String]) -> Result<Vec<(String, String)>> {
     let sql = match kind {
         "customer" => "SELECT name AS label FROM customer WHERE id = ?1 AND deleted_at IS NULL",
+        // The comparison card's "Before you discuss plans with John": the first name, or the name.
+        "customer_first" => {
+            "SELECT coalesce(nullif(trim(first_name), ''), name) AS label FROM customer WHERE id = ?1"
+        }
         "policy" => {
             "SELECT p.plan_name || ', ' || c.name AS label FROM policy p JOIN customer c ON c.id = p.customer_id
              WHERE p.id = ?1 AND p.deleted_at IS NULL AND c.deleted_at IS NULL"

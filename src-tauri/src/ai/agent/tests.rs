@@ -76,7 +76,7 @@ impl Scripted {
             .collect()
     }
 
-    fn paths(&self) -> Vec<&'static str> {
+    pub(crate) fn paths(&self) -> Vec<&'static str> {
         self.sent.lock().unwrap().iter().map(|(p, _)| *p).collect()
     }
 
@@ -128,6 +128,7 @@ impl Transport for Scripted {
                         .replace("{{src}}", &handle_in(&request, "tool", "src"))
                         .replace("{{s}}", &handle_in(&request, "tool", "s"))
                         .replace("{{pr}}", &handle_in(&request, "tool", "pr"))
+                        .replace("{{cmp}}", &handle_in(&request, "tool", "cmp"))
                         .replace("{{p}}", &handle_in(&request, "user", "p"));
                     chunk(format!("data: {text}\n\n").as_bytes());
                 }

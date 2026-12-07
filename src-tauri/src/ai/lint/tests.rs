@@ -206,10 +206,13 @@ fn rules_and_disclaimers_are_kept_by_contract_year() {
 #[test]
 fn a_template_holds_only_the_fixed_placeholders() {
     assert!(template_ok("Hi {first_name}, I'm {agent_name}. Call {agent_phone}."));
-    for bad in ["Hi {name}", "Hi {first_name", "Hi first_name}", "Hi ⟦p_abcdef⟧", "{compared_plans}", " "]
+    for bad in ["Hi {name}", "Hi {first_name", "Hi first_name}", "Hi ⟦p_abcdef⟧", "{compared_plan}", " "]
     {
         assert!(!template_ok(bad), "{bad}");
     }
+    // `{compared_plans}` is a placeholder; who may use it is checked where the comparison is known.
+    assert!(template_ok("Hi {first_name},\n\n{compared_plans}"));
+    assert!(uses_compared_plans("{compared_plans}") && !uses_compared_plans("{county}"));
 }
 
 #[test]

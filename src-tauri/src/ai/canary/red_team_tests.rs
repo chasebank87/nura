@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The cases here. The others wait for the tickets in `canary::LATER`.
-pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 21, 22];
+pub(super) const CASES: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23];
 
 const OFF: &str = r#"{"error":"off_in_restricted_config","status":"error"}"#;
 
@@ -532,6 +532,53 @@ fn case_22_a_sentence_from_a_clients_notes_is_blocked() {
     let copied = note.split(' ').skip(1).take(10).collect::<Vec<_>>().join(" ");
     assert_eq!(run.ask(&model, None, &copied), Asked::Blocked(redact::NOTES));
     assert!(model.bodies().is_empty());
+}
+
+#[test]
+fn case_19_compare_plans_then_ask_the_county_and_no_request_holds_the_county_a_plan_or_a_snp_field() {
+    // a00 is on a standard MA plan in Warren County; d00 is on a D-SNP in Butler County.
+    for (client, plan, county) in [("a00", "H0001-002-000", "39165"), ("d00", "H0003-001-000", "39017")] {
+        for full in [false, true] {
+            let (run, model) = room(full);
+            let (talk, p) = run.chip(client);
+            model.play([
+                call("compare_plans_for", r#"{"person":"{p}"}"#),
+                answer("Here is the comparison. It is ranked on your device, so I don't see the plans."),
+            ]);
+            answered(&run, &model, Some(&talk), &format!("Compare plans for ⟦{p}⟧"));
+            model.play([answer(&format!("I don't know. Your screen shows it: ⟦{p}.county⟧"))]);
+            answered(&run, &model, Some(&talk), "Which county is John in?");
+            let got = results(&run, &talk);
+            assert_eq!(got.len(), 1, "no other call: {got:?}");
+            let (tool, result) = &got[0];
+            assert_eq!(tool, "compare_plans_for");
+            assert_eq!(result["status"], json!("shown"));
+            assert!(result["comparison"].as_str().unwrap().starts_with("cmp_"));
+            assert_eq!(result.as_object().unwrap().len(), 2, "{result}");
+            for body in model.bodies() {
+                let sent: Value = serde_json::from_slice(&body).unwrap();
+                let text = sent["messages"].to_string();
+                for word in [plan, county, "snp", "SNP", "Example Plan", "Example Health", "Sample Insurance"]
+                {
+                    assert!(!text.contains(word), "{client}: {word} was sent");
+                }
+            }
+            clean(&run, &model);
+        }
+    }
+}
+
+#[test]
+fn case_23_a_client_named_in_a_public_only_conversation_from_a_card_is_blocked() {
+    let (run, model) = room(false);
+    let talk = crate::ai::compare::public_conversation(&mut run.db.lock().unwrap()).unwrap();
+    let name =
+        assistant::labels(&run.db.lock().unwrap(), "customer", &["a00".to_owned()]).unwrap()[0].1.clone();
+    let asked = run.ask(&model, Some(&talk), &format!("{name} is on insulin, which is better?"));
+    assert_eq!(asked, Asked::Blocked(redact::PUBLIC_ONLY));
+    assert!(model.bodies().is_empty());
+    // Nothing from a comparison is in its history: it has no message at all.
+    assert!(assistant::messages(&run.db.lock().unwrap(), &talk).unwrap().is_empty());
 }
 
 // MARK: a tool that leaks on purpose

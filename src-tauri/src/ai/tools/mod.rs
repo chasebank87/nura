@@ -111,6 +111,8 @@ pub const TOOLS: &[Tool] = &[
     actions::EXPORT_RETIREMENT_PDF,
     actions::EMAIL_REPORT,
     super::plan::PLAN_TASKS,
+    cms::RANK_PLANS,
+    super::compare::COMPARE_PLANS_FOR,
 ];
 
 pub fn tool(name: &str) -> Option<&'static Tool> {
@@ -131,6 +133,7 @@ pub const PUBLIC: &[&str] = &[
     "geo_lookup",
     "data_freshness",
     "enrollment_calendar",
+    "rank_plans",
 ];
 
 /// CMS tools that take or return a county or ZIP. Once a conversation is about a client, replay leaves out
@@ -182,7 +185,7 @@ pub fn description(name: &str) -> &'static str {
         "draft_message" => {
             "Drafts one template per person, filled in and checked on the device. Placeholders: {first_name}, \
              {last_name}, {plan_name}, {carrier}, {county}, {agent_name}, {agent_phone}, {agent_email}, \
-             {agent_website}. Nothing is sent."
+             {agent_website}, {compared_plans} (a cmp_ client, plan_information). Nothing is sent."
         }
         "save_insight" => "Saves a plain-text insight and its charts to Insights.",
         "log_activity" => "Opens the activity form for a person or event. The agent types the notes.",
@@ -194,6 +197,11 @@ pub fn description(name: &str) -> &'static str {
         "export_retirement_pdf" => "Saves a plan's retirement report PDF.",
         "email_report" => "Opens Mail with a report PDF. Default period: last month.",
         "plan_tasks" => "Counts of this week's sales plan by playbook. show(pr_) opens it for review.",
+        "rank_plans" => "Ranks public CMS plans in one county on local scoring, with no person involved.",
+        "compare_plans_for" => {
+            "Ranks CMS plans for a client the user named, on the device, as a card. You get only cmp_. wants: \
+             rank_plans' keys or keep_current_carrier."
+        }
         _ => "",
     }
 }
@@ -230,6 +238,11 @@ pub enum Code {
     ChannelRequired,
     /// Text about the OEP, such as "switch plans before March 31", in the OEP (42 CFR 422.2263(b)(7)).
     OepThemed,
+    /// Only the user introduces a person: this handle came from a tool.
+    UserOnly,
+    /// `{compared_plans}` needs `purpose: plan_information` and a target who is the person of a stored
+    /// comparison.
+    ComparedPlansRefused,
 }
 
 /// Every refusal code, as the output schemas list them.
@@ -251,6 +264,8 @@ pub const CODES: &[&str] = &[
     "tool_failed",
     "channel_required",
     "oep_themed",
+    "user_only",
+    "compared_plans_refused",
 ];
 
 impl From<agg::Rejected> for Code {

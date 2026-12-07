@@ -52,7 +52,7 @@ fn every_tool_has_closed_schemas_and_its_hints() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), count, "each name once");
-    assert!(names.contains(&"enrollment_calendar") && !names.contains(&"rank_plans"));
+    assert!(names.contains(&"enrollment_calendar") && names.contains(&"rank_plans"));
     assert_eq!(super::tool("market_stats").unwrap().phase, 3);
     let mcp = |name: &str| super::tool(name).unwrap().mcp;
     for name in ["turning_65", "renewal_exposure", "attention_summary"] {
@@ -188,7 +188,8 @@ fn every_tool_has_a_description_and_the_public_set_has_no_book_tool() {
     ] {
         assert!(super::tool(name).is_some() && !PUBLIC.contains(&name), "{name}");
     }
-    assert!(AREA_TOOLS.iter().all(|t| PUBLIC.contains(t) || *t == "rank_plans"));
+    assert!(AREA_TOOLS.iter().all(|t| PUBLIC.contains(t)));
+    assert!(!PUBLIC.contains(&"compare_plans_for"), "a public_only conversation has no person");
 }
 
 #[test]

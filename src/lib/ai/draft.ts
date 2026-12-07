@@ -19,8 +19,8 @@ export type Draft = {
   flags: Finding[];
 };
 export type Drafts = { setup: string[]; drafts: Draft[]; contract_year: number };
-/** What `ai_draft_render` takes, as the dialog's `file` gives it. */
-export type DraftRequest = { ids: string[]; channel: DraftChannel; purpose: DraftPurpose; template: string };
+/** What `ai_draft_render` takes, as the dialog's `file` gives it. `comparison` fills `{compared_plans}`. */
+export type DraftRequest = { ids: string[]; channel: DraftChannel; purpose: DraftPurpose; template: string; comparison?: string | null };
 
 export type CountRow = { county_fips: string; county: string; organizations: number; plans: number; represents_all: boolean };
 export type Details = { name: string; phone: string; email: string; website: string; counts: CountRow[] };
@@ -62,7 +62,8 @@ export function draftText(d: Draft): string {
 /** The request the review sheet sends for the dialog's `file`, or null when it isn't one. */
 export function draftRequest(file: Record<string, unknown> | null): DraftRequest | null {
   if (!file || !Array.isArray(file.ids) || typeof file.template !== "string") return null;
-  return { ids: file.ids as string[], channel: file.channel as DraftChannel, purpose: file.purpose as DraftPurpose, template: file.template };
+  const comparison = typeof file.comparison === "string" ? file.comparison : null;
+  return { ids: file.ids as string[], channel: file.channel as DraftChannel, purpose: file.purpose as DraftPurpose, template: file.template, comparison };
 }
 
 /** Whether Settings' TPMO row is complete enough to save. */
