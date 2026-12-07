@@ -52,7 +52,84 @@ const MIGRATIONS: &[&str] = &[
     crate::sync::restore::MIGRATION,
     crate::sync::unknown::MIGRATION,
     crate::scan::FILL,
+    AI_TABLES,
+    crate::records::ai_sent::MIGRATION,
+    crate::records::assistant::PLAN_TABLE,
+    crate::records::assistant::COMPARISON_TABLE,
 ];
+
+/// The assistant's tables (Nura assistant spec, "Storage and sync classes"). The synced ones are record
+/// tables, so Trash, undo and sync treat them like any record. `ai_message` rows never change once written:
+/// a trigger refuses any edit apart from the trash columns. The device-only tables get their other columns
+/// from the tickets that use them. It only adds to the schema, and running this twice changes nothing.
+pub const AI_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS ai_conversation (
+    id TEXT PRIMARY KEY, title TEXT, pinned INTEGER NOT NULL DEFAULT 0, has_person INTEGER NOT NULL DEFAULT 0,
+    public_only INTEGER NOT NULL DEFAULT 0, snapshot_id TEXT, week_cut TEXT, day_cut TEXT, watermark TEXT,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_message (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES ai_conversation ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')), parts TEXT NOT NULL, cost REAL,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS ai_message_conversation ON ai_message (conversation_id);
+CREATE TRIGGER IF NOT EXISTS ai_message_insert_only BEFORE UPDATE ON ai_message
+WHEN OLD.conversation_id IS NOT NEW.conversation_id OR OLD.role IS NOT NEW.role OR OLD.parts IS NOT NEW.parts
+    OR OLD.cost IS NOT NEW.cost OR OLD.created_at IS NOT NEW.created_at
+BEGIN SELECT RAISE(ABORT, 'ai_message is insert-only'); END;
+CREATE TABLE IF NOT EXISTS ai_handle (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES ai_conversation ON DELETE CASCADE,
+    handle TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL CHECK (origin IN ('user', 'tool')),
+    records TEXT, figure TEXT, lineage TEXT, member_kind TEXT, sort TEXT,
+    withheld INTEGER NOT NULL DEFAULT 0, person_scoped INTEGER NOT NULL DEFAULT 0, scope TEXT, spec TEXT, former TEXT,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ai_handle_name ON ai_handle (conversation_id, handle) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ai_handle_conversation ON ai_handle (conversation_id, handle);
+CREATE TABLE IF NOT EXISTS ai_chart (
+    id TEXT PRIMARY KEY, handle_id TEXT NOT NULL REFERENCES ai_handle ON DELETE CASCADE,
+    figures TEXT NOT NULL, as_of TEXT NOT NULL,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS ai_chart_handle ON ai_chart (handle_id);
+CREATE TABLE IF NOT EXISTS ai_release (
+    id TEXT PRIMARY KEY, conversation_id TEXT REFERENCES ai_conversation ON DELETE CASCADE, digest_week TEXT,
+    cell_key TEXT NOT NULL, value TEXT NOT NULL,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT,
+    CHECK ((conversation_id IS NULL) <> (digest_week IS NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS ai_release_conversation ON ai_release (conversation_id);
+CREATE INDEX IF NOT EXISTS ai_release_week ON ai_release (digest_week);
+CREATE TABLE IF NOT EXISTS ai_insight (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+    refs TEXT NOT NULL DEFAULT '[]', charts TEXT NOT NULL DEFAULT '[]',
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_digest (
+    id TEXT PRIMARY KEY, week TEXT NOT NULL, findings TEXT NOT NULL DEFAULT '[]', narration TEXT, narrated_by TEXT,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_tpmo_count (
+    id TEXT PRIMARY KEY, county_fips TEXT NOT NULL, organizations INTEGER NOT NULL, plans INTEGER NOT NULL,
+    represents_all INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, deleted_batch TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_egress (
+    id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_usage (
+    month TEXT NOT NULL, device_id TEXT NOT NULL, cost REAL NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (month, device_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_snapshot (
+    id INTEGER PRIMARY KEY, cut TEXT NOT NULL, cut_kind TEXT NOT NULL CHECK (cut_kind IN ('week', 'day')),
+    watermark TEXT NOT NULL, projections TEXT NOT NULL,
+    UNIQUE (cut, cut_kind)
+) STRICT;
+CREATE TABLE IF NOT EXISTS ai_mcp_client (
+    signer TEXT PRIMARY KEY, display_name TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0, last_used INTEGER
+) STRICT;";
 
 /// Takes out what that importer left. Its columns on other tables stay unused in such a vault, so that
 /// earlier changes can still be undone.
@@ -413,6 +490,30 @@ pub fn memory() -> Connection {
     db
 }
 
+/// Every text and blob value in every table, with its table, for tests that a value is stored nowhere.
+#[cfg(test)]
+pub fn every_value(db: &Connection) -> Vec<(String, Vec<u8>)> {
+    use rusqlite::types::Value;
+    let mut tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
+    let names: Vec<String> = tables.query_map([], |r| r.get(0)).unwrap().map(|t| t.unwrap()).collect();
+    let mut out = vec![];
+    for table in names {
+        let mut query = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let width = query.column_count();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for at in 0..width {
+                match row.get::<_, Value>(at).unwrap() {
+                    Value::Text(text) => out.push((table.clone(), text.into_bytes())),
+                    Value::Blob(blob) => out.push((table.clone(), blob)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A closed vault at the schema before sync, with one customer, for migration tests.
 #[cfg(test)]
 pub fn make_previous(path: &Path, key: &Key) {
@@ -579,6 +680,37 @@ mod tests {
         let kept: String =
             db.query_row("SELECT policy_number FROM policy WHERE id = 'p1'", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, "H10000001");
+    }
+
+    #[test]
+    fn the_assistant_tables_are_additive_and_idempotent_on_a_vault_from_the_previous_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.db");
+        let key = Key::random();
+        make_before(&path, &key, AI_TABLES);
+        let db = open(&path, &key).unwrap();
+        assert_eq!(schema_version(&db).unwrap(), MIGRATIONS.len());
+        let name: String =
+            db.query_row("SELECT name FROM customer WHERE id = 'c'", [], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Ada Lark");
+        let schema = |db: &Connection| -> (i64, String) {
+            db.query_row(
+                "SELECT count(*) FILTER (WHERE type = 'table'), group_concat(sql, ';')
+                 FROM (SELECT type, sql FROM sqlite_schema WHERE name LIKE 'ai!_%' ESCAPE '!' ORDER BY name)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let before = schema(&db);
+        assert_eq!(
+            before.0, 14,
+            "ten synced tables, the plan's and the comparisons' among them, and four that stay on the device"
+        );
+        db.execute_batch(AI_TABLES).unwrap();
+        db.execute_batch(AI_TABLES).unwrap();
+        assert_eq!(schema(&db), before);
+        close(db).unwrap();
     }
 
     #[test]

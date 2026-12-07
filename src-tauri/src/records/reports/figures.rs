@@ -25,7 +25,12 @@ fn date(text: &Option<String>) -> Option<NaiveDate> {
 }
 
 /// A count of the policies in a total. A missing amount does not matter to a count.
-fn counted(key: impl Into<String>, label: impl Into<String>, formula: &'static str, total: &Total) -> Figure {
+pub(super) fn counted(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    formula: &'static str,
+    total: &Total,
+) -> Figure {
     let mut ids = total.policy_ids.clone();
     ids.extend(total.missing_ids.iter().filter(|id| !total.policy_ids.contains(id)).cloned());
     ids.sort();
@@ -38,7 +43,7 @@ fn counted(key: impl Into<String>, label: impl Into<String>, formula: &'static s
 }
 
 /// A sum of cents. `one` totals a single policy with the same formula.
-fn cents(
+pub(super) fn cents(
     key: impl Into<String>,
     label: impl Into<String>,
     formula: &'static str,
@@ -104,7 +109,7 @@ pub fn overview(db: &Connection, period: Period) -> Result<Vec<Figure>> {
     let policies = money::load(db)?;
     let customers = rows(
         db,
-        "SELECT id, status FROM customer WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE",
+        "SELECT id, status, status_pinned FROM customer WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE",
         [],
     )?;
     let before = earlier(from, end);
@@ -118,13 +123,24 @@ pub fn overview(db: &Connection, period: Period) -> Result<Vec<Figure>> {
         None => figure,
     };
     let pipeline = money::pipeline(&policies);
-    let mut pending = counted("pending", "Pending policies", "pending", &pipeline).during(today, today);
+    let mut pending = counted("pending", "Pending", "pending", &pipeline).during(today, today);
     pending.left_out.clear();
     let mut waiting =
-        cents("pipeline", "Pending pipeline", "pipeline", &pipeline, &policies, money::pipeline)
+        cents("pipeline", "Pending commission", "pipeline", &pipeline, &policies, money::pipeline)
             .during(today, today);
     // An undated pending policy still counts.
     waiting.left_out.retain(|l| l.reason != "undated");
+    let later = |p: &[Policy]| money::scheduled(p, today);
+    let scheduled = counted("scheduled", "Scheduled", "scheduled", &later(&policies)).during(today, today);
+    let starting = cents(
+        "scheduled_commission",
+        "Scheduled commission",
+        "scheduled_commission",
+        &later(&policies),
+        &policies,
+        later,
+    )
+    .during(today, today);
     let mut out = vec![
         compare_day(in_force(&policies, today), &|day| in_force(&policies, day))
             .section("Policies and money"),
@@ -134,8 +150,10 @@ pub fn overview(db: &Connection, period: Period) -> Result<Vec<Figure>> {
             .section("Policies and money"),
         compare(residual(&policies, from, end), &|a, b| residual(&policies, a, b))
             .section("Policies and money"),
-        pending.section("Policies and money"),
-        waiting.section("Policies and money"),
+        pending.section("Not started yet"),
+        waiting.section("Not started yet"),
+        scheduled.section("Not started yet"),
+        starting.section("Not started yet"),
     ];
     for (status, label) in
         [("lead", "Leads"), ("prospect", "Prospects"), ("client", "Clients"), ("inactive", "Inactive")]
@@ -147,7 +165,50 @@ pub fn overview(db: &Connection, period: Period) -> Result<Vec<Figure>> {
                 .during(today, today),
         );
     }
+    out.push(uncovered_clients(db, &policies, &customers, today)?);
     Ok(out)
+}
+
+/// Clients with no policy in force today. Their status was entered, since the automatic rule only makes a
+/// Client when coverage starts. A pinned status was chosen on purpose, and unknown coverage is not called none.
+fn uncovered_clients(
+    db: &Connection,
+    policies: &[Policy],
+    customers: &[Row],
+    today: NaiveDate,
+) -> Result<Figure> {
+    let owner: HashMap<String, String> =
+        rows(db, "SELECT id, customer_id FROM policy WHERE deleted_at IS NULL", [])?
+            .iter()
+            .map(|r| (text(r, "id"), text(r, "customer_id")))
+            .collect();
+    // For each customer: any policy in force today, and any whose coverage is unknown.
+    let mut cover: HashMap<&str, (bool, bool)> = HashMap::new();
+    for p in policies {
+        if let Some(customer) = owner.get(&p.id) {
+            let entry = cover.entry(customer.as_str()).or_default();
+            match p.in_force(today) {
+                Some(true) => entry.0 = true,
+                None => entry.1 = true,
+                Some(false) => {}
+            }
+        }
+    }
+    let ids = customers
+        .iter()
+        .filter(|c| c["status"] == "client" && c["status_pinned"] != 1)
+        .map(|c| text(c, "id"))
+        .filter(|id| cover.get(id.as_str()).is_none_or(|&(any, unknown)| !any && !unknown))
+        .collect();
+    Ok(Figure::count(
+        "uncovered_clients",
+        "Clients with no coverage today",
+        "uncovered_clients",
+        Kind::Customer,
+        ids,
+    )
+    .section("Check")
+    .during(today, today))
 }
 
 /// Whole months, so a month is never shown in part except the one that is running.
@@ -205,7 +266,7 @@ pub fn mix(db: &Connection, period: Period, by: GroupBy, status: Standing) -> Re
     let formula = match status {
         Standing::InForce => "mix_in_force",
         Standing::Pending => "mix_pending",
-        Standing::Active => "mix_active",
+        Standing::Scheduled => "mix_scheduled",
         Standing::Cancelled => "mix_cancelled",
         Standing::Ended => "mix_ended",
     };
@@ -217,16 +278,15 @@ pub fn mix(db: &Connection, period: Period, by: GroupBy, status: Standing) -> Re
     for p in &policies {
         let wanted = match status {
             Standing::InForce => p.in_force(period.end),
-            Standing::Pending | Standing::Active | Standing::Cancelled | Standing::Ended => {
-                let (state, day) = match status {
-                    Standing::Pending => {
-                        ("pending", details[&p.id]["sale_date"].as_str().and_then(parse_date))
-                    }
-                    Standing::Active => ("active", p.effective),
-                    Standing::Cancelled => ("cancelled", p.end),
-                    _ => ("ended", p.end),
+            Standing::Pending | Standing::Scheduled | Standing::Cancelled | Standing::Ended => {
+                let sold = || details[&p.id]["sale_date"].as_str().and_then(parse_date);
+                let (now, state, day) = match status {
+                    Standing::Pending => (p.status.as_str(), "pending", sold()),
+                    Standing::Scheduled => (p.state(period.today), "scheduled", sold()),
+                    Standing::Cancelled => (p.status.as_str(), "cancelled", p.end),
+                    _ => (p.status.as_str(), "ended", p.end),
                 };
-                if p.status == state { day.map(|d| from <= d && d <= to) } else { Some(false) }
+                if now == state { day.map(|d| from <= d && d <= to) } else { Some(false) }
             }
         };
         match wanted {
@@ -457,6 +517,17 @@ mod tests {
         assert_eq!(find(&r, "in_force").left_out[0].ids, std::slice::from_ref(&undated));
         assert_eq!(find(&r, "pending").ids, std::slice::from_ref(&pending));
         assert_eq!((find(&r, "pipeline").value, &find(&r, "pipeline").ids), (Some(1000), &vec![pending]));
+        assert_eq!(find(&r, "pending").section, "Not started yet");
+        assert_eq!(find(&r, "uncovered_clients").ids, Vec::<String>::new(), "Bea has coverage");
+        let kathleen = customer(&mut db, "Kathleen");
+        set(&db, "customer", &kathleen, "status = 'client'");
+        policy(&mut db, &kathleen, "pending", "2027-01-01", "");
+        let cara = customer(&mut db, "Cara");
+        set(&db, "customer", &cara, "status = 'client', status_pinned = 1");
+        let r = overview(&db);
+        reproduces(&r);
+        assert_eq!(find(&r, "uncovered_clients").ids, [kathleen], "a pinned status is left alone");
+        assert!(find(&r, "scheduled").ids.is_empty());
         let commission = find(&r, "commission");
         assert_eq!((commission.value, &commission.ids), (Some(1000), &vec![one.clone()]));
         let left: Vec<_> = commission.left_out.iter().map(|l| (l.reason, l.ids.clone())).collect();
@@ -582,6 +653,15 @@ mod tests {
         set(&db, "policy", &sold, "sale_date = '2026-02-03', plan_year = 2026");
         let r = run(&db, &request, d(TODAY)).unwrap();
         assert_eq!(find(&r, "mix:Plan, Acme, 2026").ids, [sold]);
+        // Scheduled: active, not started yet, sold in the period.
+        let later = policy(&mut db, &ann, "active", "2026-07-01", "");
+        set(&db, "policy", &later, "sale_date = '2026-02-10'");
+        let started = policy(&mut db, &ann, "active", "2026-06-01", "");
+        set(&db, "policy", &started, "sale_date = '2026-02-10'");
+        request.status = Some(Standing::Scheduled);
+        let r = run(&db, &request, d(TODAY)).unwrap();
+        reproduces(&r);
+        assert_eq!(find(&r, "total").ids, [later]);
     }
 
     fn keep(db: &Connection, from: &str, to: &str, today: &str) -> [(Option<i64>, usize); 2] {

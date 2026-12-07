@@ -1,0 +1,5 @@
+State Name,County Name,FIPS State Code,FIPS County Code,FIPSCD,SSA State Code,SSA County Code,SSACD,Eligibles,Enrolled,Penetration
+Ohio,Warren,39,165,39165,36,820,36820,"48,210","24,105",50.00%
+Ohio,Butler,39,017,39017,36,080,36080,"70,000","31,500",45.00
+Ohio,Vinton,39,163,39163,36,810,36810,"3,000",,
+Alabama,Autauga,01,001,1001,01,000,01000,"11,000","5,500",50.00

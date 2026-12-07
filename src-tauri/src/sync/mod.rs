@@ -269,6 +269,28 @@ pub fn last_clock(db: &Connection) -> Result<String> {
     Ok(db.query_row("SELECT hlc_last FROM sync_meta WHERE id = 1", [], |r| r.get(0))?)
 }
 
+/// The newest clock this device holds from each device that wrote one, by device id: over the column
+/// clocks of every synced row and the purge clock of every tombstone. One clock can't say whether a device
+/// merged another's changes, since its own later edits would pass it; this can.
+pub fn seen_clocks(db: &Connection) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut seen = std::collections::BTreeMap::new();
+    let mut query = db.prepare_cached(
+        "SELECT substr(j.value, 17), max(j.value) FROM sync_row, json_each(sync_row.clocks) j
+             WHERE j.type = 'text' AND length(j.value) = 32 GROUP BY 1
+         UNION ALL
+         SELECT substr(purged, 17), max(purged) FROM sync_tombstone WHERE length(purged) = 32 GROUP BY 1",
+    )?;
+    let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (device, clock) = row?;
+        let newest: &mut String = seen.entry(device).or_default();
+        if clock > *newest {
+            *newest = clock;
+        }
+    }
+    Ok(seen)
+}
+
 /// Shows a batch to the triggers, for the rest of the transaction.
 pub fn begin_batch(tx: &Connection, id: &str, label: &str) -> Result<()> {
     tx.prepare_cached("UPDATE temp.sync_ctx SET batch = ?1, label = ?2")?.execute([id, label])?;

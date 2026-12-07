@@ -4,6 +4,7 @@
   import { act } from "$lib/app/call";
   import Chip from "$lib/app/Chip.svelte";
   import { day, money, plural } from "$lib/app/format";
+  import AskAbout from "$lib/ai/AskAbout.svelte";
   import Hero from "$lib/app/Hero.svelte";
   import PinButton from "$lib/app/PinButton.svelte";
   import { memory } from "$lib/app/recents.svelte";
@@ -42,6 +43,7 @@
       {#snippet actions()}
         <PinButton kind="plan" {id} name={r.name} />
         <Button variant="secondary" href="/plans/{id}/edit">Edit</Button>
+        <AskAbout kind="plan" {id} name={r.name} />
         {#if r.retired_on}
           <Button variant="secondary" href="/plans/{id}/retire">Follow-up tasks</Button>
           <Button variant="secondary" onclick={() => act(() => plans.reactivate(id), "Plan can be sold again")}>Reactivate</Button>

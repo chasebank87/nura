@@ -283,9 +283,9 @@ pub fn recheck(shared: &Shared, epoch: u64, id: &str, progress: &Progress) -> Re
 #[derive(Serialize, Debug)]
 pub struct Listed {
     #[serde(flatten)]
-    entry: Entry,
-    name: String,
-    available: bool,
+    pub entry: Entry,
+    pub name: String,
+    pub available: bool,
 }
 
 #[derive(Serialize, PartialEq, Debug, Clone, Copy)]
@@ -301,14 +301,14 @@ pub enum Warning {
 
 #[derive(Serialize, Debug)]
 pub struct Status {
-    schedule: Schedule,
-    folder: Option<String>,
-    folder_available: bool,
-    last_verified: Option<u64>,
-    failure: Option<Failure>,
-    warning: Warning,
-    running: bool,
-    backups: Vec<Listed>,
+    pub schedule: Schedule,
+    pub folder: Option<String>,
+    pub folder_available: bool,
+    pub last_verified: Option<u64>,
+    pub failure: Option<Failure>,
+    pub warning: Warning,
+    pub running: bool,
+    pub backups: Vec<Listed>,
 }
 
 pub fn status(db: &Connection, now: u64) -> Result<Status> {

@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use super::{
-    super::{Row, live, plans, rows, today},
+    super::{Row, assistant, live, plans, rows, today},
     Figure, Name, Request, Unit, export, run,
 };
 use crate::{
@@ -28,9 +28,9 @@ pub enum Block {
 
 #[derive(Serialize, Debug)]
 pub struct Doc {
-    title: String,
-    lines: Vec<String>,
-    blocks: Vec<Block>,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub blocks: Vec<Block>,
 }
 
 pub fn render(doc: &Doc) -> Result<Vec<u8>> {
@@ -133,25 +133,39 @@ fn measure_name(measure: &str) -> &'static str {
         "event_cost" => "Cost",
         "event_policies" => "Policies",
         "event_ratio" => "Commission for each dollar",
+        "sold" => "Policies sold",
+        "sold_commission" => "Expected commission",
+        "first_residual" => "Monthly residual at start",
+        "week_now" => "Chosen year",
+        "week_then" => "Year before",
         _ => "Customers or policies",
     }
 }
 
 pub fn report_doc(db: &Connection, request: &Request) -> Result<Doc> {
     let report = run(db, request, today())?;
-    let title = match request.report {
-        Name::Overview => "Overview",
-        Name::Trends => "Monthly trends",
-        Name::Mix => "Plan mix",
-        Name::Funnel => "Status funnel",
-        Name::Retention => "Retention",
-        Name::Events => "Event results",
+    let year = report.from.get(..4).unwrap_or_default();
+    let (title, subtitle) = match request.report {
+        Name::Overview => ("Overview".into(), None),
+        Name::Trends => ("Monthly trends".into(), None),
+        Name::Mix => ("Plan mix".into(), None),
+        Name::Funnel => ("Status funnel".into(), None),
+        Name::Retention => ("Retention".into(), None),
+        Name::Events => ("Event results".into(), None),
+        Name::Aep => (
+            format!("AEP {year}"),
+            Some(format!("Sold {} to {}, taking effect January 1 of the next year.", report.from, report.to)),
+        ),
+        Name::Oep => (
+            format!("OEP {year}"),
+            Some(format!("Sold {} to {}, whatever the effective date.", report.from, report.to)),
+        ),
     };
     let at = chrono::Local::now().format("%Y-%m-%d %H:%M");
     let mut doc = Doc {
-        title: title.into(),
+        title,
         lines: vec![
-            format!("{} to {}", report.from, report.to),
+            subtitle.unwrap_or_else(|| format!("{} to {}", report.from, report.to)),
             format!("Calculated {at}. Amounts are expected, not paid."),
         ],
         blocks: vec![],
@@ -244,7 +258,11 @@ fn pivot(all: &[&Figure], measures: &[&str]) -> Block {
     }
 }
 
-const RETIREMENT_FIELDS: &[&str] = &["phone", "email", "address", "birth_date", "notes", "activities"];
+/// The customer fields the retirement report may add, in the order the picker shows them.
+pub const RETIREMENT_FIELDS: &[&str] = &["phone", "email", "address", "birth_date", "notes", "activities"];
+
+/// The retirement report's policy table, which always has the policy number.
+pub const RETIREMENT_COLUMNS: &[&str] = &["Policy", "Status", "Effective", "Last day", "Policy number"];
 
 fn text(row: &Row, field: &str) -> String {
     row[field].as_str().unwrap_or_default().to_owned()
@@ -254,15 +272,9 @@ fn or_none(row: &Row, field: &str) -> String {
     row[field].as_str().unwrap_or("Not set").to_owned()
 }
 
-/// Affected policies, with only the customer fields the user chose.
-pub fn retirement_doc(db: &Connection, plan: &str, fields: &[String]) -> Result<Doc> {
-    if fields.iter().any(|f| !RETIREMENT_FIELDS.contains(&f.as_str())) {
-        return invalid("fields", Reason::NotAllowed);
-    }
-    let wants = |field: &str| fields.iter().any(|f| f == field);
+/// The plan's line, its retirement and the counts of affected customers and policies.
+fn retirement_lines(db: &Connection, plan: &str, affected: &[serde_json::Value]) -> Result<Vec<String>> {
     let record = live(db, "plan", plan)?;
-    let affected = serde_json::to_value(plans::affected(db, plan)?).map_err(|_| AppError::Storage)?;
-    let affected = affected.as_array().cloned().unwrap_or_default();
     let policies: usize = affected.iter().map(|a| a["policies"].as_array().map_or(0, Vec::len)).sum();
     let year = record["plan_year"].as_i64().map_or("unknown year".into(), |y| y.to_string());
     let mut lines = vec![format!("{}, {}, {year}", text(&record, "name"), text(&record, "carrier"))];
@@ -276,6 +288,31 @@ pub fn retirement_doc(db: &Connection, plan: &str, fields: &[String]) -> Result<
         many(policies, "policy", "policies"),
         today()
     ));
+    Ok(lines)
+}
+
+fn affected_of(db: &Connection, plan: &str) -> Result<Vec<serde_json::Value>> {
+    let affected = serde_json::to_value(plans::affected(db, plan)?).map_err(|_| AppError::Storage)?;
+    Ok(affected.as_array().cloned().unwrap_or_default())
+}
+
+/// The plan retirement report without its client list: the plan, the retirement date and the counts. It
+/// names no customer and holds no policy number. Emailing it starts with this.
+pub fn retirement_summary_doc(db: &Connection, plan: &str) -> Result<Doc> {
+    let affected = affected_of(db, plan)?;
+    let lines = retirement_lines(db, plan, &affected)?;
+    let blocks = vec![Block::Text { text: "The client list isn't in this PDF.".into() }];
+    Ok(Doc { title: "Plan retirement report".into(), lines, blocks })
+}
+
+/// Affected policies, with only the customer fields the user chose.
+pub fn retirement_doc(db: &Connection, plan: &str, fields: &[String]) -> Result<Doc> {
+    if fields.iter().any(|f| !RETIREMENT_FIELDS.contains(&f.as_str())) {
+        return invalid("fields", Reason::NotAllowed);
+    }
+    let wants = |field: &str| fields.iter().any(|f| f == field);
+    let affected = affected_of(db, plan)?;
+    let lines = retirement_lines(db, plan, &affected)?;
     let mut blocks = vec![];
     if affected.is_empty() {
         blocks.push(Block::Text {
@@ -304,7 +341,7 @@ pub fn retirement_doc(db: &Connection, plan: &str, fields: &[String]) -> Result<
         let empty = vec![];
         let list = one["policies"].as_array().unwrap_or(&empty);
         blocks.push(Block::Table {
-            columns: strings(&["Policy", "Status", "Effective", "Last day", "Policy number"]),
+            columns: strings(RETIREMENT_COLUMNS),
             widths: vec![2.4, 1.2, 1.1, 1.1, 1.4],
             numeric: vec![],
             rows: list
@@ -360,6 +397,40 @@ pub fn retirement_doc(db: &Connection, plan: &str, fields: &[String]) -> Result<
     Ok(Doc { title: "Plan retirement report".into(), lines, blocks })
 }
 
+/// The newest weekly digest: each finding's sentence, with its chart's figures. Findings name no customer.
+pub fn digest_doc(db: &Connection) -> Result<Doc> {
+    let mut doc = Doc { title: "Weekly digest".into(), lines: vec![], blocks: vec![] };
+    let Some(week) = assistant::digests(db, 1)?.into_iter().next() else {
+        doc.blocks.push(Block::Text { text: "There is no weekly digest yet.".into() });
+        return Ok(doc);
+    };
+    doc.lines.push(format!("Week {}. Made {}.", week.week, today()));
+    let findings = week.findings.as_array().cloned().unwrap_or_default();
+    if findings.is_empty() {
+        doc.blocks.push(Block::Text { text: "Nothing needed your attention this week.".into() });
+    }
+    for finding in &findings {
+        doc.blocks.push(Block::Text { text: finding["text"].as_str().unwrap_or_default().to_owned() });
+        let chart = &finding["chart"];
+        let Some(bars) = chart["bars"].as_array() else { continue };
+        doc.blocks.push(Block::Table {
+            columns: vec![chart["title"].as_str().unwrap_or_default().to_owned(), "Value".into()],
+            widths: vec![3.0, 1.0],
+            numeric: vec![1],
+            rows: bars
+                .iter()
+                .map(|b| {
+                    vec![
+                        b["label"].as_str().unwrap_or_default().to_owned(),
+                        b["value"].as_i64().map(|v| v.to_string()).unwrap_or_default(),
+                    ]
+                })
+                .collect(),
+        });
+    }
+    Ok(doc)
+}
+
 /// Returns false when the user cancels the save panel.
 #[tauri::command]
 pub async fn report_pdf(shared: App<'_>, request: Request) -> Result<bool> {
@@ -371,6 +442,8 @@ pub async fn report_pdf(shared: App<'_>, request: Request) -> Result<bool> {
             Name::Funnel => c"status-funnel.pdf",
             Name::Retention => c"retention.pdf",
             Name::Events => c"event-results.pdf",
+            Name::Aep => c"aep.pdf",
+            Name::Oep => c"oep.pdf",
         };
         export::save_as(s, epoch, name, || {
             let doc = report_doc(s.vault().require_open()?, &request)?;
@@ -398,6 +471,7 @@ mod tests {
         *,
     };
     use crate::{row, vault::db::memory};
+    use chrono::Datelike;
     use serde_json::Value;
 
     unsafe extern "C" {
@@ -514,6 +588,23 @@ mod tests {
             let (pages, overlaps) = read(&report_doc(&db, &request).unwrap());
             let text = pages.join("\n");
             assert!(text.contains(expected), "{report:?} {text}");
+            let (_, made) = text.split_once("How these figures are made").unwrap();
+            assert!(!made.contains('_') && !made.contains(" ("), "{report:?} {made}");
+            assert_eq!(overlaps, 0, "{report:?}");
+        }
+        // Last year's windows have always opened.
+        let year = today().year() - 1;
+        let sold = policy(&mut db, &ann, "active", &format!("{}-01-01", year + 1), "");
+        db.execute("UPDATE policy SET sale_date = ?2 WHERE id = ?1", [sold, format!("{year}-11-02")])
+            .unwrap();
+        for (report, from, to, expected) in [
+            (Name::Aep, format!("{year}-10-15"), format!("{year}-12-07"), format!("AEP {year}")),
+            (Name::Oep, format!("{year}-01-01"), format!("{year}-03-31"), "Policies sold".into()),
+        ] {
+            let request = Request { report, from, to, group: None, status: None };
+            let (pages, overlaps) = read(&report_doc(&db, &request).unwrap());
+            let text = pages.join("\n");
+            assert!(text.contains(&expected) && text.contains("Week by week"), "{report:?} {text}");
             let (_, made) = text.split_once("How these figures are made").unwrap();
             assert!(!made.contains('_') && !made.contains(" ("), "{report:?} {made}");
             assert_eq!(overlaps, 0, "{report:?}");

@@ -109,6 +109,34 @@ INSERT INTO document_version (id, document_id, file, wrapped_key, size, sha256, 
     'abababababababababababababababababababababababababababababababab', 'application/pdf', 1765000000000);
 INSERT INTO document_link (id, document_id, kind, record_id, version, created_at, updated_at)
     VALUES ('dl-fixture', 'd-fixture', 'customer', 'c-fixture', 1, 1765000000000, 1765000000000);
+INSERT INTO ai_conversation (id, title, pinned, has_person, public_only, snapshot_id, week_cut, day_cut, watermark,
+    version, created_at, updated_at)
+    VALUES ('aic-fixture', 'Leads this fall', 1, 1, 0, 'sn-1', '2026-11-30', '2026-12-05', '0000000001', 1,
+    1765000000000, 1765000000000);
+INSERT INTO ai_message (id, conversation_id, role, parts, cost, version, created_at, updated_at)
+    VALUES ('aim-fixture', 'aic-fixture', 'assistant', '[{\"text\":\"Here\"}]', 0.0042, 1, 1765000000000, 1765000000000);
+INSERT INTO ai_handle (id, conversation_id, handle, kind, origin, records, figure, lineage, member_kind, sort,
+    withheld, person_scoped, scope, spec, version, created_at, updated_at)
+    VALUES ('aih-fixture', 'aic-fixture', 's_k3f7ab', 's', 'tool', '[\"c-fixture\"]', '{\"unit\":\"people\"}',
+    '[\"status=lead\"]', 'p', 'name', 1, 1, 's_parent/call-1', 'spec', 1, 1765000000000, 1765000000000);
+INSERT INTO ai_chart (id, handle_id, figures, as_of, version, created_at, updated_at)
+    VALUES ('aich-fixture', 'aih-fixture', '{\"values\":[12,15]}', '2026-11-30', 1, 1765000000000, 1765000000000);
+INSERT INTO ai_release (id, conversation_id, digest_week, cell_key, value, version, created_at, updated_at)
+    VALUES ('air-fixture', 'aic-fixture', NULL, 'book_overview|count', '12', 1, 1765000000000, 1765000000000);
+INSERT INTO ai_insight (id, title, body, refs, charts, version, created_at, updated_at)
+    VALUES ('aii-fixture', 'More leads', 'Leads rose in November', '[\"aic-fixture\"]', '[{\"values\":[12,15]}]',
+    1, 1765000000000, 1765000000000);
+INSERT INTO ai_digest (id, week, findings, narration, narrated_by, version, created_at, updated_at)
+    VALUES ('aid-fixture', '2026-W48', '[{\"detector\":\"new_leads\"}]', 'A quiet week', '00c0ffee00c0ffee',
+    1, 1765000000000, 1765000000000);
+INSERT INTO ai_tpmo_count (id, county_fips, organizations, plans, represents_all, version, created_at, updated_at)
+    VALUES ('ait-fixture', '12001', 4, 21, 0, 1, 1765000000000, 1765000000000);
+INSERT INTO ai_plan (id, week, snapshot_id, state, applied_batch, version, created_at, updated_at)
+    VALUES ('aip-fixture', '2026-W49', 'w2026-11-30', 'applied', 'b-fixture', 1, 1765000000000, 1765000000000);
+INSERT INTO ai_comparison (id, handle, conversation_id, customer_id, county_fips, year, criteria, ranked, reasons,
+    version, created_at, updated_at)
+    VALUES ('aicmp-fixture', 'cmp_k3f7ab', 'aic-fixture', 'c-fixture', '12001', 2027, '{\"wants\":[\"low_moop\"]}',
+    '[\"H0001-001-000\"]', '{\"plans\":{}}', 1, 1765000000000, 1765000000000);
 INSERT INTO protected (customer_id, field, sealed, last4, match_tag)
     VALUES ('c-fixture', 'ssn', X'01a1a2a3a4a5a6a7a8a9', '6789', X'b1b2b3b4b5b6b7b8');
 INSERT INTO setting (name, value) VALUES ('theme', 'dark') ON CONFLICT (name) DO UPDATE SET value = excluded.value;
@@ -136,10 +164,35 @@ const ROWS: &[(&str, &str)] = &[
     ("folder", "f-fixture"),
     ("document", "d-fixture"),
     ("document_link", "dl-fixture"),
+    ("ai_conversation", "aic-fixture"),
+    ("ai_message", "aim-fixture"),
+    ("ai_handle", "aih-fixture"),
+    ("ai_chart", "aich-fixture"),
+    ("ai_release", "air-fixture"),
+    ("ai_insight", "aii-fixture"),
+    ("ai_digest", "aid-fixture"),
+    ("ai_tpmo_count", "ait-fixture"),
+    ("ai_plan", "aip-fixture"),
+    ("ai_comparison", "aicmp-fixture"),
     ("protected", "c-fixture/ssn"),
     ("document_version", "dv-fixture"),
     ("setting", "theme"),
     ("draft", "pins:v1"),
+];
+
+/// Synced tables added after the format 1 fixtures were written, without a new format. A format 1 build keeps
+/// their records as rows of an unknown table, so the fixtures still hold for it.
+const AFTER_FORMAT_1: &[&str] = &[
+    "ai_conversation",
+    "ai_message",
+    "ai_handle",
+    "ai_chart",
+    "ai_release",
+    "ai_insight",
+    "ai_digest",
+    "ai_tpmo_count",
+    "ai_plan",
+    "ai_comparison",
 ];
 
 /// A vault with sync on and the fixture rows written in one batch.
@@ -700,7 +753,7 @@ fn golden_fixtures_of_every_format_decode() {
             }
         }
         if format == 1 {
-            for table in ROWS.iter().map(|(t, _)| *t) {
+            for table in ROWS.iter().map(|(t, _)| *t).filter(|t| !AFTER_FORMAT_1.contains(t)) {
                 assert!(tables.contains(table), "format 1 has a {table} record");
             }
             assert!(tables.contains("reminder_rule"), "and one from an unknown table");

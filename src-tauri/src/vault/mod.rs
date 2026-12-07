@@ -188,6 +188,11 @@ impl Vault {
         self.root.join("vault")
     }
 
+    /// The app folder: the vault, its replaced copies and its lock.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn staging(&self) -> PathBuf {
         self.root.join("vault.setup")
     }
@@ -572,6 +577,8 @@ impl Vault {
     }
 
     pub fn lock(&mut self) {
+        // The assistant's in-memory copies of names and notes go first.
+        crate::ai::locked();
         // Changes not sealed yet go to the outbox first, so iCloud gets them while the vault is locked.
         crate::sync::worker::before_lock(self);
         if let Some(open) = self.open.take() {
@@ -802,6 +809,19 @@ mod tests {
         fs::remove_file(replaced.path).unwrap();
         vault.clean_up();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_assistants_indexes_are_built_at_unlock_and_dropped_at_lock() {
+        let (_dir, mut vault) = made();
+        crate::ai::turn(vault.require_open().unwrap(), true).unwrap();
+        vault.lock();
+        assert!(!crate::ai::vault_index::installed());
+        vault.unlock_passphrase(GOOD).unwrap();
+        assert!(crate::ai::vault_index::installed());
+        vault.lock();
+        assert!(!crate::ai::vault_index::installed());
+        assert!(crate::ai::vault_index::current().unwrap().is_empty());
     }
 
     #[test]

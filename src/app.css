@@ -68,6 +68,7 @@
 [data-section="Activities"] { --section: #2f5bc0; --section-soft: #dde7fd; }
 [data-section="Tasks"] { --section: #357029; --section-soft: #dff1d6; }
 [data-section="Events"] { --section: #7d590a; --section-soft: #f9ecca; }
+[data-section="Insights"] { --section: #9b3355; --section-soft: #fbe1ea; }
 [data-section="Documents"] { --section: #1c6687; --section-soft: #d6eef9; }
 [data-section="Reports"] { --section: #5a52b5; --section-soft: #e4e3fb; }
 @media (prefers-color-scheme: dark) {
@@ -77,6 +78,7 @@
 	[data-section="Activities"] { --section: #99b5f2; --section-soft: #374362; }
 	[data-section="Tasks"] { --section: #a6d189; --section-soft: #42533c; }
 	[data-section="Events"] { --section: #e9cf98; --section-soft: #4e4632; }
+	[data-section="Insights"] { --section: #f2a8c0; --section-soft: #573e49; }
 	[data-section="Documents"] { --section: #8fcfe8; --section-soft: #364f60; }
 	[data-section="Reports"] { --section: #babbf1; --section-soft: #46476b; }
 }
@@ -203,7 +205,7 @@
 	.pill {
 		@apply rounded-full bg-card px-3 py-1.5 text-sm font-semibold text-muted-foreground;
 	}
-	.pill[aria-pressed="true"] {
+	.pill:is([aria-pressed="true"], [aria-current="page"]) {
 		@apply text-foreground;
 		background: var(--section-soft);
 	}

@@ -40,6 +40,42 @@ pub fn state_known(fips: &str) -> bool {
     DATA.iter().any(|s| s.0 == fips)
 }
 
+/// True for a state's two letters in this list, such as "OH".
+pub fn state_abbr_known(abbr: &str) -> bool {
+    DATA.iter().any(|s| s.1 == abbr)
+}
+
+/// Every state as (two-digit FIPS, two letters, name), such as ("39", "OH", "Ohio").
+pub fn states() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    DATA.iter().map(|s| (s.0.as_str(), s.1.as_str(), s.2.as_str()))
+}
+
+/// A state's counties, by its two letters, as (FIPS, name) pairs.
+pub fn of_state(abbr: &str) -> Option<&'static [(String, String)]> {
+    DATA.iter().find(|s| s.1 == abbr).map(|s| s.3.as_slice())
+}
+
+/// Every state and county name, such as "Ohio" and "Hamilton County". The assistant's redactor doesn't ask
+/// about a word that is part of a place's name.
+pub fn place_names() -> impl Iterator<Item = &'static str> {
+    DATA.iter().flat_map(|s| std::iter::once(s.2.as_str()).chain(s.3.iter().map(|(_, name)| name.as_str())))
+}
+
+/// The counties with this name, in one state or in all of them. The name is matched as `normalize` writes
+/// it, so "St. Clair" finds "Saint Clair County".
+pub fn named(county: &str, state: Option<&str>) -> Vec<&'static str> {
+    let key = normalize(county);
+    let mut out: Vec<&'static str> = DATA
+        .iter()
+        .filter(|s| state.is_none_or(|abbr| s.1 == abbr))
+        .flat_map(|s| s.3.iter())
+        .filter(|(_, name)| normalize(name) == key)
+        .map(|(fips, _)| fips.as_str())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 /// Where a state and county name from a CMS file points.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Place {

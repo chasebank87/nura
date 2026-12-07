@@ -105,6 +105,35 @@ fn sort_out(db: &Connection, list: Vec<Value>) -> Result<(Vec<Value>, Vec<Value>
     Ok((shown, kept))
 }
 
+/// The records a list shows now, by kind and id, without writing. `app_status` and `find(recent)` read it;
+/// nothing about them leaves but a count.
+pub fn shown(db: &Connection, which: &str) -> Result<Vec<(String, String)>> {
+    let (list, _) = sort_out(db, stored(db, key(which)?)?)?;
+    Ok(list
+        .iter()
+        .filter_map(|e| Some((e["kind"].as_str()?.to_owned(), e["id"].as_str()?.to_owned())))
+        .collect())
+}
+
+/// Each saved view: the list it belongs to (the draft key after `views:`) and its place in that list.
+/// Labels stay on the device.
+pub fn saved_views(db: &Connection) -> Result<Vec<(String, usize)>> {
+    let mut query = db.prepare_cached("SELECT key, body FROM draft WHERE key LIKE 'views:%' ORDER BY key")?;
+    let found = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = vec![];
+    for row in found {
+        let (key, body) = row?;
+        let list = key.trim_start_matches("views:").to_owned();
+        let views = match serde_json::from_str::<Value>(&body) {
+            Ok(Value::Array(views)) => views,
+            _ => continue,
+        };
+        let labelled = views.iter().filter(|v| v["label"].is_string() && v["state"].is_object()).count();
+        out.extend((0..labelled).map(|i| (list.clone(), i)));
+    }
+    Ok(out)
+}
+
 /// The stored list without records that are gone or in Trash. Drops the gone ones from storage.
 pub fn load(db: &mut Connection, which: &str) -> Result<Vec<Value>> {
     let key = key(which)?;

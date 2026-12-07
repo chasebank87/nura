@@ -35,13 +35,29 @@ fn validate(patch: &mut Row) -> Result<()> {
 }
 
 /// Saves an activity. With `follow_up`, the task is saved with it or neither is.
+#[cfg(test)]
 pub fn save(
+    db: &mut Connection,
+    id: Option<String>,
+    patch: Row,
+    expected: Option<i64>,
+    follow_up: Option<Row>,
+) -> Result<Receipt> {
+    save_as(db, id, patch, expected, follow_up, false)
+}
+
+/// `save`, for a new activity Nura prefilled, such as a plan comparison saved from its card: the step is
+/// labelled "Nura", and the Plan comparison type is made in the same step when the vault has none, so
+/// nothing is written before Save and one undo takes both back (Nura assistant spec §7.6).
+pub fn save_as(
     db: &mut Connection,
     id: Option<String>,
     mut patch: Row,
     expected: Option<i64>,
     follow_up: Option<Row>,
+    nura: bool,
 ) -> Result<Receipt> {
+    let nura = nura && id.is_none();
     let before = match &id {
         Some(id) => {
             let before = live(db, "activity", id)?;
@@ -55,7 +71,11 @@ pub fn save(
         }
     };
     validate(&mut patch)?;
-    if let Some(kind) = patch.get("type_id").and_then(Value::as_str) {
+    // The Plan comparison type may not exist yet; it is made below, in the same step.
+    let comparison = nura
+        && patch.get("type_id").and_then(Value::as_str) == Some(super::cms::compare::ACTIVITY_TYPE)
+        && super::cms::compare::activity_type_id(db)?.is_none();
+    if let Some(kind) = patch.get("type_id").and_then(Value::as_str).filter(|_| !comparison) {
         match live(db, "activity_type", kind) {
             Ok(kind) if kind["active"] == 1 => {}
             _ => return invalid("type_id", Reason::NotAllowed),
@@ -63,11 +83,16 @@ pub fn save(
     }
     check_links(db, &patch, &before)?;
     let label = match (&id, &follow_up) {
+        _ if nura => "Nura",
         (Some(_), _) => "Edit activity",
         (None, None) => "Log activity",
         (None, Some(_)) => "Log activity and follow-up",
     };
     let batch = Batch::begin(db, label)?;
+    if comparison {
+        let kind = super::cms::compare::activity_type(&batch)?;
+        patch.insert("type_id".into(), kind.into());
+    }
     let id = match id {
         Some(id) => {
             batch.update("activity", &id, &patch, expected)?;
@@ -220,8 +245,9 @@ pub async fn activity_save(
     patch: Row,
     expected: Option<i64>,
     follow_up: Option<Row>,
+    nura: Option<bool>,
 ) -> Result<Receipt> {
-    write(&shared, move |db| save(db, id, patch, expected, follow_up)).await
+    write(&shared, move |db| save_as(db, id, patch, expected, follow_up, nura.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -404,5 +430,34 @@ mod tests {
         assert_eq!(delete(&mut db, &id).unwrap_err(), AppError::NotFound);
         undo(&mut db, &batch).unwrap();
         assert!(get(&db, &id).is_ok());
+    }
+
+    #[test]
+    fn a_comparison_nura_prefilled_makes_its_type_in_the_same_nura_step_and_undo_takes_both() {
+        let mut db = memory();
+        let who = customer(&mut db, "Synthetic Compared");
+        let types = |db: &Connection| {
+            count(db, "SELECT count(*) FROM activity_type WHERE deleted_at IS NULL", []).unwrap()
+        };
+        let before = types(&db);
+        let patch = row! {
+            "type_id" => super::super::cms::compare::ACTIVITY_TYPE, "date" => "2026-12-05",
+            "notes" => "Preparation only, not discussed with the client.", "customer_id" => who,
+        };
+        // Without Nura's flag, a missing type is refused as before.
+        assert!(save(&mut db, None, patch.clone(), None, None).is_err());
+        let receipt = save_as(&mut db, None, patch, None, None, true).unwrap();
+        let labels: Vec<String> = db
+            .prepare("SELECT DISTINCT label FROM change WHERE batch = ?1")
+            .unwrap()
+            .query_map([&receipt.batch], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(labels, ["Nura"]);
+        assert_eq!(types(&db), before + 1);
+        undo(&mut db, &receipt.batch).unwrap();
+        assert_eq!(types(&db), before);
+        assert_eq!(count(&db, "SELECT count(*) FROM activity WHERE deleted_at IS NULL", []).unwrap(), 0);
     }
 }

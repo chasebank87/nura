@@ -133,10 +133,19 @@ pub async fn write<T: Send + 'static>(
     shared: &App<'_>,
     work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    write_in(shared, move |db, _| work(db)).await
+}
+
+/// `write`, with the app folder that holds the vault, for work that also reads a file beside it.
+pub async fn write_in<T: Send + 'static>(
+    shared: &App<'_>,
+    work: impl FnOnce(&mut Connection, &std::path::Path) -> Result<T> + Send + 'static,
+) -> Result<T> {
     blocking(shared, move |s, _| {
         let mut vault = s.vault();
+        let root = vault.root().to_path_buf();
         let db = vault.require_open_mut()?;
-        let out = work(db)?;
+        let out = work(db, &root)?;
         crate::reminders::sync(db, false);
         // The worker seals the change for iCloud, if sync is on.
         crate::sync::worker::poke();

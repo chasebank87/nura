@@ -1,11 +1,14 @@
 <script lang="ts">
   import { href, percent, show, type Figure, type Request } from "./api";
   // The same values as a chart. Each one opens its records.
-  let { figures, request, heading, name }: { figures: Figure[]; request: Request; heading: string; name: string } = $props();
-  const titles: Record<string, string> = {
+  // `columns` names a column for this table only, such as a year.
+  let { figures, request, heading, name, columns = {} }: { figures: Figure[]; request: Request; heading: string; name: string; columns?: Record<string, string> } = $props();
+  const named: Record<string, string> = {
     started: "Started", ended: "Ended", in_force: "In force", commission: "Expected commission", residual: "Expected residual",
     event_cost: "Cost", event_policies: "Policies", event_commission: "Expected commission", event_residual: "Expected monthly residual", event_ratio: "Commission per $1 of cost",
+    sold: "Policies sold", sold_commission: "Expected commission", first_residual: "Monthly residual at start",
   };
+  const titles = $derived({ ...named, ...columns });
   const measures = $derived([...new Set(figures.map((f) => f.measure))]);
   const rows = $derived([...new Map(figures.map((f) => [f.group || f.key, f])).entries()]);
   const of = (row: string, measure: string) => figures.find((f) => (f.group || f.key) === row && f.measure === measure);

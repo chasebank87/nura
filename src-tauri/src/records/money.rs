@@ -64,6 +64,11 @@ impl Policy {
         self.effective.map(|start| start <= day && self.end.is_none_or(|end| end >= start))
     }
 
+    /// Started, or active and set to start on a day still to come. None when the effective date is missing.
+    pub fn starts(&self) -> Option<bool> {
+        self.started(self.effective.unwrap_or(NaiveDate::MAX))
+    }
+
     pub fn residual_in(&self, day: NaiveDate) -> Option<i64> {
         let month = day.format("%Y-%m").to_string();
         self.residuals.iter().rev().find(|(from, _)| *from <= month).and_then(|(_, amount)| *amount)
@@ -248,6 +253,43 @@ pub fn ended(policies: &[Policy], from: NaiveDate, to: NaiveDate, today: NaiveDa
             Some(true) if no_end => total.undated(p),
             _ => {}
         }
+    }
+    total
+}
+
+/// Commission of policies that have started or are set to start, whenever that is. Unlike `commission`, a
+/// policy that starts next year counts now. A later cancellation does not take it away.
+pub fn sold_commission(policies: &[Policy]) -> Total {
+    let mut total = Total::new("sold_commission", STARTED, None, None);
+    for p in policies {
+        match p.starts() {
+            None => total.undated(p),
+            Some(true) => total.add_maybe_estimated(p, p.commission_or_estimate()),
+            Some(false) => {}
+        }
+    }
+    total
+}
+
+/// The monthly residual of each policy that has started or is set to start, in the month it starts.
+pub fn first_residual(policies: &[Policy]) -> Total {
+    let mut total = Total::new("first_residual", STARTED, None, None);
+    for p in policies {
+        match (p.starts(), p.effective) {
+            (Some(true), Some(start)) => total.add_maybe_estimated(p, p.residual_or_estimate(start)),
+            (Some(false), _) => {}
+            _ => total.undated(p),
+        }
+    }
+    total
+}
+
+/// Commission of scheduled policies: active, with an effective date after `today`. `commission` counts them
+/// once they start.
+pub fn scheduled(policies: &[Policy], today: NaiveDate) -> Total {
+    let mut total = Total::new("scheduled", &["active"], None, None);
+    for p in policies.iter().filter(|p| p.state(today) == "scheduled") {
+        total.add_maybe_estimated(p, p.commission_or_estimate());
     }
     total
 }
@@ -555,6 +597,53 @@ mod tests {
         let t = ended(&all, d("2026-06-01"), today, today);
         assert_eq!((&t.policy_ids, t.undated), (&vec![all[1].id.clone()], 2), "a last day today is not over");
         assert_eq!(ended(&all, d("2026-06-01"), today, d("2026-06-11")).policy_ids.len(), 2);
+    }
+
+    #[test]
+    fn a_policy_set_to_start_counts_before_its_effective_date() {
+        let mut scheduled = policy("active", "2027-01-01", "");
+        scheduled.residuals.push(("2027-02".into(), Some(1300)));
+        let mut cancelled_first = policy("cancelled", "2027-01-01", "2026-12-20");
+        cancelled_first.ever_active = true;
+        let mut never = policy("cancelled", "2027-01-01", "");
+        never.ever_active = false;
+        let mut guessed = policy("active", "2027-01-01", "");
+        guessed.id = "guessed".into();
+        (guessed.commission, guessed.residuals) = (None, vec![]);
+        (guessed.commission_stand_in, guessed.residual_stand_in) = (Some(400), Some(40));
+        let all = [
+            scheduled.clone(),
+            policy("ended", "2025-01-01", "2025-06-30"),
+            cancelled_first,
+            never,
+            policy("pending", "2027-01-01", ""),
+            guessed.clone(),
+        ];
+        assert_eq!(scheduled.starts(), Some(true));
+        assert_eq!(policy("active", "", "").starts(), None);
+        let today = d("2026-12-06");
+        assert_eq!(commission(&all, d("2027-01-01"), d("2027-01-31"), today).cents, 0, "commission waits");
+        let c = sold_commission(&all);
+        assert_eq!(
+            (c.cents, c.policy_ids.len(), c.estimated_ids.clone()),
+            (2400, 3, vec![guessed.id.clone()])
+        );
+        let r = first_residual(&all);
+        assert_eq!((r.cents, r.policy_ids.len(), r.estimated), (2040, 3, 1), "the amount of the first month");
+        let mut undated = policy("active", "", "");
+        undated.id = "undated".into();
+        assert_eq!(first_residual(&[undated.clone()]).undated_ids, [undated.id.clone()]);
+        assert_eq!(sold_commission(&[undated]).undated, 1);
+    }
+
+    #[test]
+    fn scheduled_commission_waits_for_the_start_and_leaves_pending_out() {
+        let today = d("2026-12-06");
+        let later = policy("active", "2027-01-01", "");
+        let all = [later.clone(), policy("active", "2026-12-06", ""), policy("pending", "2027-01-01", "")];
+        let t = scheduled(&all, today);
+        assert_eq!((t.cents, t.policy_ids.clone()), (1000, vec![later.id]));
+        assert_eq!(scheduled(&all, d("2027-01-01")).cents, 0, "it has started");
     }
 
     #[test]

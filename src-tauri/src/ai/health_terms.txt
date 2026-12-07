@@ -1,0 +1,117 @@
+# Health and Medicaid words the redactor blocks in a conversation about a client, and warns about in one
+# that isn't (Nura assistant spec §4.6 rule 6). One lowercase term per line; a term may be several words.
+# Plan benefit words (dental, vision, hearing, OTC, fitness, MOOP, premium, Part B reduction) are not health
+# details and must not be here. A test checks that.
+# Medicaid and help paying
+medicaid
+extra help
+low income subsidy
+dual eligible
+dual eligibility
+duals
+d snp
+dsnp
+c snp
+i snp
+qmb
+slmb
+ssi
+disability
+disabled
+# Treatments and care
+dialysis
+insulin
+chemo
+chemotherapy
+radiation therapy
+transplant
+surgery
+hospice
+nursing home
+skilled nursing
+home health
+oxygen
+wheelchair
+rehab
+rehabilitation
+infusion
+# Conditions and diagnoses
+diagnosis
+diagnosed
+chronic
+diabetes
+diabetic
+cancer
+tumor
+leukemia
+lymphoma
+dementia
+alzheimer
+alzheimers
+parkinson
+parkinsons
+stroke
+heart failure
+heart attack
+heart disease
+cardiac
+copd
+emphysema
+asthma
+kidney disease
+kidney failure
+esrd
+renal
+liver disease
+cirrhosis
+hepatitis
+hiv
+arthritis
+osteoporosis
+multiple sclerosis
+als
+epilepsy
+seizures
+depression
+anxiety
+bipolar
+schizophrenia
+mental illness
+substance use
+addiction
+alcoholism
+pregnant
+pregnancy
+obesity
+hypertension
+high blood pressure
+cholesterol
+blind
+deaf
+amputation
+# Common drug names
+metformin
+ozempic
+wegovy
+mounjaro
+jardiance
+trulicity
+eliquis
+xarelto
+warfarin
+lipitor
+atorvastatin
+statin
+lisinopril
+amlodipine
+humira
+enbrel
+keytruda
+entresto
+farxiga
+januvia
+levothyroxine
+gabapentin
+opioid
+opioids
+oxycodone

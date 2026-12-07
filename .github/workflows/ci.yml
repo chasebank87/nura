@@ -25,7 +25,8 @@ jobs:
           - { name: vision 1, id: vision-1, args: vision 1 }
           - { name: vision 2, id: vision-2, args: vision 2 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    # The Intel runners build and test at about half the speed. With the assistant's tests, a cold run passed 40 minutes.
+    timeout-minutes: 75
     env:
       # How the vision tests are split: into parts (jobs), and processes at once in each part.
       TEST_PARTS: --parts 2 --procs 3

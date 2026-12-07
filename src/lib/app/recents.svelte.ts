@@ -16,6 +16,13 @@ class Memory {
   #unread = new Set<Which>();
   /** What each list held in the vault when this window last read or wrote it. */
   #stored: Record<Which, Visit[]> = { recent: [], pins: [] };
+  /** A record page opened from a Nura button. Its visit isn't recorded (tools.md §5.7, `no_visit`). */
+  #skip: RecordRef | null = null;
+
+  /** The next arrival at this record, from a button in the Nura panel, leaves Recents alone. */
+  skipVisit(href: string) {
+    this.#skip = recordAt(href);
+  }
 
   constructor() {
     // Moving records to Trash or removing them for good takes them out of the stored lists, so the lists on screen catch up.
@@ -56,6 +63,10 @@ class Memory {
     // The page may finish loading before or after the address is noted, so this checks the address itself.
     const at = recordAt(location.pathname);
     if (at?.kind === ref.kind && at.id === ref.id) this.here = { ...ref, name, customer: record.customer };
+    if (this.#skip?.kind === ref.kind && this.#skip.id === ref.id) {
+      this.#skip = null;
+      return;
+    }
     await this.load();
     this.#set("recent", addVisit(this.recent, { ...ref, name, at: Date.now() }));
     this.#set("pins", rename(this.pins, ref, name));

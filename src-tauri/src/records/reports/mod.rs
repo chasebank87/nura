@@ -1,5 +1,7 @@
 //! Reports. Every figure names its formula and period, and lists the records it counted and left out.
 
+pub mod email;
+mod enrollment;
 pub mod export;
 mod figures;
 mod funnel;
@@ -30,6 +32,8 @@ pub enum Name {
     Funnel,
     Retention,
     Events,
+    Aep,
+    Oep,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,7 +49,7 @@ pub enum GroupBy {
 pub enum Standing {
     InForce,
     Pending,
-    Active,
+    Scheduled,
     Cancelled,
     Ended,
 }
@@ -259,6 +263,9 @@ fn left_label(reason: &str) -> &'static str {
         "undated" => "without a date it needs",
         "missing" => "with an amount missing",
         "unknown_start" => "with an unknown start date",
+        "no_sale_date" => "without a sale date",
+        "no_effective_date" => "without an effective date",
+        "sold_later" => "with a sale date still to come",
         _ => "with an unknown Client date",
     }
 }
@@ -269,6 +276,9 @@ fn formula_name(formula: &str) -> &'static str {
         "customers" => "Customers by status",
         "in_force" => "Policies in force",
         "pending" => "Pending policies",
+        "scheduled" => "Scheduled policies",
+        "uncovered_clients" => "Clients with no coverage today",
+        "scheduled_commission" => "Scheduled commission",
         "run_rate" => "Monthly residual in force",
         "commission" => "Expected commission",
         "residual" => "Expected residual",
@@ -277,7 +287,7 @@ fn formula_name(formula: &str) -> &'static str {
         "ended" => "Policies ended",
         "mix_in_force" => "Mix of policies in force",
         "mix_pending" => "Mix of pending policies",
-        "mix_active" => "Mix of active policies",
+        "mix_scheduled" => "Mix of scheduled policies",
         "mix_cancelled" => "Mix of cancelled policies",
         "mix_ended" => "Mix of ended policies",
         "entered" => "Entered a status",
@@ -291,6 +301,12 @@ fn formula_name(formula: &str) -> &'static str {
         "event_commission" => "Expected commission from events",
         "event_residual" => "Expected residual from events",
         "event_ratio" => "Commission for each dollar of cost",
+        "aep_sold" => "Policies sold in the AEP",
+        "oep_sold" => "Policies sold in the OEP",
+        "sold_state" => "Where the period's policies stand",
+        "sold_commission" => "Expected commission of the period's sales",
+        "sold_pipeline" => "Pending commission of the period's sales",
+        "first_residual" => "Monthly residual at start",
         _ => "",
     }
 }
@@ -300,9 +316,18 @@ fn how(formula: &str) -> &'static str {
     match formula {
         "customers" => "Customers who have this status today.",
         "in_force" => {
-            "Policies that started on or before the day and whose last day had not passed. An open end date counts only while the policy is active."
+            "Policies that started on or before the day and whose last day had not passed. An open end date counts only while the policy is active. In force means covered on the day, whatever the status, so a cancelled policy counts until its last day."
         }
-        "pending" => "Policies whose status is Pending today.",
+        "pending" => "Policies whose status is Pending today. They are sold but not yet marked approved.",
+        "scheduled" => {
+            "Policies marked Active whose effective date is still to come. They are approved and start later."
+        }
+        "uncovered_clients" => {
+            "Customers whose status is Client but who have no policy in force today, and none whose coverage is unknown. Nura makes a customer a Client when a policy comes into force, so these got the status by hand or from an import. A pinned status is left out."
+        }
+        "scheduled_commission" => {
+            "The expected commission of every scheduled policy, added up. It moves into Expected commission once the policy starts."
+        }
         "run_rate" => "The expected monthly residual of each policy in force on the day, added up.",
         "commission" => {
             "The expected commission of each started policy whose effective date is in the period, added up. A later cancellation does not take it away."
@@ -319,8 +344,8 @@ fn how(formula: &str) -> &'static str {
         "mix_pending" => {
             "Policies that are Pending today with a sale date in the period, by group. Shares are of these policies only."
         }
-        "mix_active" => {
-            "Policies that are Active today with an effective date in the period, by group. Shares are of these policies only."
+        "mix_scheduled" => {
+            "Policies that are Scheduled today with a sale date in the period, by group. Shares are of these policies only."
         }
         "mix_cancelled" => {
             "Policies that are Cancelled today with a last day in the period, by group. Shares are of these policies only."
@@ -353,6 +378,24 @@ fn how(formula: &str) -> &'static str {
             "The expected monthly residual of policies in force today, counted once under their main event."
         }
         "event_ratio" => "Expected commission for each dollar of recorded cost.",
+        "aep_sold" => {
+            "Policies sold from October 15 to December 7 that take effect January 1 of the next year, whatever their status now. While the period is open, the comparison is with the year before up to the same day. The year before is counted with its policies as they stand today."
+        }
+        "oep_sold" => {
+            "Policies sold from January 1 to March 31, whatever their status or effective date now. While the period is open, the comparison is with the year before up to the same day. The year before is counted with its policies as they stand today."
+        }
+        "sold_state" => {
+            "The period's policies by where they stand today. Pending is sold but not yet marked approved. Scheduled is approved and starts later. In force is covered today, whatever the status. Cancelled and Ended hold the rest by status, including an active policy whose last day has passed. An active policy without the date it needs is left out of In force. Shares are of the policies sold."
+        }
+        "sold_commission" => {
+            "The expected commission of each of the period's policies that has started or is set to start, added up, including those that start later. A later cancellation does not take it away. Pending policies are in Pending commission instead. The year before is counted with its policies as they stand today."
+        }
+        "sold_pipeline" => {
+            "The expected commission of each of the period's policies that is Pending today, added up. It is in no other total here."
+        }
+        "first_residual" => {
+            "The expected monthly residual of each of the period's policies that has started or is set to start, for the month it starts, added up. The year before is counted with its policies as they stand today."
+        }
         _ => "",
     }
 }
@@ -380,6 +423,8 @@ pub fn run(db: &Connection, request: &Request, today: NaiveDate) -> Result<Repor
         Name::Funnel => funnel::funnel(db, period)?,
         Name::Retention => figures::retention(db, period)?,
         Name::Events => figures::events(db, period)?,
+        Name::Aep => enrollment::report(db, enrollment::Season::Aep, period)?,
+        Name::Oep => enrollment::report(db, enrollment::Season::Oep, period)?,
     };
     Ok(Report {
         from: period.from.to_string(),
@@ -500,6 +545,13 @@ pub mod tests {
         policy(&mut db, &ann, "ended", "2025-01-01", "2026-03-01");
         for name in [Name::Overview, Name::Trends, Name::Mix, Name::Funnel, Name::Retention, Name::Events] {
             let report = report(&db, name, "2026-01-01", "2026-12-31", "2026-06-10");
+            assert!(!report.figures.is_empty() || name == Name::Events, "{name:?}");
+            reproduces(&report);
+        }
+        for (name, from, to) in
+            [(Name::Aep, "2025-10-15", "2025-12-07"), (Name::Oep, "2026-01-01", "2026-03-31")]
+        {
+            let report = report(&db, name, from, to, "2026-06-10");
             assert!(!report.figures.is_empty() || name == Name::Events, "{name:?}");
             reproduces(&report);
         }
