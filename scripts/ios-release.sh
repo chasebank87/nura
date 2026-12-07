@@ -68,6 +68,14 @@ archive="$repo/src-tauri/gen/apple/build/nura_iOS.xcarchive"
 fail() { echo "ios-release: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
+# A cargo from Homebrew's rust formula can come before rustup's on PATH, and it has no iOS standard library,
+# so the build fails with "can't find crate for `core`". rustup's own cargo and rustc sit next to rustup.
+rustup_bin="$(command -v rustup)" || fail "rustup isn't installed"
+rustup_bin="$(dirname "$(realpath "$rustup_bin")")"
+[[ -x "$rustup_bin/cargo" && -x "$rustup_bin/rustc" ]] || fail "rustup's cargo and rustc aren't in $rustup_bin"
+export PATH="$rustup_bin:$PATH"
+[[ -d "$(rustc --print target-libdir --target aarch64-apple-ios)" ]] || fail "the aarch64-apple-ios target is missing. Run: rustup target add aarch64-apple-ios"
+
 key_id="$(tr -d ' \n' < "$asc_dir/key_id")"
 issuer="$(tr -d ' \n' < "$asc_dir/issuer_id")"
 [[ -f "$asc_dir/private_keys/AuthKey_$key_id.p8" ]] || fail "no API key file in $asc_dir/private_keys"

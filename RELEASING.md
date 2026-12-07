@@ -163,6 +163,8 @@ scripts/ios-release.sh --no-upload  # stop after the checks
 
 The script needs, on this Mac:
 
+- rustup with the `aarch64-apple-ios` target. The script puts rustup's `cargo` and `rustc` first on
+  PATH, because Homebrew's `rust` formula has no iOS standard library.
 - The App Store Connect API key: `~/.appstoreconnect/key_id`, `issuer_id` and
   `private_keys/AuthKey_<key id>.p8`. It makes the API tokens with
   `altool --generate-jwt` and never prints the issuer id.
