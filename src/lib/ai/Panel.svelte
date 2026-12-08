@@ -18,14 +18,14 @@
   import { encode, fromAttrs, MARKER, type Marked } from "./provenance";
   import SetList from "./SetList.svelte";
 
-  type Delta = { conversation: string; seq: number; text: string; done: boolean; failure: string | null };
+  type Delta = { conversation: string; turn: string; seq: number; text: string; done: boolean; failure: string | null };
+  type Whole = { turn: string; seq: number; text: string; done: boolean };
   let { mode }: { mode: Mode } = $props();
   const uid = $props.id();
 
   let view = $state.raw<View | null>(null);
   let live = $state("");
   let seq = 0;
-  let turn = "";
   /** When the last delta came, for the fallback read. */
   let heard = 0;
   let announced = $state("");
@@ -69,7 +69,7 @@
     panel.stopped = null;
     live = "";
     seq = 0;
-    turn = at;
+    panel.turn = at;
     void load(conversation);
     // Deltas from before this point were missed; a turn that already ended sends no more.
     void catchUp(conversation);
@@ -77,19 +77,31 @@
 
   /** Reads the turn so far, for deltas this panel missed: before Send returned, or while it was closed. */
   async function catchUp(conversation: string) {
-    const whole = await call<{ seq: number; text: string; done: boolean } | null>("ai_turn", { conversation }).catch(() => null);
+    const whole = await call<Whole | null>("ai_turn", { conversation }).catch(() => null);
     if (panel.streaming !== conversation) return;
     heard = Date.now();
-    // The turn's thread may not have started yet; its deltas will come.
-    if (!whole) return;
+    // The turn's thread may not have started yet; its deltas will come. The turn before it is not this one.
+    if (!whole || !mine(whole.turn)) return;
     if (whole.seq > seq) { seq = whole.seq; live = whole.text; }
     if (whole.done) void finished(conversation);
   }
 
+  /** Whether a delta or a read belongs to the turn this panel shows. Before a turn is known, any does. */
+  const mine = (of: string) => !panel.turn || !of || of === panel.turn;
+
+  /** The streamed text stays on screen until the stored answer has replaced it, so an answer never blinks out. */
   async function finished(conversation: string) {
-    panel.streaming = null;
-    live = "";
+    const turn = panel.turn;
     await load(conversation);
+    // The answer is stored before the turn ends. If this read still missed it, read once more.
+    if (turn && !view?.messages.some((m) => m.turn === turn && m.role === "assistant")) {
+      await new Promise((r) => setTimeout(r, 300));
+      await load(conversation);
+    }
+    if (panel.streaming === conversation && panel.turn === turn) {
+      panel.streaming = null;
+      live = "";
+    }
     const last = view?.messages.findLast((m) => m.role === "assistant");
     const text = last ? announcer.done(turn || last.turn, [plainOf(last.blocks), last.notice?.copy ?? ""].filter(Boolean).join(" ")) : null;
     // A changed string is what the live region reads, once.
@@ -98,7 +110,7 @@
 
   onMount(() => {
     const stop = listen<Delta>("nura-ai", async ({ payload }) => {
-      if (payload.conversation !== panel.streaming) return;
+      if (payload.conversation !== panel.streaming || !mine(payload.turn)) return;
       heard = Date.now();
       if (payload.seq <= seq) return;
       if (payload.seq !== seq + 1) return void catchUp(payload.conversation);

@@ -567,6 +567,8 @@ pub fn call(t: &dyn Transport, id: u64, route: Route) -> std::result::Result<Val
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Delta {
     pub conversation: String,
+    /// The turn it belongs to, as in `TurnView`.
+    pub turn: String,
     /// Counts up from 1 in each turn. A gap tells the page to read the turn with `ai_turn`.
     pub seq: u64,
     pub text: String,
@@ -577,6 +579,8 @@ pub struct Delta {
 /// A whole turn so far, for a page that missed a delta.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct TurnView {
+    /// The turn this is, as `ai_send` returned it, so the page never takes another turn's text for its own.
+    pub turn: String,
     pub seq: u64,
     pub text: String,
     pub done: bool,
@@ -608,6 +612,7 @@ fn advance(conversation: &str, id: u64, text: &str, end: Option<Option<Failure>>
     }
     Some(Delta {
         conversation: conversation.to_owned(),
+        turn: view.turn.clone(),
         seq: view.seq,
         text: text.to_owned(),
         done: view.done,
@@ -648,11 +653,29 @@ pub fn start(
 /// Registers a turn that the agent loop runs on its own thread, over several calls. A new turn in the same
 /// conversation cancels the one before. `transport` gets `cancel` with `id` when the turn is cancelled, for
 /// a lock or a new turn.
-pub fn begin(conversation: &str, id: u64, transport: Arc<dyn Transport>) {
-    let before = turns().insert(conversation.to_owned(), Turn { id, transport, view: TurnView::default() });
+pub fn begin(conversation: &str, id: u64, turn: &str, transport: Arc<dyn Transport>) {
+    let view = TurnView { turn: turn.to_owned(), ..TurnView::default() };
+    let before = turns().insert(conversation.to_owned(), Turn { id, transport, view });
     if let Some(before) = before.filter(|b| !b.view.done) {
         before.transport.cancel(before.id);
     }
+}
+
+/// A turn whose thread hasn't started yet. It sends nothing, and the thread's `begin` replaces it.
+struct Starting;
+
+impl Transport for Starting {
+    fn send(&self, _: u64, _: Route, _: &mut dyn FnMut(&[u8])) -> std::result::Result<Reply, Failure> {
+        Err(Failure::Cancelled)
+    }
+    fn cancel(&self, _: u64) {}
+}
+
+/// Marks a conversation's next turn as on its way, before the command that starts it returns. Until the
+/// turn's thread registers, `ai_turn` would otherwise hand the page the turn before it, already done, and
+/// the page would end the new answer before it began. A running turn is cancelled, as `begin` does.
+pub fn reserve(conversation: &str, turn: &str) {
+    begin(conversation, next_id(), turn, Arc::new(Starting));
 }
 
 /// Adds answer text to a turn the agent runs, and returns the delta for the page.

@@ -533,14 +533,19 @@ pub fn run<D: Db>(
     turn: &str,
     redactions: BTreeMap<&'static str, u32>,
 ) -> End {
-    guarded(env, conversation, |guard| turn_loop(env, guard, conversation, turn, redactions))
+    guarded(env, conversation, turn, |guard| turn_loop(env, guard, conversation, turn, redactions))
 }
 
 /// Runs `work` as the conversation's turn: Stop cancels it, and the page hears when it ends.
-fn guarded<D: Db>(env: &Env<D>, conversation: &str, work: impl FnOnce(&Arc<Guard>) -> End) -> End {
+fn guarded<D: Db>(
+    env: &Env<D>,
+    conversation: &str,
+    turn: &str,
+    work: impl FnOnce(&Arc<Guard>) -> End,
+) -> End {
     let id = transport::next_id();
     let guard = Arc::new(Guard::new(Arc::clone(&env.transport), id));
-    transport::begin(conversation, id, Arc::clone(&guard) as Arc<dyn Transport>);
+    transport::begin(conversation, id, turn, Arc::clone(&guard) as Arc<dyn Transport>);
     let end = work(&guard);
     let failure = match end {
         End::Discarded => Some(Failure::Cancelled),
@@ -1312,9 +1317,11 @@ pub fn search(
 /// Sends a confirmed web search in a request of its own, stores its cited results as the call's answer,
 /// and carries the turn on. A search that fails ends the turn with its notice, and the call goes unanswered.
 pub fn research<D: Db>(env: &Env<D>, conversation: &str, search: &Search) -> End {
-    guarded(env, conversation, |guard| match searched(env, guard, conversation, search) {
-        Ok(()) => turn_loop(env, guard, conversation, &search.waiting.turn, BTreeMap::new()),
-        Err(end) => end,
+    guarded(env, conversation, &search.waiting.turn, |guard| {
+        match searched(env, guard, conversation, search) {
+            Ok(()) => turn_loop(env, guard, conversation, &search.waiting.turn, BTreeMap::new()),
+            Err(end) => end,
+        }
     })
 }
 
@@ -1608,6 +1615,7 @@ pub async fn ai_send(app: tauri::AppHandle, shared: App<'_>, message: Message) -
     })
     .await?;
     if let Submitted::Started { conversation, turn } = &submitted {
+        transport::reserve(conversation, turn);
         spawn(Arc::clone(&shared), app, conversation.clone(), turn.clone(), counts);
     }
     Ok(submitted)
@@ -1653,6 +1661,7 @@ pub async fn ai_confirm(
     })
     .await?;
     if let Some(turn) = &turn {
+        transport::reserve(&conversation, turn);
         spawn(Arc::clone(&shared), app, conversation, turn.clone(), BTreeMap::new());
     }
     Ok(turn)
@@ -1703,6 +1712,7 @@ pub async fn ai_research(
     }
     let marked = Searching(conversation.clone());
     let turn = found.waiting.turn.clone();
+    transport::reserve(&conversation, &turn);
     spawn_with(Arc::clone(&shared), app, move |env| {
         let _marked = marked;
         research(env, &conversation, &found);

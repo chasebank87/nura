@@ -29,6 +29,8 @@ class Panel {
   enabled = $state<boolean | null>(null);
   /** The conversation whose answer is streaming. */
   streaming = $state<string | null>(null);
+  /** The turn that is streaming, as `ai_send` returned it. Deltas and reads of any other turn are ignored. */
+  turn = "";
   /** A conversation whose answer the lock stopped. */
   stopped = $state<string | null>(null);
   problem = $state("");
