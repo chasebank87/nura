@@ -407,6 +407,7 @@ fn a_turn_streams_on_its_own_thread_and_can_be_read_again() {
     let seen = seen.lock().unwrap().clone();
     let delta = |seq, text: &str, done| Delta {
         conversation: "c-turn".into(),
+        turn: String::new(),
         seq,
         text: text.into(),
         done,
@@ -415,13 +416,13 @@ fn a_turn_streams_on_its_own_thread_and_can_be_read_again() {
     assert_eq!(seen, [delta(1, "Thirty-two ", false), delta(2, "clients.", false), delta(3, "", true)]);
     assert_eq!(
         view("c-turn"),
-        Some(TurnView { seq: 3, text: "Thirty-two clients.".into(), done: true, failure: None })
+        Some(TurnView { seq: 3, text: "Thirty-two clients.".into(), done: true, ..TurnView::default() })
     );
     assert_eq!(view("c-none"), None);
     let event = serde_json::to_value(&seen[0]).unwrap();
     assert_eq!(
         event,
-        json!({ "conversation": "c-turn", "seq": 1, "text": "Thirty-two ", "done": false, "failure": null })
+        json!({ "conversation": "c-turn", "turn": "", "seq": 1, "text": "Thirty-two ", "done": false, "failure": null })
     );
 }
 
@@ -476,4 +477,37 @@ fn a_new_turn_cancels_the_one_before_and_cancel_all_stops_every_turn() {
     assert!(!other.is_cancelled(8));
     assert_eq!(view("c-done"), None, "a finished turn is forgotten");
     assert!(view("c-all").is_some(), "a running turn stays until its thread ends");
+}
+
+#[test]
+fn a_reserved_turn_never_shows_the_page_the_turn_before_it() {
+    let _serial = one_at_a_time();
+    // The last answer in this conversation finished.
+    let before = TurnView {
+        turn: "t-before".into(),
+        seq: 9,
+        text: "The answer before.".into(),
+        done: true,
+        failure: None,
+    };
+    turns().insert("c-next".into(), Turn { id: 41, transport: Arc::new(Fake::default()), view: before });
+    // Send returns before the new turn's thread starts. Reading the turn then must not say "done".
+    reserve("c-next", "t-next");
+    let read = view("c-next").unwrap();
+    assert_eq!((read.turn.as_str(), read.seq, read.text.as_str(), read.done), ("t-next", 0, "", false));
+    // The thread registers and streams the new answer from seq 1.
+    let running = Arc::new(Fake::default());
+    let id = u64::MAX - 3;
+    begin("c-next", id, "t-next", Arc::clone(&running) as Arc<dyn Transport>);
+    assert_eq!(say("c-next", id, "New").map(|d| (d.turn, d.seq, d.done)), Some(("t-next".into(), 1, false)));
+    assert_eq!(finish("c-next", id, None).map(|d| (d.seq, d.done)), Some((2, true)));
+    assert!(!running.is_cancelled(id));
+    // A running turn is cancelled by the reservation, as a new turn cancels it.
+    let busy = Arc::new(Fake::default());
+    turns().insert(
+        "c-busy".into(),
+        Turn { id: 43, transport: Arc::clone(&busy) as Arc<dyn Transport>, view: TurnView::default() },
+    );
+    reserve("c-busy", "t-busy");
+    assert!(busy.is_cancelled(43));
 }
