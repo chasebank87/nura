@@ -748,6 +748,8 @@ pub enum Status {
 pub enum Standing {
     InForce,
     Pending,
+    /// Active, with an effective date still to come.
+    Scheduled,
     Active,
     Cancelled,
     Ended,

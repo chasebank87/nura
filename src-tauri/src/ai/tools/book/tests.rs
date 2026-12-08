@@ -922,6 +922,8 @@ fn every_call() -> Vec<(&'static str, Value)> {
         ("event_performance", json!({ "from": "2026-11", "to": "2026-12", "by": "event_kind" })),
         ("event_performance", json!({ "from": "2026-11", "to": "2026-12", "by": "weekday" })),
         ("book_areas", json!({})),
+        ("enrollment_sales", json!({ "season": "aep", "by": "carrier" })),
+        ("enrollment_sales", json!({ "season": "oep", "year": 2026, "by": "plan_category" })),
     ]
 }
 
@@ -1010,6 +1012,9 @@ fn bad_book_input_gets_a_fixed_code_and_nothing_it_sent() {
         ("book_areas", json!({ "note": canary })),
         ("event_performance", json!({ "from": "2026-11", "to": "2026-10" })),
         ("renewal_exposure", json!({ "plan_year": canary })),
+        ("enrollment_sales", json!({ "season": canary })),
+        ("enrollment_sales", json!({ "season": "aep", "by": canary })),
+        ("enrollment_sales", json!({ "season": "aep", "note": canary })),
     ] {
         let out = fresh(&mut db, name, args);
         assert_eq!(out, refused, "{name}");
@@ -1065,4 +1070,272 @@ fn a_breakdown_takes_the_standings_of_the_plan_mix() {
     assert_eq!(scheduled["status"], json!("ok"), "{scheduled}");
     let active = fresh(&mut db, "book_breakdown", json!({ "measure": "policies", "standing": "active" }));
     assert_eq!(active, json!({ "status": "error", "error": "invalid_input" }), "the mix has no Active");
+}
+
+// ---- enrollment_sales ----
+
+/// The book above with enrollment-period sales and decoys, hand counted. The copy's day is Monday
+/// 2026-11-30, inside AEP 2026 (October 15 to December 7).
+///
+/// | Group | People | Sold | Starts | Status | AEP 2026 |
+/// |---|---|---|---|---|---|
+/// | s | 30 | 2026-11-10 | 2027-01-01 | active (scheduled) | sold |
+/// | x | 15 | 2026-10-16 | 2027-01-01 | cancelled | sold |
+/// | n | 3 | 2026-05-20 | 2026-06-01 | active (in force) | no |
+/// | o | 11 | 2026-10-10 | 2027-01-01 | active | no: sold before the window |
+/// | v | 11 | 2026-11-12 | 2027-02-01 | active | no: starts in February |
+/// | q | 24 | none | 2027-01-01 | active | left out: no sale date |
+/// | r | 58 | 2026-12-03 | 2027-01-01 | active | left out: sold after the copy's day |
+/// | w | 14 | 2026-02-10 | 2026-03-01 | ended 2026-06-30 | no; OEP 2026 |
+///
+/// With the book's own groups: C's 12 pending PDPs sold 2026-11-05 have no effective date (left out), D's
+/// 12 were sold 2026-10-20 to start 2026-11-01 (not AEP), and A's 30 were sold 2025-11-15 to start
+/// 2026-01-01, so AEP 2025 had 30 by November 30. In force on the copy's day: A 30, B 15, D 12 and n 3, 60
+/// in all. So "sold this AEP" is 45, never the 60 in force.
+pub(in crate::ai) fn book_with_sales() -> Connection {
+    let mut db = book();
+    let batch = Batch::begin(&mut db, "Sales").unwrap();
+    let sold = |group, n, carrier, status, effective, end, sale, commission| Sold {
+        group,
+        n,
+        plan_type: "Medicare Advantage",
+        carrier,
+        cms_id: None,
+        plan_year: 2027,
+        status,
+        effective,
+        end,
+        sale,
+        commission,
+    };
+    for (group, n, status) in [
+        ("s", 30, "client"),
+        ("x", 15, "client"),
+        ("n", 3, "client"),
+        ("o", 11, "client"),
+        ("v", 11, "client"),
+        ("q", 24, "client"),
+        ("r", 58, "client"),
+        ("w", 14, "inactive"),
+    ] {
+        people(&batch, &PLAIN, group, n, Some(WARREN), Some("1950-03-10"), status);
+    }
+    let january = Some("2027-01-01");
+    policies(&batch, &PLAIN, sold("s", 30, "Example Health", "active", january, None, "2026-11-10", 30_000));
+    policies(&batch, &PLAIN, sold("x", 15, "Acme Mutual", "cancelled", january, None, "2026-10-16", 5_000));
+    policies(
+        &batch,
+        &PLAIN,
+        Sold {
+            plan_type: "Medicare Supplement",
+            plan_year: 2026,
+            ..sold("n", 3, "Acme Mutual", "active", Some("2026-06-01"), None, "2026-05-20", 20_000)
+        },
+    );
+    policies(&batch, &PLAIN, sold("o", 11, "Example Health", "active", january, None, "2026-10-10", 30_000));
+    policies(
+        &batch,
+        &PLAIN,
+        sold("v", 11, "Example Health", "active", Some("2027-02-01"), None, "2026-11-12", 30_000),
+    );
+    policies(&batch, &PLAIN, sold("r", 58, "Example Health", "active", january, None, "2026-12-03", 30_000));
+    policies(
+        &batch,
+        &PLAIN,
+        Sold {
+            plan_year: 2026,
+            ..sold(
+                "w",
+                14,
+                "Sample Insurance",
+                "ended",
+                Some("2026-03-01"),
+                Some("2026-06-30"),
+                "2026-02-10",
+                0,
+            )
+        },
+    );
+    for i in 0..24 {
+        batch
+            .create(
+                "policy",
+                row! {
+                    "id" => format!("pol-q{i:02}"), "customer_id" => format!("q{i:02}"), "plan_name" => PLAIN.plan,
+                    "plan_type" => "Medicare Advantage", "carrier" => "Example Health", "plan_year" => 2027,
+                    "status" => "active", "ever_active" => 1, "effective_date" => "2027-01-01", "commission" => 30_000,
+                },
+            )
+            .unwrap();
+    }
+    batch.commit(None).unwrap();
+    db
+}
+
+/// Runs a tool in a conversation and stores its result, as the turn loop does, so `figure_set` can read
+/// what the model got.
+fn step(db: &mut Connection, talk: &str, name: &str, args: Value) -> Value {
+    step_on(db, talk, name, args, NaiveDate::from_ymd_opt(2026, 12, 5).unwrap())
+}
+
+/// `step` on another day.
+fn step_on(db: &mut Connection, talk: &str, name: &str, args: Value, today: NaiveDate) -> Value {
+    let id = uuid::Uuid::new_v4().to_string();
+    let batch = Batch::begin(db, "Nura").unwrap();
+    let ctx = crate::ai::tools::Ctx::new(&batch, talk, &id, today).unwrap();
+    let out = crate::ai::tools::call(&ctx, name, args).unwrap().value().clone();
+    drop(ctx);
+    let parts = json!({ "seq": 0, "turn": "t", "parts": [{ "part": "result", "id": id, "tool": name, "result": out }] });
+    crate::records::assistant::add_message(&batch, talk, crate::records::assistant::Role::Tool, &parts, None)
+        .unwrap();
+    batch.commit(None).unwrap();
+    assert!(valid(&(tool(name).unwrap().output)(), &out), "{name}: {out:#}");
+    out
+}
+
+#[test]
+fn aep_sales_count_policies_sold_in_the_window_that_start_january_1_not_those_in_force() {
+    for restricted in [true, false] {
+        let mut db = book_with_sales();
+        if !restricted {
+            full(&db);
+        }
+        let overview = fresh(&mut db, "book_overview", json!({}));
+        assert_eq!(overview["data"]["in_force"]["value"], json!(60));
+
+        let out = fresh(&mut db, "enrollment_sales", json!({ "season": "aep", "by": "carrier" }));
+        assert_eq!((&out["status"], &out["as_of"]), (&json!("ok"), &json!({ "month": "2026-11" })), "{out}");
+        let data = &out["data"];
+        assert_eq!(
+            (&data["season"], &data["year"], &data["open"]),
+            (&json!("aep"), &json!(2026), &json!(true))
+        );
+        let (standing, total, unknown) = cells(&data["sold"]);
+        assert_eq!(total, json!(45), "s and x, never the 60 in force");
+        assert_eq!(unknown, json!(0));
+        assert_eq!(
+            standing,
+            [
+                (json!([{ "standing": "pending" }]), json!(0)),
+                (json!([{ "standing": "scheduled" }]), json!(30)),
+                (json!([{ "standing": "in_force" }]), json!(0)),
+                (json!([{ "standing": "cancelled" }]), json!(15)),
+                (json!([{ "standing": "ended" }]), json!(0)),
+            ]
+        );
+        let left = |reason: &str| data["left_out"][reason]["value"].clone();
+        assert_eq!(
+            (left("no_sale_date"), left("no_effective_date"), left("sold_later")),
+            (json!(24), json!(12), json!(58))
+        );
+        assert_eq!(data["prior"]["value"], json!(30), "AEP 2025 up to November 30");
+        let (carriers, by_total, _) = cells(&data["by"]);
+        assert_eq!(by_total, json!(45));
+        assert_eq!(
+            carriers,
+            [
+                (json!([{ "carrier": "other" }]), json!(15)),
+                (
+                    json!([{ "carrier": { "cms": { "text": "Example Health", "untrusted": true } } }]),
+                    json!(30)
+                ),
+            ]
+        );
+        assert_eq!(data["money"]["sold_commission"]["value"]["value"], json!(9750.0));
+        assert_eq!(data["money"]["pending_commission"]["value"]["value"], json!(0.0));
+    }
+}
+
+#[test]
+fn oep_sales_count_the_window_alone_and_a_closed_aep_counts_its_whole_window() {
+    let mut db = book_with_sales();
+    let oep = fresh(&mut db, "enrollment_sales", json!({ "season": "oep" }));
+    let data = &oep["data"];
+    assert_eq!((&data["year"], &data["open"]), (&json!(2026), &json!(false)));
+    let (standing, total, _) = cells(&data["sold"]);
+    assert_eq!(total, json!(14), "w, sold in February");
+    assert_eq!(standing[4], (json!([{ "standing": "ended" }]), json!(14)));
+    assert!(data.get("prior").is_none(), "nothing was sold in OEP 2025");
+
+    let aep = fresh(&mut db, "enrollment_sales", json!({ "season": "aep", "year": 2025 }));
+    let data = &aep["data"];
+    assert_eq!((&data["open"], &data["sold"]["total"]["value"]), (&json!(false), &json!(30)), "{aep}");
+    assert_eq!(data["prior"]["value"], json!(11), "I's 11, sold 2024-12-01 to start 2025-01-01");
+
+    for year in [2027, 2020] {
+        let out = fresh(&mut db, "enrollment_sales", json!({ "season": "aep", "year": year }));
+        assert_eq!(out, json!({ "status": "error", "error": "period_out_of_range" }), "{year}");
+    }
+}
+
+#[test]
+fn the_sales_figure_lists_the_policies_it_counted() {
+    let mut db = book_with_sales();
+    let talk = conversation(&mut db);
+    let out = step(&mut db, &talk, "enrollment_sales", json!({ "season": "aep" }));
+    let sold = out["data"]["sold"]["total"]["id"].as_str().unwrap().to_owned();
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": sold, "part": "counted" }));
+    assert_eq!(made["data"]["count"], json!(45), "{made}");
+    let handle = made["data"]["set"].as_str().unwrap();
+    let Target::Set(set) = HandleMap::new(&talk).resolve(&db, handle, Prefix::Set).unwrap().target else {
+        panic!()
+    };
+    let groups: BTreeSet<String> = set.members.iter().map(|m| m[4..5].to_owned()).collect();
+    assert_eq!(groups, BTreeSet::from(["s".to_owned(), "x".to_owned()]));
+
+    let later = out["data"]["left_out"]["sold_later"]["id"].as_str().unwrap().to_owned();
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": later, "part": "counted" }));
+    assert_eq!(made["data"]["count"], json!(58));
+}
+
+#[test]
+fn the_aep_is_still_open_on_its_last_day() {
+    let mut db = book_with_sales();
+    let talk = conversation(&mut db);
+    // The copy of the week of Wednesday 2026-12-09 is Monday 2026-12-07, the AEP's last day.
+    let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+    let out = step_on(&mut db, &talk, "enrollment_sales", json!({ "season": "aep" }), today);
+    let data = &out["data"];
+    assert_eq!((&data["year"], &data["open"]), (&json!(2026), &json!(true)), "{out}");
+    assert_eq!(data["sold"]["total"]["value"], json!(103), "s, x and r, sold on 2026-12-03");
+}
+
+#[test]
+fn a_sales_money_figure_lists_the_policies_it_estimated_and_left_out() {
+    let mut db = book_with_sales();
+    let talk = conversation(&mut db);
+    let out = step(&mut db, &talk, "enrollment_sales", json!({ "season": "aep" }));
+    let money = &out["data"]["money"]["sold_commission"];
+    let value = money["value"]["id"].as_str().unwrap().to_owned();
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": value, "part": "counted" }));
+    assert_eq!(made["status"], json!("ok"), "{made}");
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": value, "part": "estimated" }));
+    let estimated = &money["estimated"]["value"];
+    if estimated.is_number() {
+        assert_eq!(&made["data"]["count"], estimated, "{made}");
+    }
+    for part in ["estimated", "left_out"] {
+        let id = money[part]["id"].as_str().unwrap().to_owned();
+        let made = step(&mut db, &talk, "figure_set", json!({ "figure": id, "part": "counted" }));
+        assert_ne!(made["status"], json!("unavailable"), "{part}: {made}");
+        if money[part]["value"].is_number() {
+            assert_eq!(made["data"]["count"], money[part]["value"], "{part}: {made}");
+        }
+    }
+    let count = out["data"]["sold"]["total"]["id"].as_str().unwrap().to_owned();
+    let made = step(&mut db, &talk, "figure_set", json!({ "figure": count, "part": "estimated" }));
+    assert_eq!(made["data"]["count"], json!(0), "the sold count estimates nothing: {made}");
+}
+
+#[test]
+fn sales_in_a_conversation_with_a_person_still_answer_by_carrier() {
+    let mut db = book_with_sales();
+    let talk = conversation(&mut db);
+    let batch = Batch::begin(&mut db, "Chip").unwrap();
+    HandleMap::new(&talk)
+        .mint(&batch, crate::ai::handles::Minter::Chip, Prefix::Person, Target::Record("a00".into()))
+        .unwrap();
+    batch.commit(None).unwrap();
+    let out = run_on(&mut db, &talk, "enrollment_sales", json!({ "season": "aep", "by": "carrier" }));
+    assert_eq!(out["data"]["sold"]["total"]["value"], json!(45), "{out}");
 }

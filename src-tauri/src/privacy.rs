@@ -645,9 +645,11 @@ fn windows_get_only_listed_commands() {
     let capability: serde_json::Value = serde_json::from_str(&text).unwrap();
     for permission in capability["permissions"].as_array().unwrap() {
         let name = permission.as_str().unwrap();
-        // Plugin and core permissions contain a colon.
-        assert!(name.starts_with("allow-") && !name.contains(':'), "{name}");
+        // Plugin and core permissions contain a colon. A page may only hear the events Rust sends.
+        let hears = ["core:event:allow-listen", "core:event:allow-unlisten"].contains(&name);
+        assert!(hears || (name.starts_with("allow-") && !name.contains(':')), "{name}");
     }
+    assert!(!text.contains("allow-emit") && !text.contains("core:event:default"), "a page never emits");
 }
 
 /// The assistant's code. Nothing in it may read the vault except through declared projections.

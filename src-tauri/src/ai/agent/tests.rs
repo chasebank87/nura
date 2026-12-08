@@ -751,6 +751,72 @@ fn a_turn_stops_after_eight_model_calls() {
     let notice = last_notice(&room, &talk).unwrap();
     assert_eq!(notice.copy, "I stopped after 8 steps. Here's what I found so far.");
     assert!(notice.try_again);
+    // Only the last call is told to answer from what it has. The note is never stored.
+    let last_message = |body: &Value| body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    let chats = t.chats();
+    assert_eq!(last_message(&chats[7]), json!(crate::ai::outbound::LAST_STEP));
+    assert!(chats[..7].iter().all(|c| last_message(c) != json!(crate::ai::outbound::LAST_STEP)));
+    let stored = assistant::messages(&room.db.lock().unwrap(), &talk).unwrap();
+    assert!(stored.iter().all(|m| !m.parts.to_string().contains("last step of this turn")));
+}
+
+/// A scripted response that calls one tool with these arguments.
+fn calls(tool: &str, args: Value) -> Play {
+    Play::Events(json!([
+        { "id": "gen-synth-r", "model": "anthropic/claude-haiku-5.5", "provider": "Amazon Bedrock",
+          "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "toolu_r", "type": "function",
+            "function": { "name": tool, "arguments": args.to_string() } }] }, "finish_reason": "tool_calls" }],
+          "usage": { "cost": 0.0001 } }
+    ]))
+}
+
+/// A scripted answer.
+fn says(text: &str) -> Play {
+    Play::Events(json!([
+        { "id": "gen-synth-a", "model": "anthropic/claude-haiku-5.5", "provider": "Amazon Bedrock",
+          "choices": [{ "delta": { "content": text }, "finish_reason": "stop" }], "usage": { "cost": 0.0001 } }
+    ]))
+}
+
+/// The results of the tool messages in a request, in order.
+fn results_in(body: &Value) -> Vec<Value> {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| serde_json::from_str(m["content"].as_str().unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_refused_call_is_followed_by_a_corrected_one_and_an_answer() {
+    // "How many plans did I sell this AEP?": arguments the schema rejects, then a year whose window hasn't
+    // opened, then the call that works. Each refusal is a fixed code the model reads and acts on.
+    let room = Room::new(book::tests::book_with_sales());
+    let t = Scripted::new([
+        play("zdr"),
+        play("models"),
+        calls("enrollment_sales", json!({ "season": "aep", "window": "CANARY_7F3A_SEASON" })),
+        calls("enrollment_sales", json!({ "season": "aep", "year": 2027 })),
+        calls("enrollment_sales", json!({ "season": "aep" })),
+        says(
+            "You sold ⟦{{f}}⟧ plans this AEP, counting sales from October 15 to December 7 that start January 1.",
+        ),
+    ]);
+    let (talk, end) = room.ask(&t, None, "How many plans did I sell this AEP?");
+    assert_eq!(end, End::Answered);
+    let chats = t.chats();
+    assert_eq!(chats.len(), 4);
+    let results = results_in(&chats[3]);
+    assert_eq!(results[0], json!({ "status": "error", "error": "invalid_input" }));
+    assert_eq!(results[1], json!({ "status": "error", "error": "period_out_of_range" }));
+    assert_eq!(results[2]["status"], json!("ok"));
+    assert_eq!(results[2]["data"]["sold"]["total"]["value"], json!(45), "sales, not the 60 in force");
+    assert!(!chats[3].to_string().contains("CANARY_7F3A"), "the rejected arguments never go back");
+    let answer = spans(&room.view(&talk));
+    assert!(answer.iter().any(|s| matches!(s, Inline::Figure { .. })), "{answer:?}");
+    assert!(answer.iter().all(|s| !matches!(s, Inline::Unchecked { .. })), "{answer:?}");
 }
 
 #[test]
@@ -829,6 +895,7 @@ fn every_notice_has_its_copy() {
 
 #[test]
 fn the_system_prompt_holds_the_voice_token_and_untrusted_rules() {
+    let iso = regex::Regex::new(r"\b20[0-9]{2}-[0-9]{2}").unwrap();
     for prompt in [SYSTEM, SYSTEM_RESTRICTED] {
         for rule in [
             "first person",
@@ -838,12 +905,34 @@ fn the_system_prompt_holds_the_voice_token_and_untrusted_rules() {
             "⟦f_",
             "untrusted",
             "one tool at a time",
+            // The book terms, so "sold this AEP" is never the count in force.
+            "sale date",
+            "effective date",
+            "in force",
+            "scheduled",
+            "pending",
+            "october 15 to december 7",
+            "january 1 of the next year",
+            "january 1 to march 31",
+            "latest one that has started",
+            "call enrollment_sales, never an in-force count",
+            // The oldest client, which works in both configs.
+            "find kind person, where status client, sort turns_65_on",
+            "⟦s_abc234#1.name⟧",
+            // A refused call is a step, not the end.
+            "after invalid_input",
+            "use another tool",
+            "what blocked it and what the user can do",
         ] {
             assert!(prompt.to_lowercase().contains(&rule.to_lowercase()), "{rule}");
         }
+        // Static and cacheable: no year of its own beyond the example source, and dates only in words.
+        assert!(!iso.is_match(prompt), "{prompt}");
+        assert!(SYSTEM_RESTRICTED.starts_with(SYSTEM.trim_end_matches(&['\n'][..])));
     }
     assert!(SYSTEM_RESTRICTED.contains("off_in_restricted_config") && SYSTEM_RESTRICTED.contains("show()"));
-    assert!(!SYSTEM.contains("off_in_restricted_config"));
+    assert!(SYSTEM_RESTRICTED.contains("Release config in Settings"));
+    assert!(!SYSTEM.contains("off_in_restricted_config") && !SYSTEM.contains("Release config"));
 }
 
 #[test]
@@ -870,6 +959,7 @@ fn shape(parts: &[Part]) -> Vec<String> {
             Part::Call { id, .. } => format!("call {}", id.as_str()),
             Part::Result { id, .. } => format!("result {}", id.as_str()),
             Part::Removed => "removed".to_owned(),
+            Part::LastStep => "last step".to_owned(),
         })
         .collect()
 }
@@ -1109,3 +1199,21 @@ fn golden_question_4_lists_the_people_on_the_device_and_no_request_names_them() 
 }
 
 mod research;
+
+#[test]
+fn the_prompt_and_tool_list_leave_room_for_a_turn() {
+    // A new conversation's first request with every tool the full book offers, in each config: what every
+    // later call in the turn carries before its messages and results.
+    let tools = tool_set(TOOLS, Flags { has_person: false, public_only: false });
+    for system in [SYSTEM, SYSTEM_RESTRICTED] {
+        let chat = Conversation::new(system, crate::ai::outbound::Routing::test());
+        let body = Outbound::build(Request::Chat(&chat), &tools).unwrap();
+        let fixed = body.bytes().len();
+        // About 29.5 KB (`budget::MAX_INPUT_TOKENS`, spec §6.5), which leaves room under the per-call limit for
+        // a turn's tool results and at least 1 KB of messages. Growing the prompt or a tool means trimming
+        // elsewhere first.
+        assert!(fixed < 30 * 1024, "{fixed} bytes");
+        let room = budget::MAX_INPUT_TOKENS - budget::tokens(fixed);
+        assert!(room >= budget::tokens(budget::MAX_TOOL_BYTES + 1024), "{fixed} bytes leave {room} tokens");
+    }
+}

@@ -67,7 +67,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # Apple wants numbers here: tauri.conf.json's version without its pre-release part.
         CFBundleShortVersionString: 0.1.0
-        CFBundleVersion: "13"
+        CFBundleVersion: "14"
         # CloudKit pushes start a fetch (ticket 02). Background modes must live here: `tauri ios init`
         # regenerates Info.plist from this file.
         UIBackgroundModes: [remote-notification]

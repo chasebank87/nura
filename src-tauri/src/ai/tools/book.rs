@@ -28,8 +28,8 @@ use crate::{
         },
         wire::{
             Band, CarrierId, Cat, Cell, ContractPlanId, Dim, EventKind, Fips, Handle, Outcome, Period,
-            Prefix, Public, Quarter, Snp, Status, Usps, Warning, Weekday, Wire, Year, YearMonth, Zip3,
-            sanitize, sealed, wire_types,
+            Prefix, Public, Quarter, Snp, Standing, Status, Usps, Warning, Weekday, Wire, Year, YearMonth,
+            Zip3, sanitize, sealed, wire_types,
         },
     },
     error::Result,
@@ -43,7 +43,7 @@ use crate::{
 };
 
 /// The book tools, in the order the registry lists them.
-pub const ALL: [&Tool; 10] = [
+pub const ALL: [&Tool; 11] = [
     &BOOK_OVERVIEW,
     &BOOK_BREAKDOWN,
     &BOOK_TREND,
@@ -54,6 +54,7 @@ pub const ALL: [&Tool; 10] = [
     &ATTENTION_SUMMARY,
     &EVENT_PERFORMANCE,
     &BOOK_AREAS,
+    &ENROLLMENT_SALES,
 ];
 
 // ---- The book, read from the copy ----
@@ -757,6 +758,8 @@ struct Run<'c, 'a, 'b> {
     book_people: u64,
     /// The set a breakdown is `in:`, by its handle.
     inside: Option<(String, Set)>,
+    /// The enrollment period and the last sale day `enrollment_sales` counted, for `figure_set`.
+    sales: Option<Value>,
 }
 
 impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
@@ -776,6 +779,7 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
             charts: vec![],
             book_people: book.people.len() as u64,
             inside: None,
+            sales: None,
         };
         Ok(Some((run, book)))
     }
@@ -832,7 +836,7 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
     /// What `figure_set` needs to make a figure's records again.
     fn spec_of(&self, spec: &Spec, at: &[Dim]) -> Value {
         let at: Vec<String> = at.iter().map(agg::predicate).collect();
-        json!({
+        let mut made = json!({
             "tool": self.tool,
             "measure": spec.measure,
             "part": spec.part,
@@ -842,7 +846,11 @@ impl<'c, 'a, 'b> Run<'c, 'a, 'b> {
             "at": at,
             "in": self.inside.as_ref().map(|(h, _)| h.clone()),
             "person_scoped": self.inside.as_ref().is_some_and(|(_, set)| set.person_scoped),
-        })
+        });
+        if let Some(sales) = &self.sales {
+            made["sales"] = sales.clone();
+        }
+        made
     }
 
     fn entity(&self, spec: &Spec, at: &[Dim]) -> String {
@@ -1483,6 +1491,9 @@ pub(in crate::ai) fn figure_records(
     part: &str,
 ) -> Result<Option<(Prefix, Amounts)>> {
     let day = pin.week;
+    if spec.get("sales").is_some_and(Value::is_object) {
+        return Ok(sales_records(book, day, spec, part));
+    }
     let period: Option<Period> = serde_json::from_value(spec["period"].clone()).ok();
     let (from, to) = period.map_or((day, day), |p| span(p, day));
     let strings = |key: &str| -> Vec<String> {
@@ -1669,9 +1680,21 @@ type Formula<'f> = &'f dyn Fn(&[Policy]) -> money::Total;
 /// A money total as items: one per counted policy with its own cents, then the policies it estimated and
 /// the ones it left out. `undated_counts` keeps undated policies in, as the pipeline does.
 fn money_pops(book: &Book, formula: Formula, day: NaiveDate, undated_counts: bool) -> [Pop; 3] {
-    let all: Vec<Policy> = book.policies.iter().map(|h| h.money.clone()).collect();
+    let all: Vec<&Held> = book.policies.iter().collect();
+    money_pops_of(book, &all, formula, day, undated_counts)
+}
+
+/// `money_pops` over some of the book's policies.
+fn money_pops_of(
+    book: &Book,
+    of: &[&Held],
+    formula: Formula,
+    day: NaiveDate,
+    undated_counts: bool,
+) -> [Pop; 3] {
+    let all: Vec<Policy> = of.iter().map(|h| h.money.clone()).collect();
     let total = formula(&all);
-    let held = |id: &String| book.policies.iter().find(|h| h.money.id == *id);
+    let held = |id: &String| of.iter().copied().find(|h| h.money.id == *id);
     let items = |ids: &[String], each: &dyn Fn(&Held) -> f64| Pop {
         items: ids.iter().filter_map(held).map(|h| policy_item(book, h, day, each(h))).collect(),
     };
@@ -3392,6 +3415,438 @@ pub const BOOK_AREAS: Tool = Tool {
     input: || s::object(&[], &[]),
     output: areas_output,
     run: book_areas,
+};
+
+// ---- enrollment_sales ----
+
+/// The enrollment period a call asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeasonName {
+    Aep,
+    Oep,
+}
+
+/// Where one policy falls in a period's years.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    In(i32),
+    /// It may belong to the year, but a date the rule needs is missing.
+    LeftOut(i32, &'static str),
+    Out,
+}
+
+impl SeasonName {
+    /// The first and last day of sales in `year`: AEP October 15 to December 7, OEP January 1 to March 31.
+    pub(crate) fn window(self, year: i32) -> Option<(NaiveDate, NaiveDate)> {
+        let day = |month, day| NaiveDate::from_ymd_opt(year, month, day);
+        match self {
+            SeasonName::Aep => Some((day(10, 15)?, day(12, 7)?)),
+            SeasonName::Oep => Some((day(1, 1)?, day(3, 31)?)),
+        }
+    }
+
+    fn holds(self, sale: NaiveDate) -> bool {
+        self.window(sale.year()).is_some_and(|(from, to)| from <= sale && sale <= to)
+    }
+
+    /// The Reports page's rule (`records/reports/enrollment.rs`, whose tests check that the two agree). AEP:
+    /// sold in the window and effective January 1 of the next year. OEP: sold in the window. A policy with no
+    /// sale date whose start fits the period is left out, so the user can add the date.
+    pub(crate) fn place(self, sale: Option<NaiveDate>, start: Option<NaiveDate>) -> Place {
+        let first = |d: NaiveDate| d.day() == 1;
+        match (self, sale, start) {
+            (SeasonName::Aep, Some(sale), start) if self.holds(sale) => match start {
+                None => Place::LeftOut(sale.year(), "no_effective_date"),
+                Some(start) if first(start) && start.month() == 1 && start.year() == sale.year() + 1 => {
+                    Place::In(sale.year())
+                }
+                Some(_) => Place::Out,
+            },
+            (SeasonName::Oep, Some(sale), _) if self.holds(sale) => Place::In(sale.year()),
+            (SeasonName::Aep, None, Some(start)) if first(start) && start.month() == 1 => {
+                Place::LeftOut(start.year() - 1, "no_sale_date")
+            }
+            (SeasonName::Oep, None, Some(start)) if first(start) && (2..=4).contains(&start.month()) => {
+                Place::LeftOut(start.year(), "no_sale_date")
+            }
+            _ => Place::Out,
+        }
+    }
+
+    /// The sold count's measure, such as `aep_sold`.
+    fn measure(self) -> &'static str {
+        match self {
+            SeasonName::Aep => "aep_sold",
+            SeasonName::Oep => "oep_sold",
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SalesBy {
+    Carrier,
+    PlanCategory,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SalesArgs {
+    season: SeasonName,
+    year: Option<u16>,
+    by: Option<SalesBy>,
+}
+
+/// The policies a period's rule would count but can't, by reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LeftOut {
+    /// No sale date, with a start that fits the period.
+    pub no_sale_date: Num<u64>,
+    /// AEP only: sold in the window with no effective date.
+    pub no_effective_date: Num<u64>,
+    /// A sale date after the copy's day.
+    pub sold_later: Num<u64>,
+}
+
+/// The money of the policies sold. Absent while the commission switch is off.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SalesMoney {
+    pub sold_commission: Amount,
+    /// The commission of those still pending.
+    pub pending_commission: Amount,
+    /// The residual of their first month.
+    pub first_residual: Amount,
+}
+
+/// One enrollment period's sales on the copy.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Sales {
+    pub season: SeasonName,
+    pub year: Year,
+    /// The window was still open on the copy's day, so the counts run to that day.
+    pub open: bool,
+    /// The policies sold, by where each stands on the copy's day. Its total is the sold count.
+    pub sold: Table<u64>,
+    pub left_out: LeftOut,
+    /// The same period a year earlier, sold up to the same day. Absent when nothing was sold then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior: Option<Num<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<Table<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money: Option<SalesMoney>,
+}
+
+wire_types!(Sales, LeftOut, SalesMoney);
+
+/// One year of a period on the copy: the policies sold by `day` with their sale days, and those left out
+/// by reason, placed by `SeasonName::place`.
+#[derive(Default)]
+struct Placed<'b> {
+    sold: Vec<(&'b Held, NaiveDate)>,
+    left_out: BTreeMap<&'static str, Vec<&'b Held>>,
+}
+
+impl<'b> Placed<'b> {
+    fn of(book: &'b Book, rule: SeasonName, year: i32, day: NaiveDate) -> Self {
+        let mut out = Placed::default();
+        for h in &book.policies {
+            match rule.place(h.sale, h.money.effective) {
+                Place::In(y) if y == year => match h.sale {
+                    Some(sale) if sale <= day => out.sold.push((h, sale)),
+                    _ => out.left_out.entry("sold_later").or_default().push(h),
+                },
+                Place::LeftOut(y, reason) if y == year => out.left_out.entry(reason).or_default().push(h),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The policies sold up to and including `to`.
+    fn sold_by(&self, to: NaiveDate) -> Vec<&'b Held> {
+        self.sold.iter().filter(|(_, sale)| *sale <= to).map(|(h, _)| *h).collect()
+    }
+}
+
+/// Where a sold policy stands on `day`, as the Reports page places it. An active policy with no effective
+/// date stands nowhere.
+fn standing_on(p: &Policy, day: NaiveDate) -> Option<Standing> {
+    match (p.state(day), p.in_force(day)) {
+        ("pending", _) => Some(Standing::Pending),
+        ("scheduled", _) => Some(Standing::Scheduled),
+        (_, Some(true)) => Some(Standing::InForce),
+        ("cancelled", _) => Some(Standing::Cancelled),
+        ("active", None) => None,
+        _ => Some(Standing::Ended),
+    }
+}
+
+/// Sold policies as items, each with where it stands today.
+fn sold_pop(book: &Book, held: &[&Held], day: NaiveDate) -> Pop {
+    let items = held
+        .iter()
+        .map(|h| {
+            let mut item = policy_item(book, h, day, 1.0);
+            item.dims.extend(standing_on(&h.money, day).map(Dim::Standing));
+            item
+        })
+        .collect();
+    Pop { items }
+}
+
+const STANDINGS: [Standing; 5] =
+    [Standing::Pending, Standing::Scheduled, Standing::InForce, Standing::Cancelled, Standing::Ended];
+
+/// A money figure of the sold policies: its measure's suffix, its formula and whether undated policies count.
+type SalesFormula = (&'static str, fn(&[Policy]) -> money::Total, bool);
+
+const SALES_MONEY: [SalesFormula; 3] = [
+    ("sold_commission", money::sold_commission, false),
+    ("pending_commission", money::pipeline, true),
+    ("first_residual", money::first_residual, false),
+];
+
+/// Releases one money figure of the sold policies, with the policies it estimated and left out.
+fn sales_amount(
+    run: &mut Run,
+    book: &Book,
+    held: &[&Held],
+    measure: &str,
+    (formula, undated_counts): (fn(&[Policy]) -> money::Total, bool),
+) -> std::result::Result<Result<Amount>, Rejected> {
+    let day = run.cut();
+    let [counted, estimated, left] = money_pops_of(book, held, &formula, day, undated_counts);
+    let value = run.total(&Spec::new(measure, Unit::Dollars), &counted, sum)?;
+    let estimated = run.total(&Spec::new(measure, Unit::Policies).part("estimated"), &estimated, count)?;
+    let left_out = run.total(&Spec::new(measure, Unit::Policies).part("left_out"), &left, count)?;
+    Ok((|| Ok(Amount { value: value?, estimated: estimated?, left_out: left_out?, prior: None }))())
+}
+
+/// The spec `figure_set` reads back: the period, its year and the last sale day counted.
+fn sales_spec(season: SeasonName, year: i32, to: NaiveDate) -> Value {
+    json!({ "season": season, "year": year, "to": to.to_string() })
+}
+
+fn enrollment_sales(ctx: &Ctx, input: Value) -> Result<Sent> {
+    let Some(a) = args::<SalesArgs>(input) else { return refuse(Code::InvalidInput) };
+    let Some((mut run, book)) = Run::start(ctx, "enrollment_sales")? else {
+        return stale::<Sales>(ctx, last_month(ctx.today));
+    };
+    let day = run.cut();
+    let rule = a.season;
+    let opened = |y: i32| rule.window(y).is_some_and(|(from, _)| from <= day);
+    // By default the latest window that has opened.
+    let year = match a.year {
+        Some(y) => i32::from(y),
+        None if opened(day.year()) => day.year(),
+        None => day.year() - 1,
+    };
+    let shown = u16::try_from(year).ok().and_then(Year::new);
+    let window = rule.window(year);
+    let (Some(shown), Some((_, last))) = (shown, window) else { return refuse(Code::PeriodOutOfRange) };
+    // A window still to come has no sales, and one more than three years back is out of reach.
+    if !opened(year) || agg::check_period(Period::PlanYear(shown), day).is_err() {
+        return refuse(Code::PeriodOutOfRange);
+    }
+    let end = last.min(day);
+    let measure = a.season.measure();
+    let word = match a.season {
+        SeasonName::Aep => "AEP",
+        SeasonName::Oep => "OEP",
+    };
+    run.span = Some(format!("{word} {year}"));
+    run.sales = Some(sales_spec(a.season, year, end));
+
+    let now = Placed::of(&book, rule, year, day);
+    let held = now.sold_by(end);
+    let pop = sold_pop(&book, &held, day);
+    let spec = Spec::new(measure, Unit::Policies).by(vec![Axis::Standing]);
+    let sold = released!(run.release(&spec, &pop, &[STANDINGS.map(Dim::Standing).to_vec()], count));
+    let by = match a.by {
+        None => None,
+        Some(by) => {
+            let axis = match by {
+                SalesBy::Carrier => Axis::Carrier,
+                SalesBy::PlanCategory => Axis::PlanCategory,
+            };
+            let spec = Spec::new(measure, Unit::Policies).by(vec![axis]);
+            Some(released!(run.release(&spec, &pop, &[enumerated(axis)], count)))
+        }
+    };
+    let left = |run: &mut Run, reason: &str| {
+        let items = now.left_out.get(reason).into_iter().flatten().map(|h| policy_item(&book, h, day, 1.0));
+        let pop = Pop { items: items.collect() };
+        run.total(&Spec::new(measure, Unit::Policies).part(reason), &pop, count)
+    };
+    let no_sale_date = released!(left(&mut run, "no_sale_date"));
+    let no_effective_date = released!(left(&mut run, "no_effective_date"));
+    let sold_later = released!(left(&mut run, "sold_later"));
+    let left_out = LeftOut { no_sale_date, no_effective_date, sold_later };
+
+    let money = if run.config.commission {
+        let mut amounts = vec![];
+        for (suffix, formula, undated_counts) in SALES_MONEY {
+            let name = format!("{measure}:{suffix}");
+            amounts.push(released!(sales_amount(&mut run, &book, &held, &name, (formula, undated_counts))));
+        }
+        let [sold_commission, pending_commission, first_residual]: [Amount; 3] =
+            amounts.try_into().map_err(|_| crate::error::AppError::Storage)?;
+        Some(SalesMoney { sold_commission, pending_commission, first_residual })
+    } else {
+        None
+    };
+
+    // The year before, to the same day, when anything was sold in its window.
+    let before = Placed::of(&book, rule, year - 1, day);
+    let back = end.checked_sub_months(Months::new(12));
+    let prior = match back {
+        Some(back) if !before.sold.is_empty() => {
+            run.span = Some(format!("{word} {} through {}", year - 1, back.format("%B %-d")));
+            run.sales = Some(sales_spec(a.season, year - 1, back));
+            let then = sold_pop(&book, &before.sold_by(back), day);
+            Some(released!(run.total(&Spec::new(measure, Unit::Policies), &then, count)))
+        }
+        _ => None,
+    };
+
+    let chart = run.finish()?;
+    let data = Sales {
+        season: a.season,
+        year: shown,
+        open: day <= last,
+        sold: sold.table(chart),
+        left_out,
+        prior,
+        by: by.map(|r| r.table(chart)),
+        money,
+    };
+    Ok(ctx.envelope(Outcome::Ok, run_month(day), Some(data)))
+}
+
+/// The month of the copy's day, as a result's `as_of`.
+fn run_month(day: NaiveDate) -> Period {
+    agg::month_of(day).map_or(Period::Ytd, Period::Month)
+}
+
+/// The records of an `enrollment_sales` figure, made again on the copy. `None` for a part it has no records
+/// for.
+fn sales_records(book: &Book, day: NaiveDate, spec: &Value, part: &str) -> Option<(Prefix, Amounts)> {
+    let sales = &spec["sales"];
+    let season: SeasonName = serde_json::from_value(sales["season"].clone()).ok()?;
+    let year = i32::try_from(sales["year"].as_i64()?).ok()?;
+    let to = sales["to"].as_str().and_then(parse_date)?;
+    let money_part = matches!(part, "undated" | "unknown_start" | "missing" | "estimated");
+    let placed = Placed::of(book, season, year, day);
+    let spec_part = spec["part"].as_str().unwrap_or("value");
+    let held = match spec_part {
+        // A money figure's estimated and left-out counts are of the same sold policies as its value.
+        "value" | "estimated" | "left_out" => placed.sold_by(to),
+        reason @ ("no_sale_date" | "no_effective_date" | "sold_later") => {
+            placed.left_out.get(reason).cloned().unwrap_or_default()
+        }
+        _ => return None,
+    };
+    let measure = spec["measure"].as_str()?;
+    let pop = match (measure.strip_prefix(season.measure()), spec_part) {
+        // The sold count estimates nothing and leaves nothing out of a sum.
+        (Some(""), _) if money_part => return Some((Prefix::Policy, vec![])),
+        (Some(""), "value" | "no_sale_date" | "no_effective_date" | "sold_later") => {
+            sold_pop(book, &held, day)
+        }
+        (Some(suffix), _) if !suffix.is_empty() => {
+            let (_, formula, undated_counts) =
+                SALES_MONEY.into_iter().find(|(name, ..)| suffix.strip_prefix(':') == Some(*name))?;
+            if money_part {
+                // The policies the money figure's warnings counted, as `figure_records` gives for commission.
+                let all: Vec<Policy> = held.iter().map(|h| h.money.clone()).collect();
+                let total = formula(&all);
+                let picked = match part {
+                    "undated" | "unknown_start" => total.undated_ids,
+                    "missing" => total.missing_ids,
+                    _ => total.estimated_ids,
+                };
+                return Some((Prefix::Policy, picked.into_iter().map(|id| (id, 0.0)).collect()));
+            }
+            let [counted, estimated, left] = money_pops_of(book, &held, &formula, day, undated_counts);
+            match spec_part {
+                "value" => counted,
+                "estimated" => estimated,
+                "left_out" => left,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let strings = |key: &str| -> Vec<String> {
+        spec[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+    };
+    let mut predicates = strings("predicates");
+    if part != "base" {
+        predicates.extend(strings("at"));
+    }
+    let items = pop.of(&predicates);
+    Some((Prefix::Policy, items.iter().filter_map(|i| Some((i.record.clone()?, i.value))).collect()))
+}
+
+fn sales_input() -> Value {
+    s::object(
+        &[
+            ("season", s::one_of(&["aep", "oep"])),
+            ("year", s::year()),
+            ("by", s::one_of(&["carrier", "plan_category"])),
+        ],
+        &["season"],
+    )
+}
+
+fn sales_output() -> Value {
+    let standing =
+        s::record(&[("standing", s::one_of(&["pending", "scheduled", "in_force", "cancelled", "ended"]))]);
+    let cut = s::record(&[("at", s::array(standing, 1)), ("value", s::num())]);
+    let sold = s::record(&[
+        ("cells", s::array(cut, 5)),
+        ("total", s::num()),
+        ("unknown", s::nullable(s::num())),
+        ("chart", s::handle("ch")),
+    ]);
+    let left_out =
+        s::record(&[("no_sale_date", s::num()), ("no_effective_date", s::num()), ("sold_later", s::num())]);
+    let amount = s::object(
+        &[("value", s::num()), ("estimated", s::num()), ("left_out", s::num())],
+        &["value", "estimated", "left_out"],
+    );
+    let money = s::record(&[
+        ("sold_commission", amount.clone()),
+        ("pending_commission", amount.clone()),
+        ("first_residual", amount),
+    ]);
+    s::envelope(s::object(
+        &[
+            ("season", s::one_of(&["aep", "oep"])),
+            ("year", s::year()),
+            ("open", json!({ "type": "boolean" })),
+            ("sold", sold),
+            ("left_out", left_out),
+            ("prior", s::num()),
+            ("by", table_schema()),
+            ("money", money),
+        ],
+        &["season", "year", "open", "sold", "left_out"],
+    ))
+}
+
+pub const ENROLLMENT_SALES: Tool = Tool {
+    name: "enrollment_sales",
+    phase: 0,
+    read_only: true,
+    open_world: false,
+    mcp: Mcp::Yes,
+    needs: &["enrollment_calendar"],
+    input: sales_input,
+    output: sales_output,
+    run: enrollment_sales,
 };
 
 #[cfg(test)]

@@ -97,6 +97,7 @@ pub const TOOLS: &[Tool] = &[
     book::ATTENTION_SUMMARY,
     book::EVENT_PERFORMANCE,
     book::BOOK_AREAS,
+    book::ENROLLMENT_SALES,
     app::APP_STATUS,
     find::FIND,
     describe::DESCRIBE,
@@ -170,8 +171,18 @@ pub fn description(name: &str) -> &'static str {
             "Proposes a web search of government and carrier sites. The agent confirms it first."
         }
         "enrollment_calendar" => "Medicare enrollment periods and marketing dates, with citations.",
-        "book_overview" => "Released totals for the agent's book: people by status, policies, money.",
-        "book_breakdown" => "Released counts or sums of the book by up to two dimensions.",
+        "book_overview" => {
+            "Released totals for the agent's book today: people by status, policies in force and pending (not \
+             sales), money."
+        }
+        "book_breakdown" => {
+            "Released counts or sums of the book by up to two dimensions. Policies: in force unless standing \
+             says otherwise."
+        }
+        "enrollment_sales" => {
+            "Released counts of policies sold in an AEP or OEP, by standing today, with the year before and those \
+             left out."
+        }
         "book_trend" => "Released counts of the book over a range of months, quarters or plan years.",
         "funnel" => "Released counts of people moving between statuses in a period.",
         "retention" => "Released counts of policies kept and ended in a period.",
@@ -186,8 +197,8 @@ pub fn description(name: &str) -> &'static str {
             "This device's backup, sync, devices, security, reminders, storage, setup, scan or spend."
         }
         "find" => {
-            "A set of records of one kind and its released count. Periods: 2026-11, 2026-q4, py2026, ytd, \
-             today, last_7_days."
+            "A set of records of one kind, in the sort's order, and its released count. Periods: 2026-11, \
+             2026-q4, py2026, ytd, today, last_7_days."
         }
         "describe" => "Coarse facts about one record the user introduced.",
         "rows" => "Coarse fields of a set's records: agent-own ones, or one client's own.",

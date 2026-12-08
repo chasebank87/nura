@@ -322,6 +322,8 @@
     "allow-web-research-turn",
     "allow-window-close",
     "allow-window-close-heard",
-    "allow-zip-counties"
+    "allow-zip-counties",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }

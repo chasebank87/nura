@@ -36,6 +36,7 @@ pub const SWEPT: &[&str] = &[
     "attention_summary",
     "event_performance",
     "book_areas",
+    "enrollment_sales",
     "app_status",
     "find",
     "describe",

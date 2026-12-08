@@ -115,7 +115,11 @@ fn figure_set(ctx: &Ctx, input: Value) -> Result<Sent> {
             measure: spec["measure"].as_str().unwrap_or_default().into(),
             path: String::new(),
             scope: spec["scope"].as_str().unwrap_or("book").into(),
-            part: a.part.clone(),
+            // A figure that is one part of its measure, such as a left-out count, keys its own records.
+            part: match spec["part"].as_str() {
+                Some(own) if own != "value" => format!("{own}:{}", a.part),
+                _ => a.part.clone(),
+            },
             unit: if prefix == Prefix::Person { agg::Unit::People } else { agg::Unit::Policies },
             snapshot: pin.id.clone(),
             by: vec![],

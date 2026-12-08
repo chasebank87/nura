@@ -109,6 +109,27 @@ fn bare_numbers_are_found_but_not_codes_years_or_tokens() {
     let text = "About 40% of 1,250 clients, $3.50 each, in 2027 for H0001-002 and ⟦f_abcdef⟧ or v2.";
     let found: Vec<&str> = bare_numbers(text).into_iter().map(|(s, e)| &text[s..e]).collect();
     assert_eq!(found, ["40%", "1,250", "$3.50"]);
+    let text = "Sold October 15 to December 7, starting January 1, 2027: 45 plans, 12 in May 40, March 32.";
+    let found: Vec<&str> = bare_numbers(text).into_iter().map(|(s, e)| &text[s..e]).collect();
+    assert_eq!(found, ["45", "12", "40", "32"], "a rule date's day is a date, not a figure");
+    let text = "Sold October 1, effective January 1 of the next year, until March 31 2027.";
+    assert_eq!(bare_numbers(text), [], "{text}");
+    let text = "Sold October 15 to December 7 that start January 1, which runs to March 31 starting April 1.";
+    assert_eq!(bare_numbers(text).len(), 1, "only the April day is not a rule date: {text}");
+    for text in [
+        "In December 12 clients renewed.",
+        "From your book, through November 12 policies started.",
+        "In October 7 clients switched.",
+        "December 7 clients switched.",
+        "December 7 of your clients switched.",
+        "Since October 25 policies were sold.",
+    ] {
+        assert_eq!(
+            bare_numbers(text).len(),
+            1,
+            "a count after a month's name is still a bare number: {text}"
+        );
+    }
 }
 
 #[test]

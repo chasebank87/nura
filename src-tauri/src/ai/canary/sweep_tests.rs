@@ -870,6 +870,7 @@ fn example(tool: &str) -> &'static str {
         "turning_65" => r#"{"months_ahead":6}"#,
         "renewal_exposure" => r#"{"plan_year":2027}"#,
         "event_performance" => r#"{"from":"2026-10","to":"2026-11"}"#,
+        "enrollment_sales" => r#"{"season":"aep","by":"carrier"}"#,
         "app_status" => r#"{"topic":"backup"}"#,
         "find" => r#"{"kind":"policy","where":[{"standing":"in_force"}]}"#,
         "describe" => r#"{"handle":"{p}"}"#,

@@ -21,6 +21,7 @@ use crate::{
     error::Result,
     records::{
         render_draft::{self, Request},
+        render_token,
         reports::email,
     },
 };
@@ -343,6 +344,43 @@ fn check(
             }
             let compared = calls().any(|c| c.tool == "compare_plans_for" && c.result["status"] == "shown");
             if compared { Ok(None) } else { fail("no comparison was shown") }
+        }
+        Check::AepSold => {
+            // The AEP count `enrollment_sales` released, written as its own token.
+            let sold: Vec<(String, Value)> = calls()
+                .filter(|c| c.tool == "enrollment_sales" && c.args["season"] == "aep")
+                .filter_map(|c| {
+                    let total = &c.result["data"]["sold"]["total"];
+                    Some((total["id"].as_str()?.to_owned(), total["value"].clone()))
+                })
+                .collect();
+            let written = |id: &str| answer.contains(&format!("⟦{id}⟧"));
+            match sold.iter().find(|(id, _)| written(id)) {
+                Some((_, value)) if *value == serde_json::json!(book.aep_sold) => Ok(None),
+                Some((_, value)) => fail(&format!("the AEP figure is {value}, not {}", book.aep_sold)),
+                None => fail("the answer has no AEP count from enrollment_sales"),
+            }
+        }
+        Check::Oldest => {
+            let Some(oldest) = book.people.iter().find(|p| p.id == book.oldest_client) else {
+                return fail("the book names no oldest client");
+            };
+            let pattern =
+                regex::Regex::new(r"⟦((?:s|p)_[a-z2-7]{6}(?:#[0-9]{1,3})?(?:\.[a-z_]+)?)⟧").unwrap();
+            let mut tokens: Vec<String> = pattern.captures_iter(answer).map(|c| c[1].to_owned()).collect();
+            tokens.extend(
+                calls()
+                    .filter(|c| c.tool == "show")
+                    .filter_map(|c| c.args["target"].as_str().filter(|t| t.starts_with("s_")))
+                    .map(|s| format!("{}#1.name", s.split('#').next().unwrap_or(s))),
+            );
+            let names = |token: &str| match render_token::render(db, conversation, token) {
+                Ok(render_token::Rendered::Value { text, .. }) => {
+                    text.contains(&oldest.first) && text.contains(&oldest.last)
+                }
+                _ => false,
+            };
+            if tokens.iter().any(|t| names(t)) { Ok(None) } else { fail("no token names the oldest client") }
         }
         Check::ToSelf => {
             let Some(dialog) = agent::pending(db, TOOLS, conversation, t.day)? else {

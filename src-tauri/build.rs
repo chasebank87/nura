@@ -49,6 +49,12 @@ fn register() -> &'static [&'static str] {
     let mut grants: Vec<String> =
         found.iter().map(|(_, f)| format!("    \"allow-{}\"", f.replace('_', "-"))).collect();
     grants.sort();
+    // The Ask Nura panel hears each answer as Rust streams it (`nura-ai`). Listening is all a page may do with
+    // events: it can't emit one. `privacy.rs` allows these two and no other core or plugin permission.
+    grants.extend([
+        "    \"core:event:allow-listen\"".to_owned(),
+        "    \"core:event:allow-unlisten\"".to_owned(),
+    ]);
     let capability = format!(
         "{{\n  \"identifier\": \"default\",\n  \"description\": \"Written by build.rs. What app windows may do\",\n  \"windows\": [\"main-*\"],\n  \"permissions\": [\n{}\n  ]\n}}\n",
         grants.join(",\n")

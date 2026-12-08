@@ -592,9 +592,10 @@ pub(in crate::ai) fn sort_key(r: &Records, kind: Kind, id: &str, sort: Option<&s
         // Newest first.
         (Kind::Activity, Some("newest")) => r.activity(id).and_then(|a| a.date).map(|d| -from(d)),
         (Kind::Person, Some("last_contact")) => r.last_contact(id).map(from),
+        // Ordered by the birth date itself: the 65th birthday falls in the same order, and a February 29
+        // birth, which has no 65th birthday of its own, still sorts in its place.
         (Kind::Person, Some("turns_65_on")) => {
-            let birth = r.person(id)?.birth.as_deref().and_then(crate::records::parse_date)?;
-            birth.with_year(birth.year() + 65).map(from)
+            r.person(id)?.birth.as_deref().and_then(crate::records::parse_date).map(from)
         }
         (Kind::Person, Some("next_birthday")) => {
             let birth = r.person(id)?.birth.as_deref().and_then(crate::records::parse_date)?;

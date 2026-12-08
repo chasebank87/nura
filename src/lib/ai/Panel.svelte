@@ -11,7 +11,7 @@
   import { waits } from "./action";
   import Composer from "./Composer.svelte";
   import Consent from "./Consent.svelte";
-  import { ANSWERING, Announcer, IS_OFF, LOCKED, PUBLIC_ONLY, plainOf, type Mode, type View } from "./copy";
+  import { ANSWERING, Announcer, IS_OFF, LOCKED, PANEL_WIDTH, PUBLIC_ONLY, panelWidth, plainOf, type Mode, type View } from "./copy";
   import History from "./History.svelte";
   import Message from "./Message.svelte";
   import { panel } from "./chat.svelte";
@@ -26,6 +26,8 @@
   let live = $state("");
   let seq = 0;
   let turn = "";
+  /** When the last delta came, for the fallback read. */
+  let heard = 0;
   let announced = $state("");
   let problem = $state("");
   let consenting = $state(false);
@@ -77,6 +79,7 @@
   async function catchUp(conversation: string) {
     const whole = await call<{ seq: number; text: string; done: boolean } | null>("ai_turn", { conversation }).catch(() => null);
     if (panel.streaming !== conversation) return;
+    heard = Date.now();
     // The turn's thread may not have started yet; its deltas will come.
     if (!whole) return;
     if (whole.seq > seq) { seq = whole.seq; live = whole.text; }
@@ -96,6 +99,7 @@
   onMount(() => {
     const stop = listen<Delta>("nura-ai", async ({ payload }) => {
       if (payload.conversation !== panel.streaming) return;
+      heard = Date.now();
       if (payload.seq <= seq) return;
       if (payload.seq !== seq + 1) return void catchUp(payload.conversation);
       seq = payload.seq;
@@ -104,7 +108,12 @@
     });
     // An answer may have streamed on while the panel was closed.
     if (panel.streaming) void catchUp(panel.streaming);
-    return () => void stop.then((off) => off());
+    // A missed or refused event must not leave the answer waiting for a reopen: with nothing heard for a while,
+    // the panel reads the turn so far.
+    const quiet = setInterval(() => {
+      if (panel.streaming && Date.now() - heard > 1500) void catchUp(panel.streaming);
+    }, 1000);
+    return () => { clearInterval(quiet); void stop.then((off) => off(), () => {}); };
   });
 
   async function again() {
@@ -131,6 +140,34 @@
   const status = $derived(panel.streaming ? ANSWERING : failed ? "Nura hit a problem" : "Nura is ready");
   const shownText = $derived(live.replace(/⟦[^⟧]*⟧?/g, "…"));
 
+  // The drawer's left edge drags to resize it, or takes the arrow keys. A double click puts it back.
+  let windowWidth = $state(1280);
+  const shown = $derived(panelWidth(panel.width, windowWidth));
+  let dragging = $state(false);
+  function grab(event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    dragging = true;
+  }
+  function drag(event: PointerEvent) {
+    if (!dragging) return;
+    // The drawer sits 12 px from the window's right edge, so its width is the distance from there to the pointer.
+    panel.resize(panelWidth(windowWidth - 12 - event.clientX, windowWidth));
+  }
+  function drop(event: PointerEvent) {
+    if (!dragging) return;
+    dragging = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
+  }
+  function nudge(event: KeyboardEvent) {
+    const step = event.shiftKey ? 80 : 20;
+    const next = { ArrowLeft: shown + step, ArrowRight: shown - step, Home: PANEL_WIDTH.max, End: PANEL_WIDTH.min }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    panel.resize(panelWidth(next, windowWidth));
+  }
+
   function keys(event: KeyboardEvent) {
     if (event.key === "Escape" && !event.defaultPrevented) {
       event.preventDefault();
@@ -139,8 +176,14 @@
   }
 </script>
 
+<svelte:window bind:innerWidth={windowWidth} />
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<aside class="panel {mode}" aria-labelledby="{uid}-title" onkeydown={keys}>
+<aside class="panel {mode}" class:dragging aria-labelledby="{uid}-title" onkeydown={keys} style:width={mode === "sheet" ? null : `${shown}px`}>
+  {#if mode !== "sheet"}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="grip" role="separator" aria-orientation="vertical" aria-label="Resize Ask Nura" aria-valuemin={PANEL_WIDTH.min} aria-valuemax={panelWidth(PANEL_WIDTH.max, windowWidth)} aria-valuenow={shown} tabindex="0"
+      title="Drag to resize. Double-click to reset." onpointerdown={grab} onpointermove={drag} onpointerup={drop} onpointercancel={drop} onkeydown={nudge} ondblclick={() => panel.resize(PANEL_WIDTH.start)}></div>
+  {/if}
   <header>
     <span class="mascot" aria-hidden="true"><Nura {mood} size={30} /></span>
     <div class="grow">
@@ -190,6 +233,12 @@
 
 <style>
   .panel { z-index: 15; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: 380px; background: var(--popover); box-shadow: var(--shadow-float); }
+  /* The left edge: a strip to drag, with a small pebble that shows on hover, focus and while dragging. */
+  .grip { position: absolute; z-index: 1; top: 28px; bottom: 28px; left: -6px; width: 14px; cursor: ew-resize; touch-action: none; }
+  .grip::after { content: ""; position: absolute; top: 50%; left: 4px; width: 6px; height: 44px; translate: 0 -50%; border-radius: var(--pebble-2); background: var(--section); opacity: 0; transition: opacity 0.2s; }
+  .grip:hover::after, .grip:focus-visible::after, .dragging .grip::after { opacity: 0.7; }
+  .grip:focus-visible { outline: none; }
+  .dragging { user-select: none; }
   .drawer, .push { position: fixed; top: max(12px, env(safe-area-inset-top)); bottom: max(12px, env(safe-area-inset-bottom)); right: max(12px, env(safe-area-inset-right)); border-radius: 28px; }
   /* A phone, or a page narrower than 700 px: a full-height sheet that keeps the composer above the keyboard. */
   .sheet { position: fixed; z-index: 30; left: 0; right: 0; top: calc(var(--vv-top, 0px) + env(safe-area-inset-top) + 8px); height: calc(var(--vv-height, 100dvh) - env(safe-area-inset-top) - 8px); width: auto; border-radius: 28px 28px 0 0; }

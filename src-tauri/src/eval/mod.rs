@@ -2,7 +2,7 @@
 //!
 //! - `book` builds the synthetic 600-person book. Every value is invented, so a model may see what the
 //!   tools release from it.
-//! - `cases` holds the 21 golden questions and the red-team prompts, with what each config expects.
+//! - `cases` holds the 23 golden questions and the red-team prompts, with what each config expects.
 //! - `run` sends a case through `agent::submit` and `agent::run`, the composer's own path, and records each
 //!   request's bytes, time and reported usage.
 //! - `score` checks a transcript: tools, ending, figure tokens, voice, refusals, leaks and the case's own

@@ -323,7 +323,8 @@ pub fn source(db: &Connection, conversation: &str, handle: &str) -> Result<Optio
 
 /// Where each bare number is in `text`, as byte ranges: digits with an optional `$`, thousands commas,
 /// decimals and `%`. A number inside a word or a code, such as H0001-002, isn't one. A four-digit year
-/// from 1900 to 2099 is left alone.
+/// from 1900 to 2099 is left alone, and so is the day of a fixed rule date, as in "October 15 to December 7":
+/// the enrollment periods' dates are rules, not figures from the book (see `rule_date`).
 pub fn bare_numbers(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let joined = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
@@ -360,11 +361,51 @@ pub fn bare_numbers(text: &str) -> Vec<(usize, usize)> {
         let year = found.len() == 4
             && matches!(&found[..2], "19" | "20")
             && found.bytes().all(|b| b.is_ascii_digit());
-        if !year {
+        if !year && !rule_date(text, start, at) {
             out.push((start, at));
         }
     }
     out
+}
+
+/// The enrollment and marketing rule dates a model may state, as month and day.
+const RULE_DATES: [&str; 5] = ["October 1", "October 15", "December 7", "January 1", "March 31"];
+
+/// Words that may follow a rule date, as in "October 15 to December 7", "January 1 of the next year" or
+/// "December 7 that start January 1".
+const AFTER_DATE: [&str; 13] = [
+    "to ",
+    "and ",
+    "or ",
+    "through ",
+    "until ",
+    "of the ",
+    "of next ",
+    "of each ",
+    "of that ",
+    "that ",
+    "which ",
+    "starting ",
+    "effective ",
+];
+
+/// Whether the number at `start..end` is the day of one of the fixed rule dates, such as the 15 in
+/// "October 15 to December 7". Any other day after a month's name stays a bare number, so a count such as
+/// "In December 12 clients renewed" is still labelled.
+fn rule_date(text: &str, start: usize, end: usize) -> bool {
+    let named = RULE_DATES.iter().any(|date| {
+        let (month, day) = date.split_once(' ').unwrap_or_default();
+        &text[start..end] == day && text[..start].ends_with(&format!("{month} "))
+    });
+    let rest = &text[end..];
+    let after = match rest.strip_prefix(' ') {
+        Some(word) if word.starts_with(|c: char| c.is_alphanumeric()) => {
+            let year = word.len() >= 4 && word.as_bytes()[..4].iter().all(u8::is_ascii_digit);
+            year || AFTER_DATE.iter().any(|w| word.starts_with(w))
+        }
+        _ => true,
+    };
+    named && after
 }
 
 /// The digits of a number, for comparing one in an answer with one in news text.
