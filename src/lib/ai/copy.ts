@@ -99,10 +99,10 @@ export function panelWidth(wanted: number, window: number): number {
 /** Says each finished answer once to VoiceOver, never the stream. */
 export class Announcer {
   #said = new Set<string>();
-  /** The text to announce for a finished turn, or null when it was said already. */
-  done(turn: string, text: string): string | null {
-    if (!turn || this.#said.has(turn) || !text.trim()) return null;
-    this.#said.add(turn);
+  /** The text to announce for a finished answer, by the stored message's id, or null when it was said already. */
+  done(id: string, text: string): string | null {
+    if (!id || this.#said.has(id) || !text.trim()) return null;
+    this.#said.add(id);
     return text;
   }
 }

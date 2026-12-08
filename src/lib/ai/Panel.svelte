@@ -102,8 +102,9 @@
       panel.streaming = null;
       live = "";
     }
-    const last = view?.messages.findLast((m) => m.role === "assistant");
-    const text = last ? announcer.done(turn || last.turn, [plainOf(last.blocks), last.notice?.copy ?? ""].filter(Boolean).join(" ")) : null;
+    // Each stored answer is said once, by its own id: a confirmed action carries on the same turn with a new answer.
+    const last = panel.conversation === conversation ? view?.messages.findLast((m) => m.role === "assistant") : undefined;
+    const text = last ? announcer.done(last.id, [plainOf(last.blocks), last.notice?.copy ?? ""].filter(Boolean).join(" ")) : null;
     // A changed string is what the live region reads, once.
     if (text) announced = text.replace(/⟦[^⟧]*⟧/g, "");
   }
